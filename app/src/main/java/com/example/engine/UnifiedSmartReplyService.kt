@@ -126,14 +126,27 @@ class UnifiedSmartReplyService internal constructor(
         val storeName: String = "",
         val suppressedByUnknownIntent: Boolean = false,
         val processingClassification: MessageProcessingClassification? = null,
-        val traceId: String = ""
+        val traceId: String = "",
+        val qualityReport: ReplyQualityReport? = null
     )
 
     suspend fun resolve(request: Request): Decision {
         val baseTraceId = DiagnosticTraceContext.newTraceId()
         val decision = resolveInternal(request, baseTraceId)
         val effectiveTraceId = decision.traceId.ifBlank { baseTraceId }
-        val finalDecision = if (decision.traceId.isBlank()) decision.copy(traceId = effectiveTraceId) else decision
+        val withTrace = if (decision.traceId.isBlank()) decision.copy(traceId = effectiveTraceId) else decision
+        val finalDecision = if (withTrace.matched && withTrace.qualityReport == null && withTrace.displayReplyText.isNotBlank()) {
+            val audited = ReplyQualityAuditor.audit(
+                replyText = withTrace.replyText.ifBlank { withTrace.displayReplyText },
+                saIntent = withTrace.detectedIntent,
+                verifiedStoreDataUsed = withTrace.verifiedStoreDataUsed,
+                webhookDataSnippet = withTrace.webhookDataSnippet,
+                hasMediaAttachment = !withTrace.imageUri.isNullOrBlank() || withTrace.productMessage != null
+            )
+            withTrace.copy(qualityReport = audited)
+        } else {
+            withTrace
+        }
         recordStage11ReturnedToApp(request, finalDecision, effectiveTraceId)
         return finalDecision
     }
@@ -450,7 +463,8 @@ class UnifiedSmartReplyService internal constructor(
                         fallbackTextReply = collab.fallbackTextReply.ifBlank { finalReplyText },
                         storeName = collab.storeName,
                         processingClassification = collab.processingClassification,
-                        traceId = collab.traceId
+                        traceId = collab.traceId,
+                        qualityReport = collab.qualityReport
                     )
                 }
             } else {

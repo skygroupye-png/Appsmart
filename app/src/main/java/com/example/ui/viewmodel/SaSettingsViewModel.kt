@@ -2,6 +2,8 @@ package com.example.ui.viewmodel
 
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import com.example.data.repository.StatisticsRepository
+import com.example.data.repository.StatsPeriod
 import com.example.data.security.SmartAdvisorPrefs
 import com.example.engine.DiagnosticNetworkRecorder
 import com.example.engine.DiagnosticTraceContext
@@ -16,6 +18,7 @@ import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.firstOrNull
 import kotlinx.coroutines.launch
 import javax.inject.Inject
 
@@ -24,13 +27,27 @@ class SaSettingsViewModel @Inject constructor(
     private val prefs: SmartAdvisorPrefs,
     private val client: SmartAdvisorClient,
     private val vault: SecretVault,
-    private val diagnosticLogger: SafeDiagnosticLogger? = null
+    private val diagnosticLogger: SafeDiagnosticLogger? = null,
+    private val statisticsRepository: StatisticsRepository? = null
 ) : ViewModel() {
     constructor(
         prefs: SmartAdvisorPrefs,
         client: SmartAdvisorClient,
+        vault: SecretVault,
+        diagnosticLogger: SafeDiagnosticLogger?
+    ) : this(
+        prefs = prefs,
+        client = client,
+        vault = vault,
+        diagnosticLogger = diagnosticLogger,
+        statisticsRepository = null
+    )
+
+    constructor(
+        prefs: SmartAdvisorPrefs,
+        client: SmartAdvisorClient,
         vault: SecretVault
-    ) : this(prefs = prefs, client = client, vault = vault, diagnosticLogger = null)
+    ) : this(prefs = prefs, client = client, vault = vault, diagnosticLogger = null, statisticsRepository = null)
 
     private val _baseUrl = MutableStateFlow(prefs.baseUrl.ifBlank { SmartAdvisorPrefs.DEFAULT_BASE_URL })
     val baseUrl: StateFlow<String> = _baseUrl.asStateFlow()
@@ -80,6 +97,18 @@ class SaSettingsViewModel @Inject constructor(
 
     private val _saveStatus = MutableStateFlow<String?>(null)
     val saveStatus: StateFlow<String?> = _saveStatus.asStateFlow()
+
+    private val _capabilities = MutableStateFlow<SmartAdvisorClient.SaCapabilities?>(null)
+    val capabilities: StateFlow<SmartAdvisorClient.SaCapabilities?> = _capabilities.asStateFlow()
+
+    private val _isCheckingCapabilities = MutableStateFlow(false)
+    val isCheckingCapabilities: StateFlow<Boolean> = _isCheckingCapabilities.asStateFlow()
+
+    private val _isSyncingTelemetry = MutableStateFlow(false)
+    val isSyncingTelemetry: StateFlow<Boolean> = _isSyncingTelemetry.asStateFlow()
+
+    private val _telemetrySyncMessage = MutableStateFlow<String?>(null)
+    val telemetrySyncMessage: StateFlow<String?> = _telemetrySyncMessage.asStateFlow()
 
     fun updateBaseUrl(url: String) {
         _baseUrl.value = url
@@ -279,6 +308,62 @@ class SaSettingsViewModel @Inject constructor(
                 truncated = analyzed.truncated
             )
             _isTesting.value = false
+        }
+    }
+
+    fun refreshCapabilities() {
+        if (_isCheckingCapabilities.value) return
+        val effectiveUrl = _baseUrl.value.ifBlank { SmartAdvisorPrefs.DEFAULT_BASE_URL }.trim()
+        val effectiveKeyRef = SmartAdvisorAuthResolver.resolveEffectiveKeyRef(vault, _apiKey.value)
+        if (!effectiveUrl.startsWith("https://", ignoreCase = true) || !hasStoredApiKey()) {
+            _telemetrySyncMessage.value = "تأكد من ضبط رابط HTTPS ومفتاح API أولاً قبل فحص القدرات."
+            return
+        }
+        prefs.saveCredentials(baseUrl = effectiveUrl, apiKeyRef = effectiveKeyRef, enabled = _enabled.value)
+        _isCheckingCapabilities.value = true
+        viewModelScope.launch {
+            val caps = runCatching { client.fetchCapabilities(forceRefresh = true) }.getOrNull()
+            _capabilities.value = caps
+            _telemetrySyncMessage.value = if (caps != null && caps.fetchedAtMs > 0L) {
+                "تم فحص قدرات إضافة ووردبريس بنجاح (${caps.storeName.ifBlank { "المتجر متصل" }})"
+            } else {
+                "تعذر جلب قدرات إضافة ووردبريس — تأكد من تحديث الإضافة واتصال HTTPS."
+            }
+            _isCheckingCapabilities.value = false
+        }
+    }
+
+    fun syncQualityTelemetry() {
+        if (_isSyncingTelemetry.value) return
+        val effectiveUrl = _baseUrl.value.ifBlank { SmartAdvisorPrefs.DEFAULT_BASE_URL }.trim()
+        val effectiveKeyRef = SmartAdvisorAuthResolver.resolveEffectiveKeyRef(vault, _apiKey.value)
+        if (!effectiveUrl.startsWith("https://", ignoreCase = true) || !hasStoredApiKey()) {
+            _telemetrySyncMessage.value = "تأكد من ضبط رابط HTTPS ومفتاح API أولاً قبل مزامنة الجودة."
+            return
+        }
+        prefs.saveCredentials(baseUrl = effectiveUrl, apiKeyRef = effectiveKeyRef, enabled = _enabled.value)
+        _isSyncingTelemetry.value = true
+        viewModelScope.launch {
+            val summary = runCatching {
+                statisticsRepository?.observeStatistics(StatsPeriod.ALL)?.firstOrNull()
+            }.getOrNull()
+            val payload = SmartAdvisorClient.SaQualityTelemetryPayload(
+                totalMessages = summary?.totalMessages ?: 0,
+                totalReplies = summary?.totalReplies ?: 0,
+                successRatePercent = summary?.successRatePercent ?: 0f,
+                duplicatesPrevented = summary?.duplicatesOrCooldownPreventedCount ?: 0,
+                ununderstoodSuppressed = summary?.suppressedUnknownIntentCount ?: 0,
+                verifiedStoreReplies = summary?.verifiedStoreRepliesCount ?: 0,
+                avgQualityScore = ((summary?.successRatePercent ?: 100f).toInt()).coerceIn(0, 100),
+                period = "all"
+            )
+            val response = client.pushQualityTelemetry(payload)
+            _telemetrySyncMessage.value = if (response.ok) {
+                "تمت مزامنة ملخص الجودة ومنع التكرار مع ووردبريس بنجاح"
+            } else {
+                response.error ?: "تعذر إرسال ملخص الجودة إلى ووردبريس (HTTP ${response.statusCode})"
+            }
+            _isSyncingTelemetry.value = false
         }
     }
 

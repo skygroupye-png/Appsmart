@@ -59,7 +59,8 @@ data class UnifiedTestResult(
     val responseType: ResponseType = ResponseType.TEXT_MESSAGE,
     val productMessage: ProductMessage? = null,
     val suppressedByUnknownIntent: Boolean = false,
-    val processingClassification: MessageProcessingClassification? = null
+    val processingClassification: MessageProcessingClassification? = null,
+    val qualityReport: ReplyQualityReport? = null
 )
 
 enum class AiPreviewStatus {
@@ -89,7 +90,8 @@ data class AiReplyPreview(
     val calledSmartAdvisor: Boolean = false,
     val calledWebhook: Boolean = false,
     val redactedError: String? = null,
-    val aiMasterEnabled: Boolean = false
+    val aiMasterEnabled: Boolean = false,
+    val qualityReport: ReplyQualityReport? = null
 )
 
 data class KeywordRulesAiSimulationResult(
@@ -341,7 +343,8 @@ class UnifiedReplyTester internal constructor(
             responseType = decision.responseType,
             productMessage = decision.productMessage,
             suppressedByUnknownIntent = decision.suppressedByUnknownIntent,
-            processingClassification = decision.processingClassification
+            processingClassification = decision.processingClassification,
+            qualityReport = decision.qualityReport
         )
     }
 
@@ -536,7 +539,8 @@ class UnifiedReplyTester internal constructor(
                     calledSmartAdvisor = outcome.calledSmartAdvisor,
                     calledWebhook = outcome.calledWebhook,
                     redactedError = outcome.redactedError,
-                    aiMasterEnabled = aiSettings.enabled
+                    aiMasterEnabled = aiSettings.enabled,
+                    qualityReport = outcome.qualityReport
                 )
             }
             return AiReplyPreview(
@@ -580,7 +584,9 @@ class UnifiedReplyTester internal constructor(
         )
         val aiLatency = (clockMs() - aiStartMs).coerceAtLeast(0L)
         val finalReply = rawReply?.let {
-            AIReplyEngine.enforceToneAndLength(SensitiveDataRedactor.scrub(it, secretVault), aiSettings)
+            val scrubbed = SensitiveDataRedactor.scrub(it, secretVault)
+            val formatted = ReplyQualityGuard.formatForWhatsApp(scrubbed)
+            AIReplyEngine.enforceToneAndLength(formatted, aiSettings)
         }
         return if (!finalReply.isNullOrBlank()) {
             AiReplyPreview(
@@ -589,7 +595,8 @@ class UnifiedReplyTester internal constructor(
                 engineLabel = "${aiSettings.provider.labelAr} (${aiSettings.effectivePrimaryModel()})",
                 latencyMs = aiLatency,
                 usedRuleContextHint = ruleContextHint,
-                aiMasterEnabled = aiSettings.enabled
+                aiMasterEnabled = aiSettings.enabled,
+                qualityReport = ReplyQualityAuditor.audit(replyText = finalReply)
             )
         } else {
             AiReplyPreview(

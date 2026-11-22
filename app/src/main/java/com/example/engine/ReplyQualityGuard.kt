@@ -88,6 +88,23 @@ object ReplyQualityGuard {
         return urls
     }
 
+    data class PolishResult(
+        val text: String,
+        val appliedRepairs: List<String> = emptyList()
+    )
+
+    internal fun collectUngroundedUrls(
+        reply: String,
+        allowedUrls: Set<String>
+    ): List<String> {
+        if (reply.isBlank() || allowedUrls.isEmpty()) return emptyList()
+        return URL_TOKEN_REGEX.findAll(reply)
+            .map { it.value }
+            .filter { token -> normalizeUrlForComparison(token) !in allowedUrls }
+            .distinct()
+            .toList()
+    }
+
     fun sanitizeUngroundedUrls(
         reply: String,
         allowedUrls: Set<String>,
@@ -127,12 +144,37 @@ object ReplyQualityGuard {
         webhookDataSnippet: String,
         anomalies: List<DiagnosticAnomaly>,
         containsEphemeralLink: Boolean
-    ): String {
+    ): String = polishAndGroundReplyDetailed(
+        candidateReply = candidateReply,
+        saIntent = saIntent,
+        verifiedStoreDataUsed = verifiedStoreDataUsed,
+        verifiedKnowledge = verifiedKnowledge,
+        parsedPayload = parsedPayload,
+        webhookDataSnippet = webhookDataSnippet,
+        anomalies = anomalies,
+        containsEphemeralLink = containsEphemeralLink
+    ).text
+
+    fun polishAndGroundReplyDetailed(
+        candidateReply: String,
+        saIntent: String,
+        verifiedStoreDataUsed: Boolean,
+        verifiedKnowledge: SmartAdvisorClient.SaKnowledgeResponse?,
+        parsedPayload: SmartAdvisorResponseParser.ParsedPayload?,
+        webhookDataSnippet: String,
+        anomalies: List<DiagnosticAnomaly>,
+        containsEphemeralLink: Boolean
+    ): PolishResult {
+        val repairs = mutableListOf<String>()
+        val formatted = formatForWhatsApp(candidateReply)
+        if (formatted != candidateReply.trim()) {
+            repairs += "تحويل التنسيق إلى صيغة واتساب"
+        }
         if (containsEphemeralLink) {
-            return formatForWhatsApp(candidateReply)
+            return PolishResult(text = formatted, appliedRepairs = repairs)
         }
 
-        var working = formatForWhatsApp(candidateReply)
+        var working = formatted
 
         if (verifiedStoreDataUsed && verifiedKnowledge != null && verifiedKnowledge.hasVerifiedData) {
             val allowedUrls = extractAllowedUrls(verifiedKnowledge, parsedPayload, webhookDataSnippet)
@@ -140,12 +182,16 @@ object ReplyQualityGuard {
                 ?: verifiedKnowledge.categoryUrl
                 ?: parsedPayload?.products?.firstOrNull()?.productUrl
 
-            if (allowedUrls.isNotEmpty()) {
-                working = sanitizeUngroundedUrls(
+            if (allowedUrls.isNotEmpty() && collectUngroundedUrls(working, allowedUrls).isNotEmpty()) {
+                val afterUrlSanitize = sanitizeUngroundedUrls(
                     reply = working,
                     allowedUrls = allowedUrls,
                     fallbackUrl = primaryVerifiedUrl
                 )
+                if (afterUrlSanitize != working) {
+                    repairs += "إزالة أو استبدال رابط غير موثق"
+                    working = afterUrlSanitize
+                }
             }
 
             val hasQuestionMismatch = DiagnosticAnomaly.REPLY_QUESTION_MISMATCH in anomalies
@@ -156,6 +202,7 @@ object ReplyQualityGuard {
                 )
                 if (deterministicVerified.isNotBlank()) {
                     working = formatForWhatsApp(deterministicVerified)
+                    repairs += "إصلاح عدم تطابق الرد من بيانات المتجر"
                 }
             }
 
@@ -168,10 +215,11 @@ object ReplyQualityGuard {
                 !working.contains(catUrl)
             ) {
                 working = "$working\n\nرابط التصنيف الموثوق:\n$catUrl".trim()
+                repairs += "إرفاق رابط التصنيف الموثوق"
             }
         }
 
-        return working
+        return PolishResult(text = working, appliedRepairs = repairs.distinct())
     }
 
     private fun selectDeterministicVerifiedFallback(

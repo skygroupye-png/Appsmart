@@ -66,7 +66,10 @@ data class StatisticsSummary(
     val last7Days: List<DailyReplyStat> = emptyList(),
     val timelineByCategory: List<TimelineCategoryStat> = emptyList(),
     val keywordRuleBreakdown: List<KeywordRulePerformance> = emptyList(),
-    val sourceDistribution: List<SourceCategoryStat> = emptyList()
+    val sourceDistribution: List<SourceCategoryStat> = emptyList(),
+    val duplicatesOrCooldownPreventedCount: Int = 0,
+    val suppressedUnknownIntentCount: Int = 0,
+    val verifiedStoreRepliesCount: Int = 0
 )
 
 @Singleton
@@ -112,6 +115,17 @@ class StatisticsRepository @Inject constructor(
         )
         val keywordRuleBreakdown = computeKeywordRuleBreakdown(successfulLogs)
         val sourceDistribution = computeSourceDistribution(successfulLogs)
+        val duplicatesOrCooldownPrevented = filteredLogs.count { log ->
+            log.deliveryMethod == MessageQueueWorker.STATUS_SKIPPED_DEDUP ||
+                log.deliveryMethod == MessageQueueWorker.STATUS_SKIPPED_COOLDOWN ||
+                log.deliveryMethod == MessageQueueWorker.STATUS_SKIPPED_SELF
+        }
+        val suppressedUnknownIntent = filteredLogs.count { log ->
+            log.deliveryMethod == "SKIPPED_UNKNOWN_INTENT"
+        }
+        val verifiedStoreReplies = successfulLogs.count { log ->
+            normalizeSourceCategoryKey(log) == ReplySourceCategory.SMART_ADVISOR.name
+        }
 
         return StatisticsSummary(
             totalMessages = totalMessages,
@@ -121,7 +135,10 @@ class StatisticsRepository @Inject constructor(
             last7Days = last7Days,
             timelineByCategory = timelineByCategory,
             keywordRuleBreakdown = keywordRuleBreakdown,
-            sourceDistribution = sourceDistribution
+            sourceDistribution = sourceDistribution,
+            duplicatesOrCooldownPreventedCount = duplicatesOrCooldownPrevented,
+            suppressedUnknownIntentCount = suppressedUnknownIntent,
+            verifiedStoreRepliesCount = verifiedStoreReplies
         )
     }
 

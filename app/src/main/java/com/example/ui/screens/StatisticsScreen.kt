@@ -25,6 +25,7 @@ import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.BarChart
 import androidx.compose.material.icons.filled.Bolt
 import androidx.compose.material.icons.filled.Category
+import androidx.compose.material.icons.filled.Shield
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -142,6 +143,56 @@ fun StatisticsScreen(
                             value = "${String.format(Locale.US, "%.0f", summary.successRatePercent)}%",
                             modifier = Modifier.weight(1f)
                         )
+                    }
+                }
+
+                // Phase 3 Quality & Anti-Duplication Protection Summary
+                item {
+                    Card(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("stats_quality_protection_card"),
+                        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(16.dp),
+                            verticalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Filled.Shield,
+                                    contentDescription = "حماية الجودة ومنع التكرار",
+                                    tint = MaterialTheme.colorScheme.primary
+                                )
+                                Text(
+                                    text = "حماية الجودة ومنع التكرار (${selectedPeriod.labelAr})",
+                                    style = MaterialTheme.typography.titleMedium
+                                )
+                            }
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                            ) {
+                                StatMetricBox(
+                                    title = "تكرار/تهدئة محجوبة",
+                                    value = "${summary.duplicatesOrCooldownPreventedCount}",
+                                    modifier = Modifier.weight(1f)
+                                )
+                                StatMetricBox(
+                                    title = "كتم غير مفهوم",
+                                    value = "${summary.suppressedUnknownIntentCount}",
+                                    modifier = Modifier.weight(1f)
+                                )
+                                StatMetricBox(
+                                    title = "ردود متجر موثقة",
+                                    value = "${summary.verifiedStoreRepliesCount}",
+                                    modifier = Modifier.weight(1f)
+                                )
+                            }
+                        }
                     }
                 }
 

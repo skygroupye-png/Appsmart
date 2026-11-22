@@ -128,7 +128,8 @@ class SmartCollaborationCoordinator(
         val processingClassification: MessageProcessingClassification? = null,
         val suppressedByUnknownIntent: Boolean = false,
         val engineFailureCategory: EngineFailureCategory = EngineFailureCategory.NONE,
-        val traceId: String = ""
+        val traceId: String = "",
+        val qualityReport: ReplyQualityReport? = null
     )
 
     private data class CollectedToolNote(
@@ -1134,8 +1135,8 @@ class SmartCollaborationCoordinator(
             recentTurns = recentTurns
         )
 
-        val resolvedReplyText = rawResolvedReplyText?.let { raw ->
-            val polished = ReplyQualityGuard.polishAndGroundReply(
+        val polishResult = rawResolvedReplyText?.let { raw ->
+            val detailed = ReplyQualityGuard.polishAndGroundReplyDetailed(
                 candidateReply = raw,
                 saIntent = saIntent,
                 verifiedStoreDataUsed = verifiedStoreDataUsed,
@@ -1145,8 +1146,32 @@ class SmartCollaborationCoordinator(
                 anomalies = composedAnomalies,
                 containsEphemeralLink = deliveryContainsEphemeralLink
             )
-            AIReplyEngine.enforceToneAndLength(polished, aiSettings)
-        }?.takeIf { it.isNotBlank() }
+            detailed.copy(
+                text = AIReplyEngine.enforceToneAndLength(detailed.text, aiSettings)
+            )
+        }
+        val resolvedReplyText = polishResult?.text?.takeIf { it.isNotBlank() }
+
+        val qualityReport = resolvedReplyText?.let { finalText ->
+            val previousAssistantReplies = recentTurns
+                .filter { it.role.equals("assistant", ignoreCase = true) }
+                .map { it.text.trim() }
+                .filter { it.isNotBlank() }
+            ReplyQualityAuditor.audit(
+                replyText = finalText,
+                saIntent = saIntent,
+                verifiedStoreDataUsed = verifiedStoreDataUsed,
+                verifiedKnowledge = effectiveVerified,
+                parsedPayload = parsedKnowledge,
+                webhookDataSnippet = webhookDataSnippet,
+                recentAssistantReplies = previousAssistantReplies,
+                anomalies = composedAnomalies,
+                autoRepairsApplied = polishResult.appliedRepairs,
+                containsEphemeralLink = deliveryContainsEphemeralLink,
+                expectedVerifiedDataMissing = lastFailedKnowledge != null && !verifiedStoreDataUsed,
+                hasMediaAttachment = resolvedProductMessage != null
+            )
+        }
 
         val fallbackReply = when {
             resolvedProductMessage != null -> {
@@ -1218,7 +1243,8 @@ class SmartCollaborationCoordinator(
                 finalReply = resolvedReplyText,
                 source = activeEngineLabel
             ),
-            traceId = traceId
+            traceId = traceId,
+            qualityReport = qualityReport
         )
     }
 

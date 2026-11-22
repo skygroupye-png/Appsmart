@@ -110,6 +110,18 @@ class SA_AutoMate_Integration {
             'callback'            => [ __CLASS__, 'delete_rule' ],
             'permission_callback' => [ 'SA_WhatsApp_Reply', 'permission' ],
         ] );
+        register_rest_route( 'smart-advisor/v1', $base . '/quality-telemetry', [
+            [
+                'methods'             => 'GET',
+                'callback'            => [ __CLASS__, 'get_quality_telemetry' ],
+                'permission_callback' => [ 'SA_WhatsApp_Reply', 'permission' ],
+            ],
+            [
+                'methods'             => 'POST',
+                'callback'            => [ __CLASS__, 'record_quality_telemetry' ],
+                'permission_callback' => [ 'SA_WhatsApp_Reply', 'permission' ],
+            ],
+        ] );
     }
 
     private static function config() {
@@ -205,6 +217,7 @@ class SA_AutoMate_Integration {
             ? trim( wp_strip_all_tags( html_entity_decode( (string) get_bloginfo( 'name' ), ENT_QUOTES, 'UTF-8' ) ) )
             : '';
 
+        $rules_state = self::read_rules_state();
         $payload = self::attach_diag( $request, [
             'ok'                      => true,
             'integration'             => 'automate_smart_cooperation',
@@ -219,8 +232,11 @@ class SA_AutoMate_Integration {
             'account_actions_enabled' => $account_actions_enabled,
             'consent_required'        => true,
             'rules_sync'              => true,
+            'rules_count'             => count( $rules_state['rules'] ),
+            'rules_revision'          => (int) $rules_state['revision'],
             'active_context_sync'     => true,
             'reply_quality_grounding' => true,
+            'quality_telemetry'       => true,
             // Descriptive metadata:
             'conversation_owner'      => 'automate_ai',
             'live_history_storage'    => false,
@@ -1913,5 +1929,73 @@ class SA_AutoMate_Integration {
             'updated_at' => $now_ms,
             'rules'      => $remaining,
         ], 200 );
+    }
+
+    // -------------------------------------------------------------------------
+    // Quality & Anti-Duplication Telemetry (/whatsapp/assistant/quality-telemetry)
+    // Stores aggregate counters only (no customer PII or chat contents).
+    // -------------------------------------------------------------------------
+
+    const TELEMETRY_OPTION_KEY = 'sa_automate_quality_telemetry';
+
+    private static function read_telemetry_state() {
+        $raw = get_option( self::TELEMETRY_OPTION_KEY, [] );
+        if ( ! is_array( $raw ) ) {
+            $raw = [];
+        }
+        return [
+            'total_messages'           => max( 0, (int) ( $raw['total_messages'] ?? 0 ) ),
+            'total_replies'            => max( 0, (int) ( $raw['total_replies'] ?? 0 ) ),
+            'success_rate_percent'     => max( 0.0, min( 100.0, (float) ( $raw['success_rate_percent'] ?? 0.0 ) ) ),
+            'duplicates_prevented'     => max( 0, (int) ( $raw['duplicates_prevented'] ?? 0 ) ),
+            'ununderstood_suppressed'  => max( 0, (int) ( $raw['ununderstood_suppressed'] ?? 0 ) ),
+            'verified_store_replies'   => max( 0, (int) ( $raw['verified_store_replies'] ?? 0 ) ),
+            'avg_quality_score'        => max( 0, min( 100, (int) ( $raw['avg_quality_score'] ?? 0 ) ) ),
+            'period'                   => sanitize_key( (string) ( $raw['period'] ?? 'all' ) ),
+            'app_version'              => sanitize_text_field( (string) ( $raw['app_version'] ?? '' ) ),
+            'updated_at'               => max( 0, (int) ( $raw['updated_at'] ?? 0 ) ),
+        ];
+    }
+
+    public static function get_quality_telemetry( $request = null ) {
+        if ( ! self::enabled( 'integration_enabled' ) ) {
+            return new WP_Error( 'sa_automate_integration_disabled', 'تكامل AutoMate AI غير مفعّل.', [ 'status' => 403 ] );
+        }
+        $state = self::read_telemetry_state();
+        $payload = self::attach_diag( $request, [
+            'ok'        => true,
+            'telemetry' => $state,
+        ], 'sa_quality_telemetry_get', '/wp-json/smart-advisor/v1/whatsapp/assistant/quality-telemetry', 'auth_verified', 200 );
+
+        return self::respond( $payload, 200 );
+    }
+
+    public static function record_quality_telemetry( $request ) {
+        if ( ! self::enabled( 'integration_enabled' ) ) {
+            return new WP_Error( 'sa_automate_integration_disabled', 'تكامل AutoMate AI غير مفعّل.', [ 'status' => 403 ] );
+        }
+
+        $now_ms = time() * 1000;
+        $sanitized = [
+            'total_messages'          => max( 0, (int) $request->get_param( 'total_messages' ) ),
+            'total_replies'           => max( 0, (int) $request->get_param( 'total_replies' ) ),
+            'success_rate_percent'    => max( 0.0, min( 100.0, (float) $request->get_param( 'success_rate_percent' ) ) ),
+            'duplicates_prevented'    => max( 0, (int) $request->get_param( 'duplicates_prevented' ) ),
+            'ununderstood_suppressed' => max( 0, (int) $request->get_param( 'ununderstood_suppressed' ) ),
+            'verified_store_replies'  => max( 0, (int) $request->get_param( 'verified_store_replies' ) ),
+            'avg_quality_score'       => max( 0, min( 100, (int) $request->get_param( 'avg_quality_score' ) ) ),
+            'period'                  => sanitize_key( (string) ( $request->get_param( 'period' ) ?? 'all' ) ),
+            'app_version'             => sanitize_text_field( (string) ( $request->get_param( 'app_version' ) ?? '' ) ),
+            'updated_at'              => $now_ms,
+        ];
+
+        update_option( self::TELEMETRY_OPTION_KEY, $sanitized, false );
+
+        $payload = self::attach_diag( $request, [
+            'ok'        => true,
+            'telemetry' => $sanitized,
+        ], 'sa_quality_telemetry_push', '/wp-json/smart-advisor/v1/whatsapp/assistant/quality-telemetry', 'auth_verified', 200 );
+
+        return self::respond( $payload, 200 );
     }
 }

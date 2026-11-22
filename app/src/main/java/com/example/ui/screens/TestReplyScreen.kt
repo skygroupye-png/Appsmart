@@ -99,6 +99,8 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.R
 import com.example.engine.AiPreviewStatus
 import com.example.engine.KeywordRulesAiSimulationResult
+import com.example.engine.ReplyQualityGrade
+import com.example.engine.ReplyQualityReport
 import com.example.engine.ReplySourceCategory
 import com.example.engine.ResponseType
 import com.example.engine.RuleMatchInspection
@@ -920,6 +922,12 @@ private fun AiGeneratedReplyPreviewCard(
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                     }
+                    ai.qualityReport?.let { report ->
+                        QualityReportSummaryBlock(
+                            report = report,
+                            modifier = Modifier.testTag("rule_ai_quality_badge")
+                        )
+                    }
                 }
 
                 AiPreviewStatus.SUPPRESSED_UNKNOWN_INTENT -> {
@@ -1033,7 +1041,8 @@ private fun ChatMessageBubble(message: TestChatMessage) {
             message.needsHuman ||
             message.matchedRuleKeyword.isNotBlank() ||
             message.stageLatenciesMs.isNotEmpty() ||
-            !message.redactedError.isNullOrBlank()
+            !message.redactedError.isNullOrBlank() ||
+            message.qualityReport != null
         )
 
     Box(
@@ -1120,6 +1129,12 @@ private fun ChatMessageBubble(message: TestChatMessage) {
                         if (message.memoryUpdated) TraceMiniChip("ذاكرة محدثة")
                         if (message.needsHuman) {
                             TraceMiniChip("تحويل لبشري", icon = Icons.Filled.SupportAgent)
+                        }
+                        message.qualityReport?.let { report ->
+                            QualityScorePill(
+                                report = report,
+                                modifier = Modifier.testTag("chat_quality_pill")
+                            )
                         }
                     }
 
@@ -1214,6 +1229,29 @@ private fun ChatMessageBubble(message: TestChatMessage) {
                                         style = MaterialTheme.typography.labelSmall,
                                         color = MaterialTheme.colorScheme.error
                                     )
+                                }
+                                message.qualityReport?.let { report ->
+                                    if (report.autoRepairsApplied.isNotEmpty()) {
+                                        Text(
+                                            text = "تحسينات تلقائية: ${report.autoRepairsApplied.joinToString(" • ")}",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MaterialTheme.colorScheme.primary
+                                        )
+                                    }
+                                    if (report.warnings.isNotEmpty()) {
+                                        Text(
+                                            text = "ملاحظات الجودة: ${report.warnings.joinToString(" • ")}",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MaterialTheme.colorScheme.error
+                                        )
+                                    }
+                                    if (report.passedChecks.isNotEmpty()) {
+                                        Text(
+                                            text = "فحوصات ناجحة: ${report.passedChecks.joinToString(" • ")}",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                    }
                                 }
                             }
                         }
@@ -1421,6 +1459,77 @@ private fun ChatComposerBar(
                 Icon(
                     imageVector = Icons.AutoMirrored.Filled.Send,
                     contentDescription = stringResource(R.string.test_reply_send_desc)
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun QualityScorePill(
+    report: ReplyQualityReport,
+    modifier: Modifier = Modifier
+) {
+    val (bgColor, fgColor) = when (report.grade) {
+        ReplyQualityGrade.EXCELLENT ->
+            MaterialTheme.colorScheme.primary.copy(alpha = 0.14f) to MaterialTheme.colorScheme.primary
+        ReplyQualityGrade.GOOD ->
+            MaterialTheme.colorScheme.secondary.copy(alpha = 0.14f) to MaterialTheme.colorScheme.secondary
+        ReplyQualityGrade.NEEDS_REVIEW ->
+            MaterialTheme.colorScheme.tertiary.copy(alpha = 0.16f) to MaterialTheme.colorScheme.tertiary
+        ReplyQualityGrade.POOR ->
+            MaterialTheme.colorScheme.error.copy(alpha = 0.15f) to MaterialTheme.colorScheme.error
+    }
+
+    Surface(
+        color = bgColor,
+        shape = RoundedCornerShape(50.dp),
+        modifier = modifier
+    ) {
+        Text(
+            text = "جودة الرد: ${report.score}/100 • ${report.grade.labelAr}",
+            style = MaterialTheme.typography.labelSmall,
+            fontWeight = FontWeight.SemiBold,
+            color = fgColor,
+            modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+        )
+    }
+}
+
+@Composable
+private fun QualityReportSummaryBlock(
+    report: ReplyQualityReport,
+    modifier: Modifier = Modifier
+) {
+    Surface(
+        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.4f),
+        shape = RoundedCornerShape(10.dp),
+        modifier = modifier.fillMaxWidth()
+    ) {
+        Column(
+            modifier = Modifier.padding(10.dp),
+            verticalArrangement = Arrangement.spacedBy(4.dp)
+        ) {
+            QualityScorePill(report = report)
+            if (report.autoRepairsApplied.isNotEmpty()) {
+                Text(
+                    text = "تحسينات تلقائية: ${report.autoRepairsApplied.joinToString(" • ")}",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.primary
+                )
+            }
+            if (report.warnings.isNotEmpty()) {
+                Text(
+                    text = "ملاحظات: ${report.warnings.joinToString(" • ")}",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.error
+                )
+            }
+            if (report.passedChecks.isNotEmpty()) {
+                Text(
+                    text = "تم التحقق: ${report.passedChecks.joinToString(" • ")}",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
             }
         }

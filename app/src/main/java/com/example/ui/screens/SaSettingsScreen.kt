@@ -22,10 +22,14 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.HelpOutline
 import androidx.compose.material.icons.automirrored.filled.Send
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Key
 import androidx.compose.material.icons.filled.RestartAlt
 import androidx.compose.material.icons.filled.Save
 import androidx.compose.material.icons.filled.SmartToy
+import androidx.compose.material.icons.filled.Sync
 import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material.icons.filled.VisibilityOff
 import androidx.compose.material3.Button
@@ -86,6 +90,10 @@ fun SaSettingsScreen(
     val testResult by viewModel.testResult.collectAsStateWithLifecycle()
     val isTesting by viewModel.isTesting.collectAsStateWithLifecycle()
     val saveStatus by viewModel.saveStatus.collectAsStateWithLifecycle()
+    val capabilities by viewModel.capabilities.collectAsStateWithLifecycle()
+    val isCheckingCapabilities by viewModel.isCheckingCapabilities.collectAsStateWithLifecycle()
+    val isSyncingTelemetry by viewModel.isSyncingTelemetry.collectAsStateWithLifecycle()
+    val telemetrySyncMessage by viewModel.telemetrySyncMessage.collectAsStateWithLifecycle()
     val snackbarHostState = remember { SnackbarHostState() }
 
     var apiKeyInput by remember { mutableStateOf("") }
@@ -373,6 +381,118 @@ fun SaSettingsScreen(
                     }
                 }
 
+                // WordPress Plugin Capabilities & Quality Telemetry Sync Card
+                item {
+                    Card(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("sa_capabilities_card"),
+                        colors = CardDefaults.cardColors(
+                            containerColor = MaterialTheme.colorScheme.surface
+                        )
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(16.dp),
+                            verticalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            Text(
+                                text = "قدرات إضافة ووردبريس ومزامنة الجودة",
+                                style = MaterialTheme.typography.titleMedium
+                            )
+                            Text(
+                                text = "تحقق من تفعيل خصائص المرحلة الثانية والثالثة في إضافة Smart Advisor على متجرك وأرسل ملخص الجودة وإحصاءات منع التكرار.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                OutlinedButton(
+                                    onClick = viewModel::refreshCapabilities,
+                                    enabled = !isCheckingCapabilities,
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .minimumInteractiveComponentSize()
+                                        .testTag("sa_check_capabilities_btn")
+                                ) {
+                                    if (isCheckingCapabilities) {
+                                        CircularProgressIndicator(
+                                            modifier = Modifier.size(16.dp),
+                                            strokeWidth = 2.dp
+                                        )
+                                    } else {
+                                        Icon(
+                                            imageVector = Icons.Filled.CheckCircle,
+                                            contentDescription = null,
+                                            modifier = Modifier.size(16.dp)
+                                        )
+                                    }
+                                    Spacer(modifier = Modifier.width(6.dp))
+                                    Text(
+                                        text = "فحص القدرات",
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+
+                                OutlinedButton(
+                                    onClick = viewModel::syncQualityTelemetry,
+                                    enabled = !isSyncingTelemetry,
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .minimumInteractiveComponentSize()
+                                        .testTag("sa_sync_telemetry_btn")
+                                ) {
+                                    if (isSyncingTelemetry) {
+                                        CircularProgressIndicator(
+                                            modifier = Modifier.size(16.dp),
+                                            strokeWidth = 2.dp
+                                        )
+                                    } else {
+                                        Icon(
+                                            imageVector = Icons.Filled.Sync,
+                                            contentDescription = null,
+                                            modifier = Modifier.size(16.dp)
+                                        )
+                                    }
+                                    Spacer(modifier = Modifier.width(6.dp))
+                                    Text(
+                                        text = "مزامنة الجودة",
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                            }
+
+                            telemetrySyncMessage?.let { msg ->
+                                Text(
+                                    text = msg,
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = MaterialTheme.colorScheme.primary
+                                )
+                            }
+
+                            capabilities?.takeIf { it.fetchedAtMs > 0L }?.let { caps ->
+                                @OptIn(ExperimentalLayoutApi::class)
+                                FlowRow(
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    SaCapabilityBadge("المعرفة", caps.knowledgeEnabled)
+                                    SaCapabilityBadge("الذاكرة", caps.memoryEnabled)
+                                    SaCapabilityBadge("الحسابات", caps.accountActionsEnabled)
+                                    SaCapabilityBadge("السياق متعدد الأدوار", caps.activeContextSync)
+                                    SaCapabilityBadge("مزامنة القواعد (${caps.rulesCount})", caps.rulesSyncEnabled)
+                                    SaCapabilityBadge("تدقيق الجودة", caps.replyQualityGrounding)
+                                    SaCapabilityBadge("مزامنة الإحصاءات", caps.qualityTelemetryEnabled)
+                                }
+                            }
+                        }
+                    }
+                }
+
                 // How SmartAdvisor Works Card
                 item {
                     Card(
@@ -416,6 +536,32 @@ fun SaSettingsScreen(
                 }
             }
         }
+    }
+}
+
+@Composable
+private fun SaCapabilityBadge(
+    label: String,
+    active: Boolean
+) {
+    Surface(
+        color = if (active) {
+            MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.7f)
+        } else {
+            MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.7f)
+        },
+        shape = RoundedCornerShape(50.dp)
+    ) {
+        Text(
+            text = if (active) "✓ $label" else "— $label",
+            style = MaterialTheme.typography.labelSmall,
+            color = if (active) {
+                MaterialTheme.colorScheme.onPrimaryContainer
+            } else {
+                MaterialTheme.colorScheme.onSurfaceVariant
+            },
+            modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+        )
     }
 }
 

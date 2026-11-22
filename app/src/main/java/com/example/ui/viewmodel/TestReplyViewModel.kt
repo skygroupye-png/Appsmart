@@ -57,7 +57,8 @@ data class TestChatMessage(
     val responseType: ResponseType = ResponseType.TEXT_MESSAGE,
     val productMessage: ProductMessage? = null,
     val suppressedByUnknownIntent: Boolean = false,
-    val processingClassification: MessageProcessingClassification? = null
+    val processingClassification: MessageProcessingClassification? = null,
+    val qualityReport: com.example.engine.ReplyQualityReport? = null
 )
 
 data class TestReplyUiState(
@@ -313,7 +314,8 @@ class TestReplyViewModel internal constructor(
                 responseType = result.responseType,
                 productMessage = result.productMessage,
                 suppressedByUnknownIntent = result.suppressedByUnknownIntent,
-                processingClassification = result.processingClassification
+                processingClassification = result.processingClassification,
+                qualityReport = result.qualityReport
             )
 
             _uiState.update { current ->

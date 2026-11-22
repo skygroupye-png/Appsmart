@@ -94,7 +94,32 @@ class SmartAdvisorClient internal constructor(
         val consentRequired: Boolean = true,
         val storeName: String = "",
         val fetchedAtMs: Long = 0L,
-        val activeContextSync: Boolean = false
+        val activeContextSync: Boolean = false,
+        val rulesSyncEnabled: Boolean = false,
+        val replyQualityGrounding: Boolean = false,
+        val qualityTelemetryEnabled: Boolean = false,
+        val rulesCount: Int = 0,
+        val rulesRevision: Int = 0,
+        val pluginVersion: String = ""
+    )
+
+    data class SaQualityTelemetryPayload(
+        val totalMessages: Int,
+        val totalReplies: Int,
+        val successRatePercent: Float,
+        val duplicatesPrevented: Int,
+        val ununderstoodSuppressed: Int,
+        val verifiedStoreReplies: Int,
+        val avgQualityScore: Int,
+        val period: String = "all",
+        val appVersion: String = ""
+    )
+
+    data class SaQualityTelemetryResponse(
+        val ok: Boolean,
+        val statusCode: Int = 200,
+        val updatedAtMs: Long = 0L,
+        val error: String? = null
     )
 
     data class SaKnowledgeResponse(
@@ -356,7 +381,15 @@ class SmartAdvisorClient internal constructor(
                     consentRequired = capsObj["consent_required"]?.jsonPrimitive?.booleanOrNull ?: true,
                     storeName = obj["store_name"]?.jsonPrimitive?.contentOrNull.orEmpty(),
                     fetchedAtMs = now,
-                    activeContextSync = capsObj["active_context_sync"]?.jsonPrimitive?.booleanOrNull ?: false
+                    activeContextSync = capsObj["active_context_sync"]?.jsonPrimitive?.booleanOrNull ?: false,
+                    rulesSyncEnabled = capsObj["rules_sync"]?.jsonPrimitive?.booleanOrNull ?: false,
+                    replyQualityGrounding = capsObj["reply_quality_grounding"]?.jsonPrimitive?.booleanOrNull ?: false,
+                    qualityTelemetryEnabled = capsObj["quality_telemetry"]?.jsonPrimitive?.booleanOrNull ?: false,
+                    rulesCount = obj["rules_count"]?.jsonPrimitive?.intOrNull
+                        ?: capsObj["rules_count"]?.jsonPrimitive?.intOrNull ?: 0,
+                    rulesRevision = obj["rules_revision"]?.jsonPrimitive?.intOrNull
+                        ?: capsObj["rules_revision"]?.jsonPrimitive?.intOrNull ?: 0,
+                    pluginVersion = obj["version"]?.jsonPrimitive?.contentOrNull.orEmpty()
                 )
             }.getOrNull()
             if (parsed != null) {
@@ -365,6 +398,82 @@ class SmartAdvisorClient internal constructor(
             }
         }
         return capabilitiesCache[base] ?: SaCapabilities()
+    }
+
+    suspend fun pushQualityTelemetry(
+        telemetry: SaQualityTelemetryPayload,
+        traceId: String = DiagnosticTraceContext.newTraceId()
+    ): SaQualityTelemetryResponse {
+        val base = assistantBaseUrl()
+        if (base.isBlank()) {
+            return SaQualityTelemetryResponse(
+                ok = false,
+                statusCode = -1,
+                error = "رابط Smart Advisor الآمن (HTTPS) غير مهيأ"
+            )
+        }
+        val url = "$base/quality-telemetry"
+        val body = buildJsonObject {
+            put("total_messages", JsonPrimitive(telemetry.totalMessages.coerceAtLeast(0)))
+            put("total_replies", JsonPrimitive(telemetry.totalReplies.coerceAtLeast(0)))
+            put("success_rate_percent", JsonPrimitive(telemetry.successRatePercent.coerceIn(0f, 100f)))
+            put("duplicates_prevented", JsonPrimitive(telemetry.duplicatesPrevented.coerceAtLeast(0)))
+            put("ununderstood_suppressed", JsonPrimitive(telemetry.ununderstoodSuppressed.coerceAtLeast(0)))
+            put("verified_store_replies", JsonPrimitive(telemetry.verifiedStoreReplies.coerceAtLeast(0)))
+            put("avg_quality_score", JsonPrimitive(telemetry.avgQualityScore.coerceIn(0, 100)))
+            put("period", JsonPrimitive(telemetry.period.ifBlank { "all" }))
+            if (telemetry.appVersion.isNotBlank()) {
+                put("app_version", JsonPrimitive(telemetry.appVersion))
+            }
+        }.toString()
+
+        val result = transport.execute(
+            url = url,
+            method = "POST",
+            headers = prepareHeadersWithDiagnostics(traceId, "sa_quality_telemetry", "POST", url),
+            body = body,
+            contentType = "JSON",
+            maxAttempts = 1,
+            timeoutSeconds = effectiveTimeoutSeconds()
+        )
+        DiagnosticNetworkRecorder.recordHttpResult(
+            logger = diagnosticLogger,
+            traceId = traceId,
+            operationType = "sa_quality_telemetry",
+            method = "POST",
+            rawUrl = url,
+            result = result,
+            defaultStage = DiagnosticStage.STAGE_09_ENGINE_RESPONSE_RECEIVED,
+            extraSecretsToRedact = currentApiSecrets()
+        )
+        return when (result) {
+            is HttpTransport.Result.Success -> runCatching {
+                val obj = json.parseToJsonElement(result.body).jsonObject
+                val telObj = obj["telemetry"] as? JsonObject
+                SaQualityTelemetryResponse(
+                    ok = obj["ok"]?.jsonPrimitive?.booleanOrNull ?: true,
+                    statusCode = result.code,
+                    updatedAtMs = telObj?.get("updated_at")?.jsonPrimitive?.longOrNull ?: 0L,
+                    error = obj["error"]?.jsonPrimitive?.contentOrNull
+                )
+            }.getOrElse {
+                SaQualityTelemetryResponse(
+                    ok = false,
+                    statusCode = result.code,
+                    error = "تعذر قراءة استجابة مزامنة الجودة"
+                )
+            }
+            is HttpTransport.Result.Conflict -> SaQualityTelemetryResponse(
+                ok = false,
+                statusCode = result.code,
+                error = "تعارض أثناء مزامنة ملخص الجودة"
+            )
+            is HttpTransport.Result.Failure -> SaQualityTelemetryResponse(
+                ok = false,
+                statusCode = result.code,
+                error = SensitiveDataRedactor.scrub(result.error, vault)
+            )
+        }
     }
 
     suspend fun queryKnowledge(
