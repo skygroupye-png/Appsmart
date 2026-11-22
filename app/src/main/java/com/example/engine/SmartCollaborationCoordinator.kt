@@ -659,19 +659,24 @@ class SmartCollaborationCoordinator(
                         } else {
                             val saStart = clockMs()
                             val shownIdsForConv = conversationMemoryManager.getShownProductIds(conversationKey)
+                            val activeCtxForConv = conversationMemoryManager.getActiveKnowledgeContext(conversationKey)
                             smartAdvisorClient.queryKnowledge(
                                 query = queryText,
                                 intent = resolvedIntent,
                                 customerKey = contextEntity.customerKey,
                                 isGroup = input.isGroup,
                                 excludeProductIds = shownIdsForConv,
-                                traceId = traceId
+                                traceId = traceId,
+                                activeContext = activeCtxForConv
                             ).also { res ->
                                 latencies["smart_advisor_knowledge"] =
                                     (latencies["smart_advisor_knowledge"] ?: 0L) +
                                         (clockMs() - saStart).coerceAtLeast(0L)
                                 if (res.ok) {
                                     memoForMessage?.knowledge?.put(saSig, res)
+                                    res.activeContext?.let { ctx ->
+                                        conversationMemoryManager.recordActiveKnowledgeContext(conversationKey, ctx)
+                                    }
                                 }
                             }
                         }
@@ -1113,31 +1118,47 @@ class SmartCollaborationCoordinator(
         } else {
             null
         }
-        val resolvedReplyText = if (resolvedResponseType == ResponseType.PRODUCT_IMAGE && resolvedProductMessage != null) {
+        val rawResolvedReplyText = if (resolvedResponseType == ResponseType.PRODUCT_IMAGE && resolvedProductMessage != null) {
             secretVault.redact(resolvedProductMessage.buildCaption())
                 .ifBlank { cleanedReply.orEmpty() }
                 .takeIf { it.isNotBlank() }
         } else {
             cleanedReply
         }
+
+        val composedAnomalies = detectComposedReplyAnomalies(
+            userMessage = input.messageText,
+            replyText = rawResolvedReplyText,
+            saIntent = saIntent,
+            verifiedKnowledge = effectiveVerified,
+            recentTurns = recentTurns
+        )
+
+        val resolvedReplyText = rawResolvedReplyText?.let { raw ->
+            val polished = ReplyQualityGuard.polishAndGroundReply(
+                candidateReply = raw,
+                saIntent = saIntent,
+                verifiedStoreDataUsed = verifiedStoreDataUsed,
+                verifiedKnowledge = effectiveVerified,
+                parsedPayload = parsedKnowledge,
+                webhookDataSnippet = webhookDataSnippet,
+                anomalies = composedAnomalies,
+                containsEphemeralLink = deliveryContainsEphemeralLink
+            )
+            AIReplyEngine.enforceToneAndLength(polished, aiSettings)
+        }?.takeIf { it.isNotBlank() }
+
         val fallbackReply = when {
             resolvedProductMessage != null -> {
-                cleanedReply?.takeIf { it.isNotBlank() } ?: resolvedProductMessage.buildTextFallbackReply()
+                resolvedReplyText?.takeIf { it.isNotBlank() } ?: resolvedProductMessage.buildTextFallbackReply()
             }
-            else -> cleanedReply.orEmpty()
+            else -> resolvedReplyText ?: cleanedReply.orEmpty()
         }
 
         if (!resolvedReplyText.isNullOrBlank()) {
             conversationMemoryManager.resetClarificationState(conversationKey)
         }
 
-        val composedAnomalies = detectComposedReplyAnomalies(
-            userMessage = input.messageText,
-            replyText = resolvedReplyText,
-            saIntent = saIntent,
-            verifiedKnowledge = effectiveVerified,
-            recentTurns = recentTurns
-        )
         diagnosticLogger.logTrace(
             traceId = traceId,
             operationType = "reply_composed",
@@ -1373,13 +1394,31 @@ class SmartCollaborationCoordinator(
     }
 
     private fun buildVerifiedKnowledgeSnippet(k: SmartAdvisorClient.SaKnowledgeResponse): String {
+        val parsedProducts = k.toParsedPayload().products
         return buildString {
+            if (k.storeName.isNotBlank()) {
+                append("المتجر: ").append(k.storeName).append('\n')
+            }
             if (k.summary.isNotBlank()) append(k.summary).append('\n')
             if (k.facts.isNotEmpty()) {
                 k.facts.forEach { append("- ").append(it).append('\n') }
             }
+            k.categoryUrl?.takeIf { it.isNotBlank() }?.let { url ->
+                append("رابط التصنيف الموثوق: ").append(url).append('\n')
+            }
+            if (parsedProducts.isNotEmpty()) {
+                append("ملخص المنتجات المؤكدة:\n")
+                parsedProducts.take(5).forEachIndexed { idx, p ->
+                    append("${idx + 1}. ").append(p.productName)
+                    ProductMessage.formatPriceLine(p.price, p.currency)?.let {
+                        append(" | السعر: ").append(it)
+                    }
+                    p.productUrl?.let { append(" | الرابط: ").append(it) }
+                    append('\n')
+                }
+            }
             if (k.itemsJson != "[]" && k.itemsJson.isNotBlank()) {
-                append("المنتجات المطابقة: ").append(k.itemsJson.take(1200))
+                append("بيانات المنتجات الخام (JSON): ").append(k.itemsJson.take(1200))
             }
         }.trim()
     }

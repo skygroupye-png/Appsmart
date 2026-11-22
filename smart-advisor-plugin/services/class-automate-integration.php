@@ -219,6 +219,8 @@ class SA_AutoMate_Integration {
             'account_actions_enabled' => $account_actions_enabled,
             'consent_required'        => true,
             'rules_sync'              => true,
+            'active_context_sync'     => true,
+            'reply_quality_grounding' => true,
             // Descriptive metadata:
             'conversation_owner'      => 'automate_ai',
             'live_history_storage'    => false,
@@ -501,6 +503,7 @@ class SA_AutoMate_Integration {
                     'gender'            => $cat_res['gender'],
                     'filters'           => $cat_res['filters'],
                     'context_updated'   => (bool) $cat_res['context_updated'],
+                    'active_context'    => $cat_res['active_context'] ?? null,
                     'items'             => $items,
                     'products'          => $items,
                     'has_verified_data' => ! empty( $categories ) || ! empty( $items ),
@@ -527,7 +530,7 @@ class SA_AutoMate_Integration {
                     $customer_hints = self::read_personalization_hints( $ck );
                 }
             }
-            $products = self::find_verified_products( $intent, $query, $limit, $customer_hints, $exclude_ids );
+            $products = self::find_verified_products( $intent, $query, $limit, $customer_hints, $exclude_ids, $incoming_ctx );
         }
 
         $summary = self::build_knowledge_summary( $intent, $facts, $products );
@@ -541,6 +544,7 @@ class SA_AutoMate_Integration {
             'summary'           => $summary,
             'facts'             => array_values( $facts ),
             'categories'        => [],
+            'active_context'    => ! empty( $incoming_ctx ) ? $incoming_ctx : null,
             'items'             => $products,
             'products'          => $products,
             'has_verified_data' => $has_verified,
@@ -1574,13 +1578,20 @@ class SA_AutoMate_Integration {
         return $facts;
     }
 
-    private static function find_verified_products( $intent, $query, $limit, $customer_hints = [], $exclude_ids = [] ) {
+    private static function find_verified_products( $intent, $query, $limit, $customer_hints = [], $exclude_ids = [], $active_ctx = [] ) {
         $args = [
             'status'       => 'publish',
             'limit'        => max( $limit * 3, 12 ),
             'return'       => 'objects',
             'stock_status' => 'instock',
         ];
+        $ctx_cat_id = is_array( $active_ctx ) ? absint( $active_ctx['category_id'] ?? 0 ) : 0;
+        if ( $ctx_cat_id > 0 && function_exists( 'get_term_by' ) ) {
+            $term = get_term_by( 'id', $ctx_cat_id, 'product_cat' );
+            if ( $term && ! is_wp_error( $term ) && ! empty( $term->slug ) ) {
+                $args['category'] = [ $term->slug ];
+            }
+        }
         if ( 'offers' === $intent ) {
             $args['on_sale'] = true;
             $args['orderby'] = 'date';
@@ -1590,6 +1601,12 @@ class SA_AutoMate_Integration {
         }
 
         $found = wc_get_products( $args );
+
+        // Retry without category constraint if scoped search yielded empty results.
+        if ( empty( $found ) && ! empty( $args['category'] ) ) {
+            unset( $args['category'] );
+            $found = wc_get_products( $args );
+        }
 
         // Fallback keyword token matching if WooCommerce exact string search returned nothing.
         if ( empty( $found ) && '' !== $query && 'offers' !== $intent ) {

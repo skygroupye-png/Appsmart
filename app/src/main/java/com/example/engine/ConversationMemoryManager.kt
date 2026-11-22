@@ -6,6 +6,7 @@ import com.example.data.preferences.UnunderstoodFallbackMode
 import com.example.network.ai.AIReplyEngine
 import com.example.network.security.SecretVault
 import com.example.network.security.SensitiveDataRedactor
+import com.example.network.smartadvisor.SmartAdvisorClient
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
@@ -51,6 +52,7 @@ class ConversationMemoryManager(
     private val pendingHandoffTurns = ConcurrentHashMap<String, StagedAssistantTurn>()
     private val shownProductIdsByConversation = ConcurrentHashMap<String, MutableList<Long>>()
     private val clarificationTrackers = ConcurrentHashMap<String, ClarificationTracker>()
+    private val activeKnowledgeContexts = ConcurrentHashMap<String, SmartAdvisorClient.SaActiveContext>()
 
     suspend fun getOrCreateContext(
         conversationKey: String,
@@ -113,6 +115,9 @@ class ConversationMemoryManager(
             current.currentTopic.isNotBlank() &&
             isProductTopic(current.currentTopic) &&
             detectedTopic != current.currentTopic
+        if (productTopicShifted) {
+            activeKnowledgeContexts.remove(conversationKey)
+        }
 
         val extractedProduct = extractProductHint(cleanText, detectedTopicInfo)
         val extractedPrefs = extractTemporaryPreferences(cleanText)
@@ -359,10 +364,24 @@ class ConversationMemoryManager(
         return synchronized(list) { list.toList() }
     }
 
+    fun recordActiveKnowledgeContext(
+        conversationKey: String,
+        activeContext: SmartAdvisorClient.SaActiveContext
+    ) {
+        if (conversationKey.isBlank()) return
+        activeKnowledgeContexts[conversationKey] = activeContext
+    }
+
+    fun getActiveKnowledgeContext(conversationKey: String): SmartAdvisorClient.SaActiveContext? {
+        if (conversationKey.isBlank()) return null
+        return activeKnowledgeContexts[conversationKey]
+    }
+
     fun clearSandboxConversation(conversationKey: String) {
         sandboxContexts.remove(conversationKey)
         shownProductIdsByConversation.remove(conversationKey)
         clarificationTrackers.remove(conversationKey)
+        activeKnowledgeContexts.remove(conversationKey)
         pendingHandoffTurns.entries.removeIf { it.value.isSandbox && it.value.conversationKey == conversationKey }
     }
 

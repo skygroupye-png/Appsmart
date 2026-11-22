@@ -1,0 +1,202 @@
+package com.example.engine
+
+import com.example.network.smartadvisor.SmartAdvisorClient
+import com.example.network.smartadvisor.SmartAdvisorResponseParser
+import java.net.URI
+
+/**
+ * Phase 2 Reply Quality & Grounding Guard:
+ * 1. Normalizes LLM Markdown / HTML artifacts into clean WhatsApp-native formatting.
+ * 2. Prevents hallucinated / ungrounded URLs when verified WordPress / Webhook data is present.
+ * 3. Repairs intent-mismatched or incomplete replies deterministically from verified WordPress facts/catalog data.
+ */
+object ReplyQualityGuard {
+
+    private val MARKDOWN_LINK_REGEX = Regex("""\[([^\]]{1,120})]\((https?://[^\s)]+)\)""")
+    private val MARKDOWN_BOLD_REGEX = Regex("""\*\*([^*\n]{1,200})\*\*""")
+    private val MARKDOWN_HEADER_REGEX = Regex("""(?m)^\s*#{1,6}\s+(.+)$""")
+    private val URL_TOKEN_REGEX = Regex("""https?://[^\s)\]>]+""")
+    private val HTML_TAG_REGEX = Regex("""</?(?:p|div|span|strong|b|em|i|ul|ol|li|h[1-6]|br)\b[^>]*>""", RegexOption.IGNORE_CASE)
+
+    fun formatForWhatsApp(rawReply: String): String {
+        if (rawReply.isBlank()) return ""
+        var text = rawReply.trim()
+
+        // Strip common leftover HTML tags cleanly
+        text = text
+            .replace(Regex("""<br\s*/?>""", RegexOption.IGNORE_CASE), "\n")
+            .replace(Regex("""</p\s*>""", RegexOption.IGNORE_CASE), "\n")
+            .replace(HTML_TAG_REGEX, "")
+            .replace("&nbsp;", " ")
+            .replace("&amp;", "&")
+            .replace("&quot;", "\"")
+
+        // Flatten Markdown links [label](url) -> label: url (or plain url if redundant)
+        text = MARKDOWN_LINK_REGEX.replace(text) { m ->
+            val label = m.groupValues[1].trim()
+            val url = m.groupValues[2].trim()
+            if (label.isEmpty() || label.equals(url, ignoreCase = true) || label in GENERIC_LINK_LABELS) {
+                url
+            } else {
+                "$label: $url"
+            }
+        }
+
+        // Convert Markdown headings & bold syntax into WhatsApp-native *bold*
+        text = MARKDOWN_HEADER_REGEX.replace(text) { m ->
+            "*${m.groupValues[1].trim()}*"
+        }
+        text = MARKDOWN_BOLD_REGEX.replace(text) { m ->
+            "*${m.groupValues[1].trim()}*"
+        }
+
+        return text
+            .replace(Regex("""[ \t]+\n"""), "\n")
+            .replace(Regex("""\n{3,}"""), "\n\n")
+            .trim()
+    }
+
+    fun extractAllowedUrls(
+        verifiedKnowledge: SmartAdvisorClient.SaKnowledgeResponse?,
+        parsedPayload: SmartAdvisorResponseParser.ParsedPayload?,
+        webhookDataSnippet: String = ""
+    ): Set<String> {
+        val urls = linkedSetOf<String>()
+        fun collect(raw: String?) {
+            if (raw.isNullOrBlank()) return
+            URL_TOKEN_REGEX.findAll(raw).forEach { match ->
+                val norm = normalizeUrlForComparison(match.value)
+                if (norm.isNotEmpty()) urls.add(norm)
+            }
+        }
+
+        verifiedKnowledge?.let { k ->
+            collect(k.categoryUrl)
+            collect(k.summary)
+            collect(k.suggestedReply)
+            k.facts.forEach(::collect)
+            collect(k.activeContext?.categoryUrl)
+        }
+        parsedPayload?.let { p ->
+            collect(p.categoryUrl)
+            p.products.forEach { prod ->
+                collect(prod.productUrl)
+                collect(prod.imageUrl)
+            }
+        }
+        collect(webhookDataSnippet)
+        return urls
+    }
+
+    fun sanitizeUngroundedUrls(
+        reply: String,
+        allowedUrls: Set<String>,
+        fallbackUrl: String? = null
+    ): String {
+        if (reply.isBlank() || allowedUrls.isEmpty()) return reply
+        val cleanFallback = fallbackUrl?.trim()?.takeIf { it.isNotEmpty() }
+        var replacedWithFallback = false
+
+        val sanitized = URL_TOKEN_REGEX.replace(reply) { match ->
+            val rawToken = match.value
+            val normalizedToken = normalizeUrlForComparison(rawToken)
+            val trailingPunct = rawToken.takeLastWhile { it in TRAILING_PUNCTUATION }
+            if (normalizedToken in allowedUrls) {
+                rawToken
+            } else if (!replacedWithFallback && cleanFallback != null && !reply.contains(cleanFallback)) {
+                replacedWithFallback = true
+                "$cleanFallback$trailingPunct"
+            } else {
+                ""
+            }
+        }
+
+        return sanitized
+            .replace(Regex("""[:：]\s*(?=\n|$)"""), "")
+            .replace(Regex("""[ \t]{2,}"""), " ")
+            .replace(Regex("""\n{3,}"""), "\n\n")
+            .trim()
+    }
+
+    fun polishAndGroundReply(
+        candidateReply: String,
+        saIntent: String,
+        verifiedStoreDataUsed: Boolean,
+        verifiedKnowledge: SmartAdvisorClient.SaKnowledgeResponse?,
+        parsedPayload: SmartAdvisorResponseParser.ParsedPayload?,
+        webhookDataSnippet: String,
+        anomalies: List<DiagnosticAnomaly>,
+        containsEphemeralLink: Boolean
+    ): String {
+        if (containsEphemeralLink) {
+            return formatForWhatsApp(candidateReply)
+        }
+
+        var working = formatForWhatsApp(candidateReply)
+
+        if (verifiedStoreDataUsed && verifiedKnowledge != null && verifiedKnowledge.hasVerifiedData) {
+            val allowedUrls = extractAllowedUrls(verifiedKnowledge, parsedPayload, webhookDataSnippet)
+            val primaryVerifiedUrl = parsedPayload?.categoryUrl
+                ?: verifiedKnowledge.categoryUrl
+                ?: parsedPayload?.products?.firstOrNull()?.productUrl
+
+            if (allowedUrls.isNotEmpty()) {
+                working = sanitizeUngroundedUrls(
+                    reply = working,
+                    allowedUrls = allowedUrls,
+                    fallbackUrl = primaryVerifiedUrl
+                )
+            }
+
+            val hasQuestionMismatch = DiagnosticAnomaly.REPLY_QUESTION_MISMATCH in anomalies
+            if (hasQuestionMismatch || working.isBlank()) {
+                val deterministicVerified = selectDeterministicVerifiedFallback(
+                    verifiedKnowledge = verifiedKnowledge,
+                    parsedPayload = parsedPayload
+                )
+                if (deterministicVerified.isNotBlank()) {
+                    working = formatForWhatsApp(deterministicVerified)
+                }
+            }
+
+            // Ensure category browse / category link responses never drop the verified WordPress category link
+            val upperIntent = saIntent.trim().uppercase()
+            val catUrl = verifiedKnowledge.categoryUrl?.trim()?.takeIf { it.isNotEmpty() }
+                ?: parsedPayload?.categoryUrl?.trim()?.takeIf { it.isNotEmpty() }
+            if ((upperIntent == "CATEGORY_BROWSE" || upperIntent == "CATEGORY_LINK") &&
+                catUrl != null &&
+                !working.contains(catUrl)
+            ) {
+                working = "$working\n\nرابط التصنيف الموثوق:\n$catUrl".trim()
+            }
+        }
+
+        return working
+    }
+
+    private fun selectDeterministicVerifiedFallback(
+        verifiedKnowledge: SmartAdvisorClient.SaKnowledgeResponse,
+        parsedPayload: SmartAdvisorResponseParser.ParsedPayload?
+    ): String {
+        verifiedKnowledge.suggestedReply.trim().takeIf { it.isNotEmpty() }?.let { return it }
+        parsedPayload?.replyText?.trim()?.takeIf { it.isNotEmpty() }?.let { return it }
+        if (verifiedKnowledge.facts.isNotEmpty()) {
+            return verifiedKnowledge.facts.joinToString("\n")
+        }
+        return verifiedKnowledge.summary.trim()
+    }
+
+    internal fun normalizeUrlForComparison(rawUrl: String): String {
+        val trimmed = rawUrl.trim().trimEnd(*TRAILING_PUNCTUATION).trimEnd('/')
+        return runCatching {
+            val uri = URI(trimmed)
+            val host = uri.host?.lowercase().orEmpty()
+            val scheme = uri.scheme?.lowercase().orEmpty()
+            if (scheme.isEmpty() || host.isEmpty()) trimmed.lowercase()
+            else "$scheme://$host${uri.path.orEmpty().trimEnd('/')}${uri.rawQuery?.let { "?$it" }.orEmpty()}"
+        }.getOrElse { trimmed.lowercase() }
+    }
+
+    private val TRAILING_PUNCTUATION = charArrayOf('.', ',', '،', ';', '؛', '!', '?', '؟', ')', ']', '>')
+    private val GENERIC_LINK_LABELS = setOf("هنا", "رابط", "الرابط", "link", "here", "اضغط هنا")
+}

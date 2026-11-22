@@ -472,10 +472,9 @@ class UnifiedSmartReplyService internal constructor(
                     context = "المرسل: ${request.senderName}"
                 )
                 val finalAiReply = rawAiReply?.let {
-                    AIReplyEngine.enforceToneAndLength(
-                        SensitiveDataRedactor.scrub(it, secretVault),
-                        aiSettings
-                    )
+                    val scrubbed = SensitiveDataRedactor.scrub(it, secretVault)
+                    val formatted = ReplyQualityGuard.formatForWhatsApp(scrubbed)
+                    AIReplyEngine.enforceToneAndLength(formatted, aiSettings)
                 }
                 if (!finalAiReply.isNullOrBlank()) {
                     return Decision(

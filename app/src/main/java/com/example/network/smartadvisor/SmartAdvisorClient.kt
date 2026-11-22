@@ -22,6 +22,7 @@ import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.buildJsonArray
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.intOrNull
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
@@ -34,13 +35,14 @@ import javax.inject.Singleton
 @Singleton
 class SmartAdvisorClient internal constructor(
     private val transport: HttpTransport,
-    private val vault: SecretVault,
+    private val vault: SecretVault?,
     private val baseUrlProvider: () -> String,
     private val apiKeyRefProvider: () -> String,
     private val timeoutSecondsProvider: () -> Int = { HttpTransport.DEFAULT_TIMEOUT_SECONDS },
     private val maxAttemptsProvider: () -> Int = { HttpTransport.DEFAULT_MAX_ATTEMPTS },
     private val clockMs: () -> Long = { System.currentTimeMillis() },
-    private val diagnosticLogger: SafeDiagnosticLogger? = null
+    private val diagnosticLogger: SafeDiagnosticLogger? = null,
+    private val secretLookup: (String) -> String = { ref -> vault?.get(ref).orEmpty() }
 ) {
     @Inject
     constructor(
@@ -74,13 +76,25 @@ class SmartAdvisorClient internal constructor(
         diagnosticLogger = null
     )
 
+    data class SaActiveContext(
+        val rawJson: String = "{}",
+        val categoryId: Long? = null,
+        val categoryName: String = "",
+        val categoryUrl: String? = null,
+        val productType: String = "",
+        val gender: String = "",
+        val shownProductIds: List<Long> = emptyList(),
+        val lastProductIds: List<Long> = emptyList()
+    )
+
     data class SaCapabilities(
         val knowledgeEnabled: Boolean = true,
         val memoryEnabled: Boolean = false,
         val accountActionsEnabled: Boolean = false,
         val consentRequired: Boolean = true,
         val storeName: String = "",
-        val fetchedAtMs: Long = 0L
+        val fetchedAtMs: Long = 0L,
+        val activeContextSync: Boolean = false
     )
 
     data class SaKnowledgeResponse(
@@ -95,7 +109,8 @@ class SmartAdvisorClient internal constructor(
         val error: String? = null,
         val storeName: String = "",
         val categoryUrl: String? = null,
-        val suggestedReply: String = ""
+        val suggestedReply: String = "",
+        val activeContext: SaActiveContext? = null
     ) {
         fun toParsedPayload(selectedProductId: Long? = null): SmartAdvisorResponseParser.ParsedPayload =
             SmartAdvisorResponseParser.parseKnowledgeItems(
@@ -169,7 +184,7 @@ class SmartAdvisorClient internal constructor(
     fun buildHeaders(): Map<String, String> {
         val ref = apiKeyRefProvider().trim()
         if (ref.isEmpty()) return emptyMap()
-        val apiKey = vault.get(ref)
+        val apiKey = secretLookup(ref)
         if (apiKey.isEmpty()) return emptyMap()
         return mapOf(HEADER_API_KEY to apiKey)
     }
@@ -340,7 +355,8 @@ class SmartAdvisorClient internal constructor(
                         ?: false,
                     consentRequired = capsObj["consent_required"]?.jsonPrimitive?.booleanOrNull ?: true,
                     storeName = obj["store_name"]?.jsonPrimitive?.contentOrNull.orEmpty(),
-                    fetchedAtMs = now
+                    fetchedAtMs = now,
+                    activeContextSync = capsObj["active_context_sync"]?.jsonPrimitive?.booleanOrNull ?: false
                 )
             }.getOrNull()
             if (parsed != null) {
@@ -357,7 +373,8 @@ class SmartAdvisorClient internal constructor(
         customerKey: String = "",
         isGroup: Boolean = false,
         excludeProductIds: List<Long> = emptyList(),
-        traceId: String = DiagnosticTraceContext.newTraceId()
+        traceId: String = DiagnosticTraceContext.newTraceId(),
+        activeContext: SaActiveContext? = null
     ): SaKnowledgeResponse {
         val base = assistantBaseUrl()
         if (base.isBlank()) {
@@ -380,6 +397,9 @@ class SmartAdvisorClient internal constructor(
         }
 
         val normalizedIntent = normalizeKnowledgeIntent(intent)
+        val mergedShownIds = (activeContext?.shownProductIds.orEmpty() + excludeProductIds)
+            .filter { it > 0L }
+            .distinct()
         val payload = buildJsonObject {
             put("query", JsonPrimitive(query.trim()))
             put("intent", JsonPrimitive(normalizedIntent))
@@ -390,6 +410,47 @@ class SmartAdvisorClient internal constructor(
                     "exclude_ids",
                     buildJsonArray {
                         excludeProductIds.distinct().forEach { add(JsonPrimitive(it)) }
+                    }
+                )
+            }
+            if (activeContext != null || mergedShownIds.isNotEmpty()) {
+                val baseCtxObj = runCatching {
+                    activeContext?.rawJson?.takeIf { it.isNotBlank() && it != "{}" }
+                        ?.let { json.parseToJsonElement(it) as? JsonObject }
+                }.getOrNull()
+                put(
+                    "active_context",
+                    buildJsonObject {
+                        baseCtxObj?.forEach { (k, v) ->
+                            if (k != "shown_product_ids") put(k, v)
+                        }
+                        if (activeContext?.categoryId != null && baseCtxObj?.containsKey("category_id") != true) {
+                            put("category_id", JsonPrimitive(activeContext.categoryId))
+                        }
+                        val categoryName = activeContext?.categoryName?.takeIf { it.isNotBlank() }
+                        if (categoryName != null && baseCtxObj?.containsKey("category_name") != true) {
+                            put("category_name", JsonPrimitive(categoryName))
+                        }
+                        val categoryUrl = activeContext?.categoryUrl?.takeIf { it.isNotBlank() }
+                        if (categoryUrl != null && baseCtxObj?.containsKey("category_url") != true) {
+                            put("category_url", JsonPrimitive(categoryUrl))
+                        }
+                        val productType = activeContext?.productType?.takeIf { it.isNotBlank() }
+                        if (productType != null && baseCtxObj?.containsKey("product_type") != true) {
+                            put("product_type", JsonPrimitive(productType))
+                        }
+                        val gender = activeContext?.gender?.takeIf { it.isNotBlank() }
+                        if (gender != null && baseCtxObj?.containsKey("gender") != true) {
+                            put("gender", JsonPrimitive(gender))
+                        }
+                        if (mergedShownIds.isNotEmpty()) {
+                            put(
+                                "shown_product_ids",
+                                buildJsonArray {
+                                    mergedShownIds.forEach { add(JsonPrimitive(it)) }
+                                }
+                            )
+                        }
                     }
                 )
             }
@@ -685,7 +746,7 @@ class SmartAdvisorClient internal constructor(
     private fun currentApiSecrets(): List<String> {
         val ref = apiKeyRefProvider().trim()
         if (ref.isEmpty()) return emptyList()
-        val key = vault.get(ref).trim()
+        val key = secretLookup(ref).trim()
         return if (key.length >= 4) listOf(key) else emptyList()
     }
 
@@ -711,6 +772,15 @@ class SmartAdvisorClient internal constructor(
             val categoryUrl = (obj["category_url"] ?: dataObj["category_url"])?.jsonPrimitive?.contentOrNull?.trim()
                 ?.takeIf { it.isNotEmpty() }
             val suggestedReply = (obj["suggested_reply"] ?: dataObj["suggested_reply"])?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
+            val ctxObj = (obj["active_context"] as? JsonObject) ?: (dataObj["active_context"] as? JsonObject)
+            val parsedActiveContext = parseActiveContext(
+                ctxObj = ctxObj,
+                fallbackCatId = (obj["category_id"] ?: dataObj["category_id"])?.jsonPrimitive?.longOrNull,
+                fallbackCatName = (obj["category_name"] ?: dataObj["category_name"])?.jsonPrimitive?.contentOrNull.orEmpty(),
+                fallbackCatUrl = categoryUrl,
+                fallbackProductType = (obj["product_type"] ?: dataObj["product_type"])?.jsonPrimitive?.contentOrNull.orEmpty(),
+                fallbackGender = (obj["gender"] ?: dataObj["gender"])?.jsonPrimitive?.contentOrNull.orEmpty()
+            )
 
             SaKnowledgeResponse(
                 ok = obj["ok"]?.jsonPrimitive?.booleanOrNull ?: true,
@@ -722,7 +792,8 @@ class SmartAdvisorClient internal constructor(
                 statusCode = code,
                 storeName = storeName,
                 categoryUrl = categoryUrl,
-                suggestedReply = suggestedReply
+                suggestedReply = suggestedReply,
+                activeContext = parsedActiveContext
             )
         }.getOrElse {
             SaKnowledgeResponse(
@@ -733,6 +804,45 @@ class SmartAdvisorClient internal constructor(
                 error = "تعذر قراءة استجابة معرفة المتجر"
             )
         }
+    }
+
+    private fun parseActiveContext(
+        ctxObj: JsonObject?,
+        fallbackCatId: Long?,
+        fallbackCatName: String,
+        fallbackCatUrl: String?,
+        fallbackProductType: String,
+        fallbackGender: String
+    ): SaActiveContext? {
+        val catId = ctxObj?.get("category_id")?.jsonPrimitive?.longOrNull ?: fallbackCatId
+        val catName = ctxObj?.get("category_name")?.jsonPrimitive?.contentOrNull?.trim()
+            ?.takeIf { it.isNotEmpty() } ?: fallbackCatName.trim()
+        val catUrl = ctxObj?.get("category_url")?.jsonPrimitive?.contentOrNull?.trim()
+            ?.takeIf { it.isNotEmpty() } ?: fallbackCatUrl
+        val productType = ctxObj?.get("product_type")?.jsonPrimitive?.contentOrNull?.trim()
+            ?.takeIf { it.isNotEmpty() } ?: fallbackProductType.trim()
+        val gender = ctxObj?.get("gender")?.jsonPrimitive?.contentOrNull?.trim()
+            ?.takeIf { it.isNotEmpty() } ?: fallbackGender.trim()
+        val shownIds = (ctxObj?.get("shown_product_ids") as? JsonArray)
+            ?.mapNotNull { it.jsonPrimitive.longOrNull }
+            .orEmpty()
+        val lastIds = (ctxObj?.get("last_product_ids") as? JsonArray)
+            ?.mapNotNull { it.jsonPrimitive.longOrNull }
+            .orEmpty()
+
+        val hasAny = ctxObj != null || catId != null || catName.isNotEmpty() || productType.isNotEmpty() || gender.isNotEmpty()
+        if (!hasAny) return null
+
+        return SaActiveContext(
+            rawJson = ctxObj?.toString() ?: "{}",
+            categoryId = catId,
+            categoryName = catName,
+            categoryUrl = catUrl,
+            productType = productType,
+            gender = gender,
+            shownProductIds = shownIds,
+            lastProductIds = lastIds
+        )
     }
 
     private fun parseMemoryResponse(body: String, code: Int): SaMemoryResponse {
