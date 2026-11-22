@@ -21,7 +21,6 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
-import java.util.concurrent.ConcurrentHashMap
 import javax.inject.Inject
 import javax.inject.Singleton
 
@@ -200,7 +199,7 @@ class AutoReplyEngine internal constructor(
     }
 
     private val engineScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
-    private val lastReplyTimestamps = ConcurrentHashMap<String, Long>()
+    private val conversationGuardState = ConversationGuardState()
 
     fun onNotificationReceived(incoming: IncomingNotificationMessage) {
         engineScope.launch {
@@ -221,6 +220,16 @@ class AutoReplyEngine internal constructor(
             (incoming.packageName in settings.enabledPackages)
         val aiSettings = aiSettingsPrefs.current()
 
+        val senderKey = "${incoming.packageName}:${incoming.senderName.trim().lowercase()}"
+        val conversationKey = ConversationKey.build(
+            packageName = incoming.packageName,
+            senderName = incoming.senderName,
+            phone = incoming.phone,
+            groupName = incoming.groupName,
+            isGroup = incoming.isGroup
+        )
+        val now = clockMs()
+
         if (!skipPreChecks) {
             if (!isLocalActive && !(aiSettings.enabled && incoming.packageName in settings.enabledPackages)) {
                 return LocalOutcome.BlockedDisabled
@@ -230,27 +239,21 @@ class AutoReplyEngine internal constructor(
                 return LocalOutcome.BlockedPolicy
             }
 
-            val senderKey = "${incoming.packageName}:${incoming.senderName.trim().lowercase()}"
-            val now = System.currentTimeMillis()
             val cooldownMs = settings.cooldownMinutes * 60_000L
-            val lastSent = lastReplyTimestamps[senderKey] ?: 0L
-            if (cooldownMs > 0 && now - lastSent < cooldownMs) {
+            val inCooldown = conversationGuardState.isCooldownActive(
+                convKey = conversationKey,
+                legacyConvKey = senderKey,
+                nowMs = now,
+                cooldownMs = cooldownMs,
+                fetchLatestFromDb = { key -> repository.getLatestSentReplyForConversation(key) }
+            )
+            if (inCooldown) {
                 return LocalOutcome.BlockedCooldown
             }
         } else if (!isLocalActive && !aiSettings.enabled) {
             // Local auto-reply and AI are off while an external webhook/SA path may still be active
             return LocalOutcome.NoMatch
         }
-
-        val senderKey = "${incoming.packageName}:${incoming.senderName.trim().lowercase()}"
-        val conversationKey = ConversationKey.build(
-            packageName = incoming.packageName,
-            senderName = incoming.senderName,
-            phone = incoming.phone,
-            groupName = incoming.groupName,
-            isGroup = incoming.isGroup
-        )
-        val now = System.currentTimeMillis()
 
         val decision = unifiedService.resolve(
             UnifiedSmartReplyService.Request(
@@ -289,6 +292,7 @@ class AutoReplyEngine internal constructor(
                     sentReply = safeReason,
                     isGroup = incoming.isGroup,
                     deliveryMethod = DELIVERY_SKIPPED_UNKNOWN_INTENT,
+                    timestamp = now,
                     msgKey = incoming.msgKey,
                     conversationKey = conversationKey,
                     sourceCategory = statusName,
@@ -311,10 +315,6 @@ class AutoReplyEngine internal constructor(
 
         if (!decision.matched || (replyToSend.isNullOrBlank() && ruleImageUri == null)) {
             return LocalOutcome.NoMatch
-        }
-
-        if (!skipPreChecks) {
-            lastReplyTimestamps[senderKey] = now
         }
 
         // Record incoming turn locally for non-AI rule replies only after confirming we have a response
@@ -449,6 +449,12 @@ class AutoReplyEngine internal constructor(
                     }
                 }
 
+                val sentAtMs = clockMs()
+                conversationGuardState.recordSent(conversationKey, safeLoggedReply, sentAtMs)
+                if (senderKey != conversationKey) {
+                    conversationGuardState.recordSent(senderKey, safeLoggedReply, sentAtMs)
+                }
+
                 repository.recordReplyLog(
                     ReplyLogEntity(
                         senderName = incoming.senderName,
@@ -457,6 +463,7 @@ class AutoReplyEngine internal constructor(
                         sentReply = safeLoggedReply,
                         isGroup = incoming.isGroup,
                         deliveryMethod = outcome.deliveryMethod,
+                        timestamp = sentAtMs,
                         msgKey = incoming.msgKey,
                         conversationKey = conversationKey,
                         sourceCategory = sourceCategoryLabel,
@@ -491,6 +498,7 @@ class AutoReplyEngine internal constructor(
                         sentReply = SensitiveDataRedactor.scrub(outcome.error, secretVault),
                         isGroup = incoming.isGroup,
                         deliveryMethod = MessageQueueWorker.STATUS_FAILED_CONFIRMED,
+                        timestamp = clockMs(),
                         msgKey = incoming.msgKey,
                         conversationKey = conversationKey,
                         sourceCategory = sourceCategoryLabel,
@@ -521,6 +529,7 @@ class AutoReplyEngine internal constructor(
                         sentReply = SensitiveDataRedactor.scrub(outcome.error, secretVault),
                         isGroup = incoming.isGroup,
                         deliveryMethod = MessageQueueWorker.STATUS_DELIVERY_UNKNOWN,
+                        timestamp = clockMs(),
                         msgKey = incoming.msgKey,
                         conversationKey = conversationKey,
                         sourceCategory = sourceCategoryLabel,

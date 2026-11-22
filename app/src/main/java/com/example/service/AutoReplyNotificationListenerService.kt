@@ -5,16 +5,13 @@ import android.os.Build
 import android.service.notification.NotificationListenerService
 import android.service.notification.StatusBarNotification
 import android.util.Log
+import com.example.engine.InboundMessageCoalescer
 import com.example.engine.NotificationCoordinator
+import com.example.engine.NotificationMessageExtractor
 import com.example.engine.NotificationPayload
 import com.example.engine.PendingReplyCoordinator
 import com.example.engine.ReplyDispatcher
 import dagger.hilt.android.AndroidEntryPoint
-import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.SupervisorJob
-import kotlinx.coroutines.cancel
-import kotlinx.coroutines.launch
 import javax.inject.Inject
 
 @AndroidEntryPoint
@@ -29,7 +26,8 @@ class AutoReplyNotificationListenerService : NotificationListenerService() {
     @Inject
     lateinit var replyDispatcher: ReplyDispatcher
 
-    private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+    @Inject
+    lateinit var inboundMessageCoalescer: InboundMessageCoalescer
 
     override fun onListenerConnected() {
         super.onListenerConnected()
@@ -42,7 +40,9 @@ class AutoReplyNotificationListenerService : NotificationListenerService() {
     }
 
     override fun onDestroy() {
-        serviceScope.cancel()
+        if (::inboundMessageCoalescer.isInitialized) {
+            inboundMessageCoalescer.cancelAll()
+        }
         super.onDestroy()
     }
 
@@ -56,20 +56,25 @@ class AutoReplyNotificationListenerService : NotificationListenerService() {
         if ((notification.flags and Notification.FLAG_ONGOING_EVENT) != 0) return
 
         val extras = notification.extras ?: return
-        val rawTitle = extras.getCharSequence(Notification.EXTRA_TITLE)?.toString()?.trim().orEmpty()
-        val bigText = extras.getCharSequence(Notification.EXTRA_BIG_TEXT)?.toString()?.trim()
-        val normalText = extras.getCharSequence(Notification.EXTRA_TEXT)?.toString()?.trim()
-        val messageText = (bigText ?: normalText).orEmpty()
-
-        if (rawTitle.isEmpty() || messageText.isEmpty()) return
-
+        val initialTitle = extras.getCharSequence(Notification.EXTRA_TITLE)?.toString()?.trim().orEmpty()
         val conversationTitle = extras.getCharSequence(Notification.EXTRA_CONVERSATION_TITLE)?.toString()?.trim()
         val isGroupExplicit = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
             extras.getBoolean(Notification.EXTRA_IS_GROUP_CONVERSATION, false)
         } else {
             !conversationTitle.isNullOrEmpty()
         }
-        val isGroup = isGroupExplicit || (!conversationTitle.isNullOrEmpty() && conversationTitle != rawTitle)
+        val isGroup = isGroupExplicit || (!conversationTitle.isNullOrEmpty() && conversationTitle != initialTitle)
+
+        val extracted = NotificationMessageExtractor.extractFromNotification(
+            notification = notification,
+            rawTitle = initialTitle,
+            conversationTitle = conversationTitle,
+            isGroup = isGroup
+        ) ?: return
+
+        val rawTitle = extracted.effectiveRawTitle
+        val messageText = extracted.messageText
+        if (rawTitle.isEmpty() || messageText.isEmpty()) return
 
         val senderName = if (isGroup && !conversationTitle.isNullOrEmpty()) {
             conversationTitle
@@ -92,12 +97,13 @@ class AutoReplyNotificationListenerService : NotificationListenerService() {
             groupName = conversationTitle,
             isGroup = isGroup,
             replyAction = replyAction,
-            contentIntent = notification.contentIntent
+            contentIntent = notification.contentIntent,
+            messageTimestampMs = extracted.messageTimestampMs
         )
 
-        serviceScope.launch {
+        inboundMessageCoalescer.submit(payload) { coalescedPayload ->
             runCatching {
-                notificationCoordinator.process(payload)
+                notificationCoordinator.process(coalescedPayload)
             }.onFailure { err ->
                 Log.e(TAG, "Error handling posted notification", err)
             }

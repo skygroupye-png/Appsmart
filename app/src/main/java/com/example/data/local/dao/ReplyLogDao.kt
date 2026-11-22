@@ -48,6 +48,23 @@ interface ReplyLogDao {
     )
     suspend fun markInFlightLogsAsDeliveryUnknown(): Int
 
+    @Query(
+        """
+        SELECT * FROM reply_logs
+        WHERE conversationKey = :conversationKey
+          AND deliveryMethod != ''
+          AND deliveryMethod NOT LIKE 'SKIPPED_%'
+          AND deliveryMethod NOT IN (
+              'FAILED', 'FAILED_CONFIRMED', 'DELIVERY_UNKNOWN',
+              'IN_FLIGHT', 'PERMANENTLY_FAILED', 'NO_MATCH',
+              'REPLY_SUPPRESSED', 'WEBHOOK_NO_REPLY'
+          )
+        ORDER BY timestamp DESC, id DESC
+        LIMIT 1
+        """
+    )
+    suspend fun getLatestSentReplyForConversation(conversationKey: String): ReplyLogEntity?
+
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insertLog(log: ReplyLogEntity): Long
 

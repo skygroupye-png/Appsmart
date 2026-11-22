@@ -36,7 +36,8 @@ data class NotificationPayload(
     val replyAction: Notification.Action? = null,
     val contentIntent: PendingIntent? = null,
     val directSendInvoker: ((Notification.Action, String) -> Unit)? = null,
-    val contentSendInvoker: ((PendingIntent) -> Unit)? = null
+    val contentSendInvoker: ((PendingIntent) -> Unit)? = null,
+    val messageTimestampMs: Long = 0L
 )
 
 data class CoordinatorResult(
@@ -127,26 +128,20 @@ class NotificationCoordinator internal constructor(
         conversationMemoryManager = null
     )
 
-    private data class SentEcho(
-        val normalizedText: String,
-        val timestampMs: Long
-    )
-
-    private val lastSentReplies = ConcurrentHashMap<String, SentEcho>()
-    private val lastReplyTimestamps = ConcurrentHashMap<String, Long>()
+    private val conversationGuardState = ConversationGuardState()
 
     fun recordOutgoingReply(packageName: String, senderName: String, replyText: String) {
-        val convKey = conversationKey(packageName, senderName)
-        recordOutgoingReplyByKey(convKey, replyText)
+        val now = clockMs()
+        val canonicalKey = ConversationKey.build(packageName = packageName, senderName = senderName)
+        val legacyKey = conversationKey(packageName, senderName)
+        conversationGuardState.recordSent(canonicalKey, replyText, now)
+        if (legacyKey != canonicalKey) {
+            conversationGuardState.recordSent(legacyKey, replyText, now)
+        }
     }
 
     private fun recordOutgoingReplyByKey(convKey: String, replyText: String) {
-        val now = clockMs()
-        lastReplyTimestamps[convKey] = now
-        val clean = normalizeForComparison(replyText)
-        if (clean.isNotEmpty()) {
-            lastSentReplies[convKey] = SentEcho(clean, now)
-        }
+        conversationGuardState.recordSent(convKey, replyText, clockMs())
     }
 
     suspend fun process(payload: NotificationPayload): CoordinatorResult {
@@ -156,7 +151,8 @@ class NotificationCoordinator internal constructor(
         val msgKey = IdempotencyGuard.deriveMsgKey(
             packageName = payload.packageName,
             sbnKey = cleanSbnKey,
-            text = payload.messageText
+            text = payload.messageText,
+            messageTimestampMs = payload.messageTimestampMs
         )
         val now = clockMs()
         val convKey = ConversationKey.build(
@@ -166,6 +162,7 @@ class NotificationCoordinator internal constructor(
             groupName = payload.groupName,
             isGroup = payload.isGroup
         )
+        val legacyConvKey = conversationKey(payload.packageName, payload.senderName)
         val settings = repository.getCurrentSettings()
         val serverConfig = serverRepo.get()
         val webhookEnabled = serverConfig?.isEnabled == true
@@ -187,17 +184,21 @@ class NotificationCoordinator internal constructor(
             return CoordinatorResult(msgKey, MessageQueueWorker.STATUS_SKIPPED_DISABLED)
         }
 
-        // 2. Echo & Summary check (No reservation, no token)
+        // 2. Echo & Summary check (No reservation, no token; L1 RAM + Room persisted)
         val normalizedIncoming = normalizeForComparison(payload.messageText)
         if (isSummaryText(normalizedIncoming)) {
             recordSkip(payload, msgKey, convKey, MessageQueueWorker.STATUS_SKIPPED_SELF, "تجاهل إشعار ملخص متعدد", now)
             return CoordinatorResult(msgKey, MessageQueueWorker.STATUS_SKIPPED_SELF)
         }
-        val recentEcho = lastSentReplies[convKey]
-        if (recentEcho != null &&
-            (now - recentEcho.timestampMs) <= ECHO_WINDOW_MS &&
-            recentEcho.normalizedText == normalizedIncoming
-        ) {
+        val isEcho = conversationGuardState.isRecentEcho(
+            convKey = convKey,
+            legacyConvKey = legacyConvKey,
+            normalizedIncoming = normalizedIncoming,
+            nowMs = now,
+            windowMs = ECHO_WINDOW_MS,
+            fetchLatestFromDb = { key -> repository.getLatestSentReplyForConversation(key) }
+        )
+        if (isEcho) {
             diagnosticLogger?.logTrace(
                 traceId = DiagnosticTraceContext.newTraceId(),
                 operationType = "duplicate_echo_guard",
@@ -235,10 +236,16 @@ class NotificationCoordinator internal constructor(
             return CoordinatorResult(msgKey, MessageQueueWorker.STATUS_SKIPPED_POLICY)
         }
 
-        // 4. Conversation Cooldown check (No reservation, no token)
+        // 4. Conversation Cooldown check (No reservation, no token; L1 RAM + Room persisted)
         val cooldownMs = settings.cooldownMinutes * 60_000L
-        val lastSentAt = lastReplyTimestamps[convKey]
-        if (cooldownMs > 0L && lastSentAt != null && (now - lastSentAt) < cooldownMs) {
+        val inCooldown = conversationGuardState.isCooldownActive(
+            convKey = convKey,
+            legacyConvKey = legacyConvKey,
+            nowMs = now,
+            cooldownMs = cooldownMs,
+            fetchLatestFromDb = { key -> repository.getLatestSentReplyForConversation(key) }
+        )
+        if (inCooldown) {
             recordSkip(
                 payload,
                 msgKey,

@@ -164,6 +164,21 @@ open class IdempotencyGuard(
             return digest.joinToString("") { "%02x".format(it) }.take(32)
         }
 
+        fun deriveMsgKey(
+            packageName: String,
+            sbnKey: String,
+            text: String,
+            messageTimestampMs: Long
+        ): String {
+            if (messageTimestampMs <= 0L) {
+                return deriveMsgKey(packageName, sbnKey, text)
+            }
+            val payload = "${packageName.trim()}|${sbnKey.trim()}|ts=$messageTimestampMs|${normalizeText(text)}"
+            val digest = MessageDigest.getInstance("SHA-256")
+                .digest(payload.toByteArray(Charsets.UTF_8))
+            return digest.joinToString("") { "%02x".format(it) }.take(32)
+        }
+
         fun validateLeaseDuration(
             leaseDurationMs: Long,
             maxAttempts: Int = HttpTransport.DEFAULT_MAX_ATTEMPTS,

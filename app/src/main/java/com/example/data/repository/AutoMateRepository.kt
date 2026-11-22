@@ -240,6 +240,9 @@ class AutoMateRepository @Inject constructor(
 
     suspend fun recordReplyLog(log: ReplyLogEntity) = replyLogDao.insertLog(log)
 
+    suspend fun getLatestSentReplyForConversation(conversationKey: String): ReplyLogEntity? =
+        if (conversationKey.isBlank()) null else replyLogDao.getLatestSentReplyForConversation(conversationKey)
+
     suspend fun clearReplyLogs() = replyLogDao.clearLogs()
 
     // Settings mutations
