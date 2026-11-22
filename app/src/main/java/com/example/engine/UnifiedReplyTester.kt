@@ -1,12 +1,15 @@
 package com.example.engine
 
+import com.example.data.local.entity.ReplyRuleEntity
 import com.example.data.preferences.AiSettingsPrefs
+import com.example.data.preferences.AiSettingsState
 import com.example.data.repository.AutoMateRepository
 import com.example.data.repository.ServerConfigRepository
 import com.example.data.security.SmartAdvisorPrefs
 import com.example.network.WebhookClient
 import com.example.network.ai.AIReplyEngine
 import com.example.network.security.SecretVault
+import com.example.network.security.SensitiveDataRedactor
 import com.example.network.smartadvisor.SmartAdvisorClient
 import javax.inject.Inject
 import javax.inject.Singleton
@@ -57,6 +60,46 @@ data class UnifiedTestResult(
     val productMessage: ProductMessage? = null,
     val suppressedByUnknownIntent: Boolean = false,
     val processingClassification: MessageProcessingClassification? = null
+)
+
+enum class AiPreviewStatus {
+    SUCCESS,
+    SUPPRESSED_UNKNOWN_INTENT,
+    NOT_CONFIGURED,
+    ERROR
+}
+
+data class RuleMatchInspection(
+    val rule: ReplyRuleEntity,
+    val resolvedReplyText: String,
+    val templateTitle: String? = null,
+    val isWildcard: Boolean = false,
+    val isNonConclusiveAiAssisted: Boolean = false,
+    val isWinner: Boolean = false
+)
+
+data class AiReplyPreview(
+    val status: AiPreviewStatus,
+    val replyText: String = "",
+    val engineLabel: String = "",
+    val latencyMs: Long = 0L,
+    val switchedToFallback: Boolean = false,
+    val detectedIntent: String = "",
+    val usedRuleContextHint: String = "",
+    val calledSmartAdvisor: Boolean = false,
+    val calledWebhook: Boolean = false,
+    val redactedError: String? = null,
+    val aiMasterEnabled: Boolean = false
+)
+
+data class KeywordRulesAiSimulationResult(
+    val simulatedMessage: String,
+    val isGroup: Boolean,
+    val winningRule: RuleMatchInspection?,
+    val allMatchedEnabledRules: List<RuleMatchInspection>,
+    val disabledMatchingRules: List<ReplyRuleEntity>,
+    val aiPreview: AiReplyPreview,
+    val totalLatencyMs: Long
 )
 
 @Singleton
@@ -302,9 +345,287 @@ class UnifiedReplyTester internal constructor(
         )
     }
 
+    suspend fun evaluateKeywordRulesAndAiPreview(
+        message: String,
+        senderName: String = DEFAULT_TEST_SENDER,
+        isGroup: Boolean = false,
+        conversationKey: String = DEFAULT_TEST_CONVERSATION_KEY,
+        phone: String = "",
+        includeRuleContextInAi: Boolean = false
+    ): KeywordRulesAiSimulationResult {
+        val totalStartMs = clockMs()
+        val cleanMessage = message.trim()
+        val allRules = repository.getAllRulesOnce()
+            .sortedWith(compareByDescending<ReplyRuleEntity> { it.priority }.thenByDescending { it.createdAt })
+
+        if (cleanMessage.isEmpty()) {
+            val aiSettings = aiSettingsPrefs.current()
+            return KeywordRulesAiSimulationResult(
+                simulatedMessage = "",
+                isGroup = isGroup,
+                winningRule = null,
+                allMatchedEnabledRules = emptyList(),
+                disabledMatchingRules = emptyList(),
+                aiPreview = AiReplyPreview(
+                    status = AiPreviewStatus.ERROR,
+                    redactedError = "أدخل رسالة محاكاة غير فارغة لاختبار القواعد ورد الذكاء الاصطناعي.",
+                    aiMasterEnabled = aiSettings.enabled
+                ),
+                totalLatencyMs = 0L
+            )
+        }
+
+        val enabledRules = allRules.filter { it.isEnabled }
+        val disabledMatchingRules = allRules.filter { !it.isEnabled && RuleMatcher.matchesRule(cleanMessage, it) }
+
+        val winningEntity = RuleMatcher.findBestMatch(cleanMessage, enabledRules)
+        val incomingMessage = IncomingMessage(
+            app = "com.whatsapp",
+            sender = senderName,
+            senderName = senderName,
+            message = cleanMessage,
+            phone = phone,
+            groupName = if (isGroup) "مجموعة تجريبية" else "",
+            isGroup = isGroup,
+            notificationId = "rule-ai-sim-$totalStartMs",
+            timestamp = totalStartMs
+        )
+
+        val matchedEnabledEntities = enabledRules
+            .filter { RuleMatcher.matchesRule(cleanMessage, it) }
+            .sortedWith(
+                compareBy<ReplyRuleEntity> { it.keyword.trim() == "*" }
+                    .thenByDescending { it.priority }
+                    .thenByDescending { it.createdAt }
+            )
+
+        val allInspections = matchedEnabledEntities.map { entity ->
+            val resolved = repository.resolveRuleContent(entity)
+            val resolvedBody = VariableEngine.resolveTemplate(resolved.replyText, incomingMessage)
+            val rawLower = resolved.replyText.lowercase()
+            val isNonConclusive = resolved.replyText.isBlank() && resolved.imageUri.isNullOrBlank() ||
+                rawLower.contains("[ai]") ||
+                rawLower.contains("{{ai_context}}") ||
+                rawLower.contains("{{ai_assist}}")
+            RuleMatchInspection(
+                rule = entity,
+                resolvedReplyText = resolvedBody,
+                templateTitle = resolved.templateTitle,
+                isWildcard = entity.keyword.trim() == "*",
+                isNonConclusiveAiAssisted = isNonConclusive,
+                isWinner = winningEntity?.id == entity.id
+            )
+        }
+        val winningInspection = allInspections.firstOrNull { it.isWinner }
+
+        val aiSettings = aiSettingsPrefs.current()
+        val ruleContextHint = buildRuleContextHint(winningInspection, includeRuleContextInAi)
+        val aiPreview = runAiPreview(
+            cleanMessage = cleanMessage,
+            senderName = senderName,
+            isGroup = isGroup,
+            phone = phone,
+            conversationKey = "${conversationKey}:rule_ai_preview",
+            aiSettings = aiSettings,
+            ruleContextHint = ruleContextHint
+        )
+
+        return KeywordRulesAiSimulationResult(
+            simulatedMessage = cleanMessage,
+            isGroup = isGroup,
+            winningRule = winningInspection,
+            allMatchedEnabledRules = allInspections,
+            disabledMatchingRules = disabledMatchingRules,
+            aiPreview = aiPreview,
+            totalLatencyMs = (clockMs() - totalStartMs).coerceAtLeast(0L)
+        )
+    }
+
+    fun isAiEngineConfigured(aiSettings: AiSettingsState = aiSettingsPrefs.current()): Boolean {
+        val primaryKey = secretVault.get(AiSettingsPrefs.apiKeyRefFor(aiSettings.provider)).trim()
+        val primaryConfigured = when (aiSettings.provider) {
+            AIReplyEngine.Provider.OPENAI,
+            AIReplyEngine.Provider.GEMINI -> primaryKey.isNotBlank()
+            AIReplyEngine.Provider.NEW_API -> primaryKey.isNotBlank() && aiSettings.primaryBaseUrl.isNotBlank()
+            AIReplyEngine.Provider.OLLAMA -> aiSettings.primaryBaseUrl.isNotBlank() || aiSettings.ollamaBaseUrl.isNotBlank()
+        }
+        val fallbackConfigured = aiSettings.fallbackEnabled && (
+            aiSettings.ollamaBaseUrl.isNotBlank() ||
+                (aiSettings.fallbackUseNewApiGateway &&
+                    aiSettings.primaryBaseUrl.isNotBlank() &&
+                    secretVault.get(AiSettingsPrefs.KEY_REF_NEW_API).isNotBlank())
+            )
+        return primaryConfigured || fallbackConfigured
+    }
+
+    private suspend fun runAiPreview(
+        cleanMessage: String,
+        senderName: String,
+        isGroup: Boolean,
+        phone: String,
+        conversationKey: String,
+        aiSettings: AiSettingsState,
+        ruleContextHint: String
+    ): AiReplyPreview {
+        if (!isAiEngineConfigured(aiSettings)) {
+            return AiReplyPreview(
+                status = AiPreviewStatus.NOT_CONFIGURED,
+                engineLabel = "${aiSettings.provider.labelAr} (${aiSettings.effectivePrimaryModel()})",
+                usedRuleContextHint = ruleContextHint,
+                aiMasterEnabled = aiSettings.enabled
+            )
+        }
+
+        val aiStartMs = clockMs()
+        val coordinator = smartCollaborationCoordinator
+        if (coordinator != null) {
+            val outcome = runCatching {
+                coordinator.collaborate(
+                    SmartCollaborationCoordinator.CollaborationInput(
+                        packageName = "com.whatsapp",
+                        senderName = senderName,
+                        rawTitle = senderName,
+                        phone = phone,
+                        groupName = if (isGroup) "مجموعة تجريبية" else null,
+                        isGroup = isGroup,
+                        messageText = cleanMessage,
+                        isSandbox = true,
+                        conversationKeyOverride = conversationKey,
+                        messageId = "rule-ai-preview-$aiStartMs",
+                        keywordContextHint = ruleContextHint
+                    )
+                )
+            }.getOrElse { err ->
+                return AiReplyPreview(
+                    status = AiPreviewStatus.ERROR,
+                    engineLabel = "${aiSettings.provider.labelAr} (${aiSettings.effectivePrimaryModel()})",
+                    latencyMs = (clockMs() - aiStartMs).coerceAtLeast(0L),
+                    usedRuleContextHint = ruleContextHint,
+                    redactedError = SensitiveDataRedactor.scrub(
+                        err.localizedMessage ?: "تعذر توليد الرد من محرك الذكاء الاصطناعي",
+                        secretVault
+                    ),
+                    aiMasterEnabled = aiSettings.enabled
+                )
+            }
+
+            val aiLatency = (clockMs() - aiStartMs).coerceAtLeast(0L)
+            if (outcome.suppressedByUnknownIntent) {
+                return AiReplyPreview(
+                    status = AiPreviewStatus.SUPPRESSED_UNKNOWN_INTENT,
+                    engineLabel = outcome.activeEngine.ifBlank { aiSettings.provider.labelAr },
+                    latencyMs = aiLatency,
+                    switchedToFallback = outcome.switchedToQwen,
+                    detectedIntent = outcome.saIntent,
+                    usedRuleContextHint = ruleContextHint,
+                    redactedError = outcome.redactedError,
+                    aiMasterEnabled = aiSettings.enabled
+                )
+            }
+            if (!outcome.replyText.isNullOrBlank()) {
+                return AiReplyPreview(
+                    status = AiPreviewStatus.SUCCESS,
+                    replyText = SensitiveDataRedactor.scrub(outcome.replyText, secretVault),
+                    engineLabel = outcome.activeEngine.ifBlank {
+                        "${aiSettings.provider.labelAr} (${aiSettings.effectivePrimaryModel()})"
+                    },
+                    latencyMs = aiLatency,
+                    switchedToFallback = outcome.switchedToQwen,
+                    detectedIntent = outcome.saIntent,
+                    usedRuleContextHint = ruleContextHint,
+                    calledSmartAdvisor = outcome.calledSmartAdvisor,
+                    calledWebhook = outcome.calledWebhook,
+                    redactedError = outcome.redactedError,
+                    aiMasterEnabled = aiSettings.enabled
+                )
+            }
+            return AiReplyPreview(
+                status = AiPreviewStatus.ERROR,
+                engineLabel = outcome.activeEngine.ifBlank { aiSettings.provider.labelAr },
+                latencyMs = aiLatency,
+                switchedToFallback = outcome.switchedToQwen,
+                usedRuleContextHint = ruleContextHint,
+                redactedError = outcome.redactedError ?: "لم يرجع محرك الذكاء الاصطناعي رداً صالحاً.",
+                aiMasterEnabled = aiSettings.enabled
+            )
+        }
+
+        // Direct fallback path when coordinator is not injected (e.g., lightweight tests)
+        val systemPrompt = buildString {
+            if (aiSettings.systemPrompt.isNotBlank()) {
+                append(aiSettings.systemPrompt.trim()).append("\n\n")
+            }
+            append("ضوابط الرد:\n")
+            append("- النبرة: ").append(aiSettings.effectiveToneInstruction()).append('\n')
+            append("- الطول: ").append(aiSettings.effectiveLengthInstruction()).append('\n')
+            append("- اللغة: ").append(aiSettings.effectiveLanguageInstruction())
+            if (ruleContextHint.isNotBlank()) {
+                append("\n- سياق القاعدة المطابقة: ").append(ruleContextHint)
+            }
+        }.trim()
+
+        val config = AIReplyEngine.AIConfig(
+            provider = aiSettings.provider,
+            apiKey = secretVault.get(AiSettingsPrefs.apiKeyRefFor(aiSettings.provider)),
+            model = aiSettings.effectivePrimaryModel(),
+            systemPrompt = systemPrompt,
+            temperature = aiSettings.temperature,
+            maxTokens = aiSettings.maxTokens,
+            baseUrl = aiSettings.primaryBaseUrl
+        )
+        val rawReply = aiReplyEngine.generateReplyWithFallback(
+            message = cleanMessage,
+            primaryConfig = config,
+            context = "المرسل: $senderName"
+        )
+        val aiLatency = (clockMs() - aiStartMs).coerceAtLeast(0L)
+        val finalReply = rawReply?.let {
+            AIReplyEngine.enforceToneAndLength(SensitiveDataRedactor.scrub(it, secretVault), aiSettings)
+        }
+        return if (!finalReply.isNullOrBlank()) {
+            AiReplyPreview(
+                status = AiPreviewStatus.SUCCESS,
+                replyText = finalReply,
+                engineLabel = "${aiSettings.provider.labelAr} (${aiSettings.effectivePrimaryModel()})",
+                latencyMs = aiLatency,
+                usedRuleContextHint = ruleContextHint,
+                aiMasterEnabled = aiSettings.enabled
+            )
+        } else {
+            AiReplyPreview(
+                status = AiPreviewStatus.ERROR,
+                engineLabel = "${aiSettings.provider.labelAr} (${aiSettings.effectivePrimaryModel()})",
+                latencyMs = aiLatency,
+                usedRuleContextHint = ruleContextHint,
+                redactedError = "تعذر الحصول على استجابة من محرك الذكاء الاصطناعي",
+                aiMasterEnabled = aiSettings.enabled
+            )
+        }
+    }
+
+    private fun buildRuleContextHint(
+        winningRule: RuleMatchInspection?,
+        includeRuleContextInAi: Boolean
+    ): String {
+        if (winningRule == null) return ""
+        val cleaned = winningRule.resolvedReplyText
+            .replace("[AI]", "", ignoreCase = true)
+            .replace("{{ai_context}}", "", ignoreCase = true)
+            .replace("{{ai_assist}}", "", ignoreCase = true)
+            .trim()
+        if (winningRule.isNonConclusiveAiAssisted) {
+            return cleaned.ifBlank {
+                "تمت مطابقة الكلمة المفتاحية (${winningRule.rule.keyword}) للاستعانة بها في صياغة رد الذكاء."
+            }
+        }
+        if (!includeRuleContextInAi) return ""
+        return "طابقت الرسالة القاعدة (${winningRule.rule.keyword})، والرد المحلي المقابل لها هو: $cleaned"
+    }
+
     fun resetSession(conversationKey: String = DEFAULT_TEST_CONVERSATION_KEY) {
         menuReplyManager.clearActiveMenu(conversationKey)
         conversationMemoryManager?.clearSandboxConversation(conversationKey)
+        conversationMemoryManager?.clearSandboxConversation("${conversationKey}:rule_ai_preview")
         conversationMemoryManager?.clearSandboxConversation(
             ConversationKey.build("com.whatsapp", DEFAULT_TEST_SENDER, isGroup = true, groupName = "مجموعة تجريبية")
         )

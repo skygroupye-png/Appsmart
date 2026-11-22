@@ -33,9 +33,13 @@ import com.example.data.repository.AutoMateRepository
 import com.example.data.repository.ServerConfigRepository
 import com.example.data.repository.ServerConfigRepositoryImpl
 import com.example.data.security.SmartAdvisorPrefs
+import com.example.engine.AiPreviewStatus
+import com.example.engine.AiReplyPreview
+import com.example.engine.KeywordRulesAiSimulationResult
 import com.example.engine.MenuOption
 import com.example.engine.MenuReplyManager
 import com.example.engine.ReplySourceCategory
+import com.example.engine.RuleMatchInspection
 import com.example.engine.UnifiedReplyTester
 import com.example.network.HttpTransport
 import com.example.network.WebhookClient
@@ -523,5 +527,174 @@ class UnifiedReplyTestSuiteTest {
         composeRule.onNodeWithTag("test_reply_back_button").performClick()
         composeRule.waitForIdle()
         assertEquals(1, backCount)
+    }
+
+    @Test
+    fun `evaluateKeywordRulesAndAiPreview inspects matched rules AND generates AI preview even when rule matches`() = runTest {
+        repository.upsertRule(
+            ReplyRuleEntity(keyword = "السعر", replyText = "الأسعار تبدأ من 50 ريال لـ {{sender_name}}", matchType = MatchType.CONTAINS, isEnabled = true, priority = 10)
+        )
+        repository.upsertRule(
+            ReplyRuleEntity(keyword = "سعر", replyText = "قاعدة ثانوية أقل أولوية", matchType = MatchType.CONTAINS, isEnabled = true, priority = 3)
+        )
+        repository.upsertRule(
+            ReplyRuleEntity(keyword = "بكم", replyText = "قاعدة معطلة", matchType = MatchType.CONTAINS, isEnabled = false, priority = 8)
+        )
+
+        aiSettingsPrefs.save(
+            AiSettingsState(
+                enabled = true,
+                provider = AIReplyEngine.Provider.OPENAI,
+                model = "gpt-4o-mini",
+                fallbackEnabled = false
+            )
+        )
+        secretVault.put(AiSettingsPrefs.apiKeyRefFor(AIReplyEngine.Provider.OPENAI), "sk-sim-test-123")
+        fakeTransport.handler = { _, _, _, _ ->
+            HttpTransport.Result.Success(
+                body = """{"choices":[{"message":{"content":"أهلاً بك! يسعدني توضيح تفاصيل الأسعار والباقات المتاحة لدينا."}}]}""",
+                code = 200,
+                ms = 18L
+            )
+        }
+
+        val result = tester.evaluateKeywordRulesAndAiPreview(
+            message = "بكم السعر؟",
+            senderName = "أحمد",
+            includeRuleContextInAi = true
+        )
+
+        assertEquals("السعر", result.winningRule?.rule?.keyword)
+        assertEquals("الأسعار تبدأ من 50 ريال لـ أحمد", result.winningRule?.resolvedReplyText)
+        assertEquals(2, result.allMatchedEnabledRules.size)
+        assertEquals(1, result.disabledMatchingRules.size)
+        assertEquals("بكم", result.disabledMatchingRules.first().keyword)
+        assertEquals(AiPreviewStatus.SUCCESS, result.aiPreview.status)
+        assertTrue(result.aiPreview.replyText.contains("تفاصيل الأسعار"))
+        assertTrue(result.aiPreview.usedRuleContextHint.contains("السعر"))
+    }
+
+    @Test
+    fun `evaluateKeywordRulesAndAiPreview reports NOT_CONFIGURED cleanly when no AI key is set`() = runTest {
+        repository.upsertRule(
+            ReplyRuleEntity(keyword = "مرحبا", replyText = "أهلاً وسهلاً!", matchType = MatchType.CONTAINS, isEnabled = true, priority = 5)
+        )
+        aiSettingsPrefs.save(AiSettingsState(enabled = false, fallbackEnabled = false))
+
+        val result = tester.evaluateKeywordRulesAndAiPreview(message = "مرحبا")
+
+        assertEquals("مرحبا", result.winningRule?.rule?.keyword)
+        assertEquals(AiPreviewStatus.NOT_CONFIGURED, result.aiPreview.status)
+    }
+
+    @Test
+    fun `TestReplyViewModel and TestReplyContent support Rule + AI Simulator tab`() = runTest {
+        val rule = ReplyRuleEntity(
+            id = 1L,
+            keyword = "السعر",
+            replyText = "السعر 99 ريال",
+            matchType = MatchType.CONTAINS,
+            isEnabled = true,
+            priority = 10
+        )
+        repository.upsertRule(rule)
+        aiSettingsPrefs.save(
+            AiSettingsState(
+                enabled = true,
+                provider = AIReplyEngine.Provider.OPENAI,
+                model = "gpt-4o-mini",
+                fallbackEnabled = false
+            )
+        )
+        secretVault.put(AiSettingsPrefs.apiKeyRefFor(AIReplyEngine.Provider.OPENAI), "sk-vm-sim-999")
+        fakeTransport.handler = { _, _, _, _ ->
+            HttpTransport.Result.Success(
+                body = """{"choices":[{"message":{"content":"مرحباً! سعر الباقة الحالية 99 ريال شاملة التوصيل."}}]}""",
+                code = 200,
+                ms = 14L
+            )
+        }
+
+        val vm = TestReplyViewModel(
+            unifiedReplyTester = tester,
+            repository = repository,
+            aiSettingsPrefs = aiSettingsPrefs,
+            serverConfigRepository = serverConfigRepository,
+            smartAdvisorPrefs = smartAdvisorPrefs,
+            clockMs = { fakeNowMs }
+        )
+        vm.applyInitialArgs(initialTab = 1, prefillMessage = "كم السعر؟")
+        awaitCondition { !vm.uiState.value.isSimulatingRulesAndAi && vm.uiState.value.ruleAiResult != null }
+
+        assertEquals(1, vm.uiState.value.activeTab)
+        assertEquals("كم السعر؟", vm.uiState.value.ruleTestInput)
+        assertEquals(AiPreviewStatus.SUCCESS, vm.uiState.value.ruleAiResult?.aiPreview?.status)
+
+        var selectedTab by mutableStateOf(1)
+        val simResult = KeywordRulesAiSimulationResult(
+            simulatedMessage = "كم السعر؟",
+            isGroup = false,
+            winningRule = RuleMatchInspection(
+                rule = rule,
+                resolvedReplyText = "السعر 99 ريال",
+                isWinner = true
+            ),
+            allMatchedEnabledRules = listOf(
+                RuleMatchInspection(
+                    rule = rule,
+                    resolvedReplyText = "السعر 99 ريال",
+                    isWinner = true
+                )
+            ),
+            disabledMatchingRules = emptyList(),
+            aiPreview = AiReplyPreview(
+                status = AiPreviewStatus.SUCCESS,
+                replyText = "مرحباً! سعر الباقة الحالية 99 ريال شاملة التوصيل.",
+                engineLabel = "OpenAI (gpt-4o-mini)",
+                latencyMs = 14L,
+                aiMasterEnabled = true
+            ),
+            totalLatencyMs = 18L
+        )
+        var uiState by mutableStateOf(
+            TestReplyUiState(
+                activeTab = selectedTab,
+                ruleTestInput = "كم السعر؟",
+                ruleAiResult = simResult,
+                aiConfigured = true,
+                aiEnabled = true,
+                aiProviderLabel = "OpenAI (gpt-4o-mini)"
+            )
+        )
+
+        composeRule.setContent {
+            CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Rtl) {
+                AutoMateTheme(darkTheme = true) {
+                    TestReplyContent(
+                        uiState = uiState,
+                        onBack = {},
+                        onSendMessage = {},
+                        onToggleGroupMode = {},
+                        onReset = {},
+                        onSelectTab = { tab ->
+                            selectedTab = tab
+                            uiState = uiState.copy(activeTab = tab)
+                        },
+                        onRuleTestInputChange = { uiState = uiState.copy(ruleTestInput = it) },
+                        onToggleIncludeRuleContext = { uiState = uiState.copy(includeRuleContextInAi = it) },
+                        onRunRuleAndAiSimulation = {},
+                        onNavigateToAISettings = {}
+                    )
+                }
+            }
+        }
+
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("test_reply_tab_rules_ai").assertIsDisplayed()
+        composeRule.onNodeWithTag("rule_ai_simulator_input").assertIsDisplayed()
+        composeRule.onNodeWithTag("rule_ai_match_card").assertIsDisplayed()
+        composeRule.onNodeWithTag("rule_ai_preview_card").assertIsDisplayed()
+        composeRule.onNodeWithText("السعر 99 ريال").assertIsDisplayed()
+        composeRule.onNodeWithText("مرحباً! سعر الباقة الحالية 99 ريال شاملة التوصيل.").assertIsDisplayed()
     }
 }

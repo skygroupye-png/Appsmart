@@ -11,13 +11,16 @@ import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -29,24 +32,42 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.Chat
+import androidx.compose.material.icons.automirrored.filled.Rule
 import androidx.compose.material.icons.automirrored.filled.Send
+import androidx.compose.material.icons.filled.AutoAwesome
+import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.Clear
+import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.DoneAll
+import androidx.compose.material.icons.filled.ErrorOutline
 import androidx.compose.material.icons.filled.Groups
 import androidx.compose.material.icons.filled.Image
 import androidx.compose.material.icons.filled.Person
+import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.SupportAgent
+import androidx.compose.material.icons.filled.WarningAmber
+import androidx.compose.material3.AssistChip
+import androidx.compose.material3.Button
+import androidx.compose.material3.Card
+import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledIconButton
+import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.IconButtonDefaults
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
+import androidx.compose.material3.PrimaryTabRow
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
+import androidx.compose.material3.Tab
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
@@ -65,8 +86,10 @@ import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
@@ -74,8 +97,11 @@ import androidx.compose.ui.unit.dp
 import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.R
+import com.example.engine.AiPreviewStatus
+import com.example.engine.KeywordRulesAiSimulationResult
 import com.example.engine.ReplySourceCategory
 import com.example.engine.ResponseType
+import com.example.engine.RuleMatchInspection
 import com.example.ui.viewmodel.TestChatMessage
 import com.example.ui.viewmodel.TestReplyUiState
 import com.example.ui.viewmodel.TestReplyViewModel
@@ -87,13 +113,17 @@ import java.util.Locale
 fun TestReplyScreen(
     onBack: () -> Unit,
     modifier: Modifier = Modifier,
+    initialTab: Int = 0,
+    prefillMessage: String = "",
+    onNavigateToAISettings: () -> Unit = {},
     viewModel: TestReplyViewModel = hiltViewModel()
 ) {
     BackHandler(onBack = onBack)
 
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
 
-    LaunchedEffect(Unit) {
+    LaunchedEffect(initialTab, prefillMessage) {
+        viewModel.applyInitialArgs(initialTab = initialTab, prefillMessage = prefillMessage)
         viewModel.refreshCapabilitiesSummary()
     }
 
@@ -103,6 +133,11 @@ fun TestReplyScreen(
         onSendMessage = viewModel::sendTestMessage,
         onToggleGroupMode = viewModel::toggleGroupMode,
         onReset = viewModel::resetConversation,
+        onSelectTab = viewModel::selectTab,
+        onRuleTestInputChange = viewModel::updateRuleTestInput,
+        onToggleIncludeRuleContext = viewModel::toggleIncludeRuleContextInAi,
+        onRunRuleAndAiSimulation = { viewModel.runRuleAndAiSimulation() },
+        onNavigateToAISettings = onNavigateToAISettings,
         modifier = modifier
     )
 }
@@ -115,7 +150,12 @@ fun TestReplyContent(
     onSendMessage: (String) -> Unit,
     onToggleGroupMode: (Boolean) -> Unit,
     onReset: () -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    onSelectTab: (Int) -> Unit = {},
+    onRuleTestInputChange: (String) -> Unit = {},
+    onToggleIncludeRuleContext: (Boolean) -> Unit = {},
+    onRunRuleAndAiSimulation: () -> Unit = {},
+    onNavigateToAISettings: () -> Unit = {}
 ) {
     var inputText by rememberSaveable { mutableStateOf("") }
     val listState = rememberLazyListState()
@@ -241,15 +281,17 @@ fun TestReplyContent(
             )
         },
         bottomBar = {
-            ChatComposerBar(
-                inputText = inputText,
-                isEvaluating = uiState.isEvaluating,
-                onInputChange = { inputText = it },
-                onSend = submitCurrentInput
-            )
+            if (uiState.activeTab == 0) {
+                ChatComposerBar(
+                    inputText = inputText,
+                    isEvaluating = uiState.isEvaluating,
+                    onInputChange = { inputText = it },
+                    onSend = submitCurrentInput
+                )
+            }
         }
     ) { innerPadding ->
-        Box(
+        Column(
             modifier = Modifier
                 .fillMaxSize()
                 .padding(innerPadding)
@@ -264,49 +306,692 @@ fun TestReplyContent(
                         radius = size.minDimension * 0.45f,
                         center = Offset(size.width * 0.2f, size.height * 0.25f)
                     )
-                },
-            contentAlignment = Alignment.TopCenter
+                }
         ) {
-            LazyColumn(
-                state = listState,
-                modifier = Modifier
-                    .fillMaxSize()
-                    .widthIn(max = 720.dp)
-                    .testTag("test_reply_message_list"),
-                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 12.dp),
-                verticalArrangement = Arrangement.spacedBy(10.dp)
+            PrimaryTabRow(
+                selectedTabIndex = uiState.activeTab,
+                containerColor = MaterialTheme.colorScheme.surface
             ) {
-                item(key = "day_header") {
-                    Box(
+                Tab(
+                    selected = uiState.activeTab == 0,
+                    onClick = { onSelectTab(0) },
+                    text = {
+                        Text(
+                            text = "المحاكي الموحد",
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    },
+                    modifier = Modifier.testTag("test_reply_tab_unified")
+                )
+                Tab(
+                    selected = uiState.activeTab == 1,
+                    onClick = { onSelectTab(1) },
+                    text = {
+                        Text(
+                            text = "اختبار القواعد + AI",
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    },
+                    modifier = Modifier.testTag("test_reply_tab_rules_ai")
+                )
+            }
+
+            Box(
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxWidth(),
+                contentAlignment = Alignment.TopCenter
+            ) {
+                if (uiState.activeTab == 0) {
+                    LazyColumn(
+                        state = listState,
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .widthIn(max = 720.dp)
+                            .testTag("test_reply_message_list"),
+                        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 12.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        item(key = "day_header") {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(vertical = 4.dp),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Surface(
+                                    color = MaterialTheme.colorScheme.primaryContainer,
+                                    shape = RoundedCornerShape(50.dp),
+                                    tonalElevation = 2.dp,
+                                    modifier = Modifier.testTag("test_reply_day_chip")
+                                ) {
+                                    Text(
+                                        text = stringResource(R.string.test_reply_today),
+                                        style = MaterialTheme.typography.labelLarge,
+                                        color = MaterialTheme.colorScheme.onPrimaryContainer,
+                                        fontWeight = FontWeight.Medium,
+                                        modifier = Modifier.padding(horizontal = 18.dp, vertical = 6.dp)
+                                    )
+                                }
+                            }
+                        }
+
+                        items(uiState.messages, key = { it.id }) { msg ->
+                            ChatMessageBubble(message = msg)
+                        }
+
+                        item(key = "evaluating_indicator") {
+                            androidx.compose.animation.AnimatedVisibility(visible = uiState.isEvaluating) {
+                                EvaluatingReplyBubble()
+                            }
+                        }
+                    }
+                } else {
+                    RuleAndAiSimulatorPane(
+                        uiState = uiState,
+                        onInputChange = onRuleTestInputChange,
+                        onToggleIncludeRuleContext = onToggleIncludeRuleContext,
+                        onRunSimulation = onRunRuleAndAiSimulation,
+                        onNavigateToAISettings = onNavigateToAISettings
+                    )
+                }
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun RuleAndAiSimulatorPane(
+    uiState: TestReplyUiState,
+    onInputChange: (String) -> Unit,
+    onToggleIncludeRuleContext: (Boolean) -> Unit,
+    onRunSimulation: () -> Unit,
+    onNavigateToAISettings: () -> Unit
+) {
+    val clipboard = LocalClipboardManager.current
+
+    LazyColumn(
+        modifier = Modifier
+            .fillMaxSize()
+            .widthIn(max = 720.dp)
+            .navigationBarsPadding()
+            .imePadding()
+            .testTag("rule_ai_simulator_list"),
+        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 14.dp),
+        verticalArrangement = Arrangement.spacedBy(14.dp)
+    ) {
+        item {
+            Card(
+                modifier = Modifier.fillMaxWidth(),
+                shape = MaterialTheme.shapes.large,
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
+            ) {
+                Column(
+                    modifier = Modifier.padding(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Filled.Rule,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.primary
+                        )
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "محاكاة رسالة لاختبار القواعد والذكاء الاصطناعي",
+                                style = MaterialTheme.typography.titleMedium,
+                                fontWeight = FontWeight.Bold
+                            )
+                            Text(
+                                text = "اكتب رسالة واردة متوقعة لمشاهدة القاعدة المطابقة وما سيكون عليه رد الذكاء الاصطناعي في نفس الوقت.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
+
+                    OutlinedTextField(
+                        value = uiState.ruleTestInput,
+                        onValueChange = onInputChange,
+                        label = { Text("الرسالة المحاكاة (مثال: كم سعر المنتج؟)") },
+                        placeholder = { Text("اكتب رسالة العميل هنا...") },
+                        minLines = 2,
+                        maxLines = 5,
+                        trailingIcon = {
+                            if (uiState.ruleTestInput.isNotEmpty()) {
+                                IconButton(
+                                    onClick = { onInputChange("") },
+                                    modifier = Modifier.minimumInteractiveComponentSize()
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Filled.Clear,
+                                        contentDescription = "مسح النص"
+                                    )
+                                }
+                            }
+                        },
+                        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
+                        keyboardActions = KeyboardActions(onSend = { onRunSimulation() }),
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(vertical = 4.dp),
-                        contentAlignment = Alignment.Center
+                            .testTag("rule_ai_simulator_input")
+                    )
+
+                    if (uiState.quickRuleSamples.isNotEmpty()) {
+                        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Text(
+                                text = "كلمات سريعة من قواعدك المفعّلة:",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                            FlowRow(
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                uiState.quickRuleSamples.forEach { sample ->
+                                    AssistChip(
+                                        onClick = { onInputChange(sample) },
+                                        label = {
+                                            Text(
+                                                text = sample,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                        },
+                                        modifier = Modifier.minimumInteractiveComponentSize()
+                                    )
+                                }
+                            }
+                        }
+                    }
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
                     ) {
-                        Surface(
-                            color = MaterialTheme.colorScheme.primaryContainer,
-                            shape = RoundedCornerShape(50.dp),
-                            tonalElevation = 2.dp,
-                            modifier = Modifier.testTag("test_reply_day_chip")
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "تضمين القاعدة المطابقة كسياق للـ AI",
+                                style = MaterialTheme.typography.bodyMedium,
+                                fontWeight = FontWeight.Medium
+                            )
+                            Text(
+                                text = "يمرر نص القاعدة المطابقة للموديل لصياغة رد ذكي مخصص أو إثرائه.",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Switch(
+                            checked = uiState.includeRuleContextInAi,
+                            onCheckedChange = onToggleIncludeRuleContext,
+                            modifier = Modifier.testTag("rule_ai_context_switch")
+                        )
+                    }
+
+                    Button(
+                        onClick = onRunSimulation,
+                        enabled = uiState.ruleTestInput.isNotBlank() && !uiState.isSimulatingRulesAndAi,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .minimumInteractiveComponentSize()
+                            .testTag("rule_ai_simulator_run_btn")
+                    ) {
+                        if (uiState.isSimulatingRulesAndAi) {
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(18.dp),
+                                strokeWidth = 2.dp,
+                                color = MaterialTheme.colorScheme.onPrimary
+                            )
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Text("جاري فحص القواعد وتوليد رد AI...")
+                        } else {
+                            Icon(
+                                imageVector = Icons.Filled.PlayArrow,
+                                contentDescription = null,
+                                modifier = Modifier.size(20.dp)
+                            )
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Text("اختبار القواعد ورد الذكاء الاصطناعي")
+                        }
+                    }
+                }
+            }
+        }
+
+        val sim = uiState.ruleAiResult
+        if (sim != null) {
+            item(key = "rule_match_card") {
+                KeywordMatchInspectionCard(
+                    result = sim,
+                    onCopyText = { text -> clipboard.setText(AnnotatedString(text)) }
+                )
+            }
+            item(key = "ai_preview_card") {
+                AiGeneratedReplyPreviewCard(
+                    result = sim,
+                    onCopyText = { text -> clipboard.setText(AnnotatedString(text)) },
+                    onNavigateToAISettings = onNavigateToAISettings
+                )
+            }
+        } else if (!uiState.isSimulatingRulesAndAi) {
+            item(key = "empty_hint") {
+                Card(
+                    modifier = Modifier.fillMaxWidth(),
+                    colors = CardDefaults.cardColors(
+                        containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f)
+                    )
+                ) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(20.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.AutoAwesome,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(32.dp)
+                        )
+                        Text(
+                            text = "جاهز للمحاكاة",
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                        Text(
+                            text = "أدخل رسالة تجريبية واضغط على زر الاختبار لمقارنة نتيجة قواعد الكلمات المفتاحية جنباً إلى جنب مع الرد المولّد بالذكاء الاصطناعي (${uiState.aiProviderLabel}).",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun KeywordMatchInspectionCard(
+    result: KeywordRulesAiSimulationResult,
+    onCopyText: (String) -> Unit
+) {
+    val winner = result.winningRule
+    val matched = winner != null
+
+    Card(
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("rule_ai_match_card"),
+        shape = MaterialTheme.shapes.large,
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
+    ) {
+        Column(
+            modifier = Modifier.padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Icon(
+                        imageVector = if (matched) Icons.Filled.CheckCircle else Icons.Filled.WarningAmber,
+                        contentDescription = null,
+                        tint = if (matched) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.tertiary
+                    )
+                    Text(
+                        text = "نتيجة مطابقة قواعد الكلمات المفتاحية",
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.Bold
+                    )
+                }
+                Surface(
+                    color = if (matched) {
+                        MaterialTheme.colorScheme.primaryContainer
+                    } else {
+                        MaterialTheme.colorScheme.surfaceVariant
+                    },
+                    shape = RoundedCornerShape(50.dp)
+                ) {
+                    Text(
+                        text = if (matched) "مطابق" else "لا يوجد تطابق",
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = FontWeight.SemiBold,
+                        color = if (matched) {
+                            MaterialTheme.colorScheme.onPrimaryContainer
+                        } else {
+                            MaterialTheme.colorScheme.onSurfaceVariant
+                        },
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+                    )
+                }
+            }
+
+            if (winner != null) {
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    TraceMiniChip(text = "الكلمة: ${if (winner.isWildcard) "افتراضي (*)" else winner.rule.keyword}")
+                    TraceMiniChip(text = "النوع: ${winner.rule.matchType.labelAr}")
+                    TraceMiniChip(text = "الأولوية: ${winner.rule.priority}")
+                    if (!winner.templateTitle.isNullOrBlank()) {
+                        TraceMiniChip(text = "قالب: ${winner.templateTitle}")
+                    }
+                    if (winner.isNonConclusiveAiAssisted) {
+                        TraceMiniChip(text = "قاعدة توجيه للـ AI")
+                    }
+                }
+
+                Surface(
+                    color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.35f),
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(
+                        modifier = Modifier.padding(12.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
                         ) {
                             Text(
-                                text = stringResource(R.string.test_reply_today),
-                                style = MaterialTheme.typography.labelLarge,
-                                color = MaterialTheme.colorScheme.onPrimaryContainer,
-                                fontWeight = FontWeight.Medium,
-                                modifier = Modifier.padding(horizontal = 18.dp, vertical = 6.dp)
+                                text = "رد القاعدة الفائزة:",
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.SemiBold,
+                                color = MaterialTheme.colorScheme.primary
+                            )
+                            if (winner.resolvedReplyText.isNotBlank()) {
+                                IconButton(
+                                    onClick = { onCopyText(winner.resolvedReplyText) },
+                                    modifier = Modifier.size(32.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Filled.ContentCopy,
+                                        contentDescription = "نسخ رد القاعدة",
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                }
+                            }
+                        }
+                        Text(
+                            text = winner.resolvedReplyText.ifBlank { "(قاعدة بدون نص — قد تحتوي على صورة أو توجيه للذكاء الاصطناعي)" },
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurface
+                        )
+                    }
+                }
+
+                val secondaryMatches = result.allMatchedEnabledRules.filter { !it.isWinner }
+                if (secondaryMatches.isNotEmpty()) {
+                    HorizontalDivider(modifier = Modifier.padding(vertical = 2.dp))
+                    Text(
+                        text = "قواعد أخرى مطابقة (${secondaryMatches.size}) لم تُختَر لوجود أولوية أعلى:",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    secondaryMatches.forEach { sec ->
+                        Surface(
+                            color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
+                            shape = RoundedCornerShape(8.dp),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Text(
+                                text = "• ${sec.rule.keyword} (${sec.rule.matchType.labelAr} • أولوية ${sec.rule.priority}): ${sec.resolvedReplyText.take(80)}",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
                             )
                         }
                     }
                 }
+            } else {
+                Text(
+                    text = "لم تطابق هذه الرسالة أي قاعدة كلمات مفتاحية مفعّلة. في التشغيل الفعلي سيتم تمريرها مباشرة إلى محرك الذكاء الاصطناعي (إن كان مفعّلاً).",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
 
-                items(uiState.messages, key = { it.id }) { msg ->
-                    ChatMessageBubble(message = msg)
+            if (result.disabledMatchingRules.isNotEmpty()) {
+                Surface(
+                    color = MaterialTheme.colorScheme.tertiaryContainer.copy(alpha = 0.45f),
+                    shape = RoundedCornerShape(8.dp),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text(
+                        text = "ملاحظة: توجد ${result.disabledMatchingRules.size} قاعدة معطّلة كانت ستطابق هذه الرسالة (${result.disabledMatchingRules.joinToString("، ") { it.keyword }}).",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onTertiaryContainer,
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp)
+                    )
+                }
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun AiGeneratedReplyPreviewCard(
+    result: KeywordRulesAiSimulationResult,
+    onCopyText: (String) -> Unit,
+    onNavigateToAISettings: () -> Unit
+) {
+    val ai = result.aiPreview
+    val isSuccess = ai.status == AiPreviewStatus.SUCCESS
+
+    Card(
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("rule_ai_preview_card"),
+        shape = MaterialTheme.shapes.large,
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
+    ) {
+        Column(
+            modifier = Modifier.padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Icon(
+                        imageVector = if (ai.status == AiPreviewStatus.ERROR) Icons.Filled.ErrorOutline else Icons.Filled.AutoAwesome,
+                        contentDescription = null,
+                        tint = if (ai.status == AiPreviewStatus.ERROR) {
+                            MaterialTheme.colorScheme.error
+                        } else {
+                            MaterialTheme.colorScheme.secondary
+                        }
+                    )
+                    Text(
+                        text = "الرد المولّد بالذكاء الاصطناعي",
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.Bold
+                    )
+                }
+                if (ai.latencyMs > 0L) {
+                    Surface(
+                        color = MaterialTheme.colorScheme.secondaryContainer,
+                        shape = RoundedCornerShape(50.dp)
+                    ) {
+                        Text(
+                            text = "${ai.latencyMs} ms",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSecondaryContainer,
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+                        )
+                    }
+                }
+            }
+
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                if (ai.engineLabel.isNotBlank()) {
+                    TraceMiniChip(text = "المحرك: ${ai.engineLabel}")
+                }
+                if (!ai.aiMasterEnabled) {
+                    TraceMiniChip(text = "المفتاح الرئيسي للـ AI متوقف (وضع المعاينة)")
+                }
+                if (ai.switchedToFallback) {
+                    TraceMiniChip(text = "تحويل للمحرك الاحتياطي")
+                }
+                if (ai.calledSmartAdvisor) {
+                    TraceMiniChip(text = "Smart Advisor")
+                }
+                if (ai.calledWebhook) {
+                    TraceMiniChip(text = "Webhook")
+                }
+                if (ai.detectedIntent.isNotBlank()) {
+                    TraceMiniChip(text = "النية: ${ai.detectedIntent}")
+                }
+            }
+
+            when (ai.status) {
+                AiPreviewStatus.SUCCESS -> {
+                    Surface(
+                        color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.42f),
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(12.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    text = "نص الرد المتوقع من AI:",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = MaterialTheme.colorScheme.secondary
+                                )
+                                IconButton(
+                                    onClick = { onCopyText(ai.replyText) },
+                                    modifier = Modifier.size(32.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Filled.ContentCopy,
+                                        contentDescription = "نسخ رد الذكاء الاصطناعي",
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                }
+                            }
+                            Text(
+                                text = ai.replyText,
+                                style = MaterialTheme.typography.bodyLarge,
+                                color = MaterialTheme.colorScheme.onSurface
+                            )
+                        }
+                    }
+                    if (ai.usedRuleContextHint.isNotBlank()) {
+                        Text(
+                            text = "تم تمرير سياق القاعدة المطابقة إلى الذكاء الاصطناعي أثناء التوليد.",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
                 }
 
-                item(key = "evaluating_indicator") {
-                    AnimatedVisibility(visible = uiState.isEvaluating) {
-                        EvaluatingReplyBubble()
+                AiPreviewStatus.SUPPRESSED_UNKNOWN_INTENT -> {
+                    Surface(
+                        color = MaterialTheme.colorScheme.tertiaryContainer.copy(alpha = 0.45f),
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text(
+                            text = "صنّف الذكاء الاصطناعي هذه الرسالة كنية غير مفهومة، لذا سيتم كتم الرد تلقائياً وفق إعداداتك.",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onTertiaryContainer,
+                            modifier = Modifier.padding(12.dp)
+                        )
+                    }
+                }
+
+                AiPreviewStatus.NOT_CONFIGURED -> {
+                    Surface(
+                        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f),
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(12.dp),
+                            verticalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            Text(
+                                text = "لم يتم إعداد مفتاح API أو عنوان خادم الذكاء الاصطناعي بعد. أضف مفتاح مزود الخدمة (مثل Gemini أو OpenAI أو Ollama) لمعاينة الرد المولّد فعلياً.",
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                            FilledTonalButton(
+                                onClick = onNavigateToAISettings,
+                                modifier = Modifier
+                                    .minimumInteractiveComponentSize()
+                                    .testTag("rule_ai_open_settings_btn")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Filled.Settings,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text("إعداد الذكاء الاصطناعي")
+                            }
+                        }
+                    }
+                }
+
+                AiPreviewStatus.ERROR -> {
+                    Surface(
+                        color = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.45f),
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(12.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Text(
+                                text = ai.redactedError ?: "تعذر الاتصال بمحرك الذكاء الاصطناعي.",
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.onErrorContainer
+                            )
+                            TextButton(
+                                onClick = onNavigateToAISettings,
+                                modifier = Modifier.minimumInteractiveComponentSize()
+                            ) {
+                                Text("مراجعة إعدادات الذكاء الاصطناعي")
+                            }
+                        }
                     }
                 }
             }

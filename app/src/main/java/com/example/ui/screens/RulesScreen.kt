@@ -37,6 +37,7 @@ import androidx.compose.material.icons.filled.FormatListNumbered
 import androidx.compose.material.icons.filled.Image
 import androidx.compose.material.icons.filled.Link
 import androidx.compose.material.icons.filled.LinkOff
+import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.AlertDialog
@@ -92,6 +93,7 @@ fun RulesScreen(
     onNavigateToMenus: (() -> Unit)? = null,
     onNavigateToFollowUps: (() -> Unit)? = null,
     onSaveAsTemplate: ((ReplyTemplateEntity) -> Unit)? = null,
+    onTestRulesWithAi: ((String) -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
     var searchQuery by remember { mutableStateOf("") }
@@ -162,11 +164,33 @@ fun RulesScreen(
             ) {
                 item {
                     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                        if (onNavigateToTemplates != null || onNavigateToMenus != null || onNavigateToFollowUps != null) {
+                        if (onTestRulesWithAi != null || onNavigateToTemplates != null || onNavigateToMenus != null || onNavigateToFollowUps != null) {
                             FlowRow(
                                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                                 verticalArrangement = Arrangement.spacedBy(6.dp)
                             ) {
+                                if (onTestRulesWithAi != null) {
+                                    AssistChip(
+                                        onClick = { onTestRulesWithAi("") },
+                                        leadingIcon = {
+                                            Icon(
+                                                imageVector = Icons.Filled.PlayArrow,
+                                                contentDescription = "اختبار القواعد + AI",
+                                                modifier = Modifier.size(18.dp)
+                                            )
+                                        },
+                                        label = {
+                                            Text(
+                                                text = "اختبار القواعد + AI",
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                        },
+                                        modifier = Modifier
+                                            .minimumInteractiveComponentSize()
+                                            .testTag("rules_test_rules_ai_btn")
+                                    )
+                                }
                                 if (onNavigateToTemplates != null) {
                                     AssistChip(
                                         onClick = onNavigateToTemplates,
@@ -307,7 +331,17 @@ fun RulesScreen(
                                 editingRule = rule
                                 showEditor = true
                             },
-                            onDelete = { onDeleteRule(rule.id) }
+                            onDelete = { onDeleteRule(rule.id) },
+                            onTestRule = onTestRulesWithAi?.let { callback ->
+                                {
+                                    val sample = rule.keyword
+                                        .split(",", "،")
+                                        .map { it.trim() }
+                                        .firstOrNull { it.isNotEmpty() && it != "*" }
+                                        ?: "مرحبا"
+                                    callback(sample)
+                                }
+                            }
                         )
                     }
                 }
@@ -337,7 +371,8 @@ private fun RuleCard(
     linkedTemplate: ReplyTemplateEntity?,
     onToggle: (Boolean) -> Unit,
     onEdit: () -> Unit,
-    onDelete: () -> Unit
+    onDelete: () -> Unit,
+    onTestRule: (() -> Unit)? = null
 ) {
     val displayText = linkedTemplate?.body ?: rule.replyText
     val displayType = linkedTemplate?.replyType ?: rule.replyType
@@ -459,6 +494,20 @@ private fun RuleCard(
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
                 Row {
+                    if (onTestRule != null) {
+                        IconButton(
+                            onClick = onTestRule,
+                            modifier = Modifier
+                                .minimumInteractiveComponentSize()
+                                .testTag("rule_test_btn_${rule.id}")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Filled.PlayArrow,
+                                contentDescription = "تجربة القاعدة مع الذكاء الاصطناعي",
+                                tint = MaterialTheme.colorScheme.primary
+                            )
+                        }
+                    }
                     IconButton(onClick = onEdit) {
                         Icon(
                             imageVector = Icons.Filled.Edit,

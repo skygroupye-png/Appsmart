@@ -39,7 +39,10 @@ data object MenuReplyRoute
 data object FollowUpRoute
 
 @Serializable
-data object TestReplyRoute
+data class TestReplyRoute(
+    val initialTab: Int = 0,
+    val prefillMessage: String = ""
+)
 
 @Serializable
 data object ReplyTemplatesRoute

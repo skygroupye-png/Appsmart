@@ -135,6 +135,8 @@ class AutoMateRepository @Inject constructor(
 
     suspend fun getEnabledRulesOnce(): List<ReplyRuleEntity> = replyRuleDao.getEnabledRulesOnce()
 
+    suspend fun getAllRulesOnce(): List<ReplyRuleEntity> = replyRuleDao.getAllRulesOnce()
+
     suspend fun upsertRule(rule: ReplyRuleEntity) {
         if (rule.id == 0L) {
             replyRuleDao.insertRule(rule)

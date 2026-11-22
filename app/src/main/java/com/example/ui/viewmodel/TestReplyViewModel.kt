@@ -6,6 +6,7 @@ import com.example.data.preferences.AiSettingsPrefs
 import com.example.data.repository.AutoMateRepository
 import com.example.data.repository.ServerConfigRepository
 import com.example.data.security.SmartAdvisorPrefs
+import com.example.engine.KeywordRulesAiSimulationResult
 import com.example.engine.MessageProcessingClassification
 import com.example.engine.ProductMessage
 import com.example.engine.ReplySourceCategory
@@ -64,7 +65,16 @@ data class TestReplyUiState(
     val isEvaluating: Boolean = false,
     val isGroupMode: Boolean = false,
     val testSenderPhone: String = "",
-    val activePipelineSummary: String = "القوائم • القواعد المحلية"
+    val activePipelineSummary: String = "القوائم • القواعد المحلية",
+    val activeTab: Int = 0,
+    val ruleTestInput: String = "",
+    val includeRuleContextInAi: Boolean = false,
+    val isSimulatingRulesAndAi: Boolean = false,
+    val ruleAiResult: KeywordRulesAiSimulationResult? = null,
+    val quickRuleSamples: List<String> = emptyList(),
+    val aiConfigured: Boolean = false,
+    val aiEnabled: Boolean = false,
+    val aiProviderLabel: String = ""
 )
 
 @HiltViewModel
@@ -100,8 +110,26 @@ class TestReplyViewModel internal constructor(
     )
     val uiState: StateFlow<TestReplyUiState> = _uiState.asStateFlow()
 
+    private var appliedInitialArgs = false
+
     init {
         refreshCapabilitiesSummary()
+    }
+
+    fun applyInitialArgs(initialTab: Int, prefillMessage: String) {
+        if (appliedInitialArgs) return
+        appliedInitialArgs = true
+        val clampedTab = initialTab.coerceIn(0, 1)
+        val cleanPrefill = prefillMessage.trim()
+        _uiState.update { current ->
+            current.copy(
+                activeTab = clampedTab,
+                ruleTestInput = if (cleanPrefill.isNotEmpty()) cleanPrefill else current.ruleTestInput
+            )
+        }
+        if (clampedTab == 1 && cleanPrefill.isNotEmpty()) {
+            runRuleAndAiSimulation(cleanPrefill)
+        }
     }
 
     fun refreshCapabilitiesSummary() {
@@ -109,6 +137,18 @@ class TestReplyViewModel internal constructor(
             val settings = repository.getCurrentSettings()
             val server = serverConfigRepository.get()
             val ai = aiSettingsPrefs.current()
+            val enabledRules = runCatching { repository.getEnabledRulesOnce() }.getOrDefault(emptyList())
+            val samples = enabledRules
+                .asSequence()
+                .filter { it.keyword.trim() != "*" }
+                .mapNotNull { rule ->
+                    rule.keyword.split(",", "،")
+                        .map { it.trim() }
+                        .firstOrNull { it.isNotEmpty() }
+                }
+                .distinct()
+                .take(5)
+                .toList()
             val parts = buildList {
                 if (settings.isDrivingModeEnabled) add("القيادة")
                 add("القوائم")
@@ -138,7 +178,59 @@ class TestReplyViewModel internal constructor(
                 }
             }
             _uiState.update {
-                it.copy(activePipelineSummary = parts.joinToString(" • "))
+                it.copy(
+                    activePipelineSummary = parts.joinToString(" • "),
+                    quickRuleSamples = samples,
+                    aiConfigured = unifiedReplyTester.isAiEngineConfigured(ai),
+                    aiEnabled = ai.enabled,
+                    aiProviderLabel = "${ai.provider.labelAr} (${ai.effectivePrimaryModel()})"
+                )
+            }
+        }
+    }
+
+    fun selectTab(tab: Int) {
+        _uiState.update { it.copy(activeTab = tab.coerceIn(0, 1)) }
+    }
+
+    fun updateRuleTestInput(text: String) {
+        _uiState.update { it.copy(ruleTestInput = text) }
+    }
+
+    fun toggleIncludeRuleContextInAi(enabled: Boolean) {
+        _uiState.update { it.copy(includeRuleContextInAi = enabled) }
+    }
+
+    fun runRuleAndAiSimulation(overrideMessage: String? = null) {
+        val messageToTest = (overrideMessage ?: _uiState.value.ruleTestInput).trim()
+        if (messageToTest.isEmpty() || _uiState.value.isSimulatingRulesAndAi) return
+
+        val groupMode = _uiState.value.isGroupMode
+        val phone = _uiState.value.testSenderPhone.trim()
+        val includeContext = _uiState.value.includeRuleContextInAi
+
+        _uiState.update {
+            it.copy(
+                ruleTestInput = messageToTest,
+                isSimulatingRulesAndAi = true
+            )
+        }
+
+        viewModelScope.launch {
+            val simulationResult = runCatching {
+                unifiedReplyTester.evaluateKeywordRulesAndAiPreview(
+                    message = messageToTest,
+                    isGroup = groupMode,
+                    phone = phone,
+                    includeRuleContextInAi = includeContext
+                )
+            }.getOrNull()
+
+            _uiState.update { current ->
+                current.copy(
+                    isSimulatingRulesAndAi = false,
+                    ruleAiResult = simulationResult ?: current.ruleAiResult
+                )
             }
         }
     }

@@ -61,6 +61,7 @@ import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
 import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
+import androidx.navigation.toRoute
 import com.example.security.BiometricLockHelper
 import com.example.ui.navigation.AISettingsRoute
 import com.example.ui.navigation.ContactsFilterRoute
@@ -323,7 +324,7 @@ fun AutoMateRootApp(
                             onNavigateToSettings = { navigateTopLevel(SettingsRoute) },
                             onNavigateToLogs = { navController.navigate(LogsRoute) },
                             onNavigateToStatistics = { navController.navigate(StatisticsRoute) },
-                            onNavigateToTestReply = { navController.navigate(TestReplyRoute) }
+                            onNavigateToTestReply = { navController.navigate(TestReplyRoute()) }
                         )
                     }
 
@@ -337,7 +338,10 @@ fun AutoMateRootApp(
                             onNavigateToTemplates = { navController.navigate(ReplyTemplatesRoute) },
                             onNavigateToMenus = { navController.navigate(MenuReplyRoute) },
                             onNavigateToFollowUps = { navController.navigate(FollowUpRoute) },
-                            onSaveAsTemplate = viewModel::saveTemplate
+                            onSaveAsTemplate = viewModel::saveTemplate,
+                            onTestRulesWithAi = { prefill ->
+                                navController.navigate(TestReplyRoute(initialTab = 1, prefillMessage = prefill))
+                            }
                         )
                     }
 
@@ -346,7 +350,7 @@ fun AutoMateRootApp(
                             onNavigateToAISettings = { navController.navigate(AISettingsRoute) },
                             onNavigateToSaSettings = { navController.navigate(SaSettingsRoute) },
                             onNavigateToServer = { navController.navigate(ServerRoute) },
-                            onNavigateToTestReply = { navController.navigate(TestReplyRoute) },
+                            onNavigateToTestReply = { navController.navigate(TestReplyRoute()) },
                             onNavigateToLogs = { navController.navigate(LogsRoute) },
                             onNavigateToStatistics = { navController.navigate(StatisticsRoute) }
                         )
@@ -448,8 +452,12 @@ fun AutoMateRootApp(
                         )
                     }
 
-                    composable<TestReplyRoute> {
+                    composable<TestReplyRoute> { backStackEntry ->
+                        val route = backStackEntry.toRoute<TestReplyRoute>()
                         TestReplyScreen(
+                            initialTab = route.initialTab,
+                            prefillMessage = route.prefillMessage,
+                            onNavigateToAISettings = { navController.navigate(AISettingsRoute) },
                             onBack = { navController.popBackStack() }
                         )
                     }
