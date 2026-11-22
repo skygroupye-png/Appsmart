@@ -1,19 +1,48 @@
-{
-  "name": "Build APK",
-  "on": ["push", "workflow_dispatch"],
-  "jobs": {
-    "build": {
-      "runs-on": "ubuntu-latest",
-      "steps": [
-        { "uses": "actions/checkout@v4" },
-        { "uses": "actions/setup-java@v4", "with": { "java-version": "17", "distribution": "temurin" } },
-        { "uses": "gradle/actions/setup-gradle@v3" },
-        { "run": "keytool -genkey -v -keystore debug.keystore -storepass android -alias androiddebugkey -keypass android -keyalg RSA -keysize 2048 -validity 10000 -dname \"CN=Android Debug,O=Android,C=US\"" },
-        { "run": "gradle wrapper" },
-        { "run": "chmod +x gradlew" },
-        { "run": "./gradlew assembleDebug" },
-        { "uses": "actions/upload-artifact@v4", "with": { "name": "app-debug-apk", "path": "app/build/outputs/apk/debug/app-debug.apk" } }
-      ]
-    }
-  }
-}
+name: Build APK
+
+on:
+  push:
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 21
+        uses: actions/setup-java@v4
+        with:
+          java-version: '21'
+          distribution: 'temurin'
+
+      - name: Set up Gradle 9.3.1
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '9.3.1'
+
+      - name: Ensure debug keystore exists
+        run: |
+          if [ ! -f debug.keystore ]; then
+            keytool -genkey -v -keystore debug.keystore \
+              -storepass android -alias androiddebugkey -keypass android \
+              -keyalg RSA -keysize 2048 -validity 10000 \
+              -dname "CN=Android Debug,O=Android,C=US"
+          fi
+
+      - name: Ensure .env.example exists
+        run: |
+          if [ ! -f .env.example ]; then
+            echo "GEMINI_API_KEY=your_api_key_here" > .env.example
+          fi
+
+      - name: Build Debug APK
+        run: gradle assembleDebug --no-daemon
+
+      - name: Upload Debug APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: AutoMate-AI-debug-apk
+          path: app/build/outputs/apk/debug/app-debug.apk
+          if-no-files-found: error
