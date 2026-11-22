@@ -145,6 +145,13 @@ class AutoMateRepository @Inject constructor(
         }
     }
 
+    suspend fun replaceAllRules(rules: List<ReplyRuleEntity>) {
+        replyRuleDao.clearAllRules()
+        if (rules.isNotEmpty()) {
+            replyRuleDao.insertRules(rules)
+        }
+    }
+
     suspend fun setRuleEnabled(id: Long, enabled: Boolean) = replyRuleDao.setRuleEnabled(id, enabled)
 
     suspend fun deleteRule(id: Long) = replyRuleDao.deleteRuleById(id)

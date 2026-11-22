@@ -30,6 +30,7 @@ import androidx.compose.material.icons.automirrored.filled.ScheduleSend
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.BookmarkAdded
 import androidx.compose.material.icons.filled.Bookmarks
+import androidx.compose.material.icons.filled.CloudSync
 import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Edit
@@ -74,6 +75,11 @@ import androidx.compose.ui.unit.dp
 import com.example.data.local.entity.MatchType
 import com.example.data.local.entity.ReplyRuleEntity
 import com.example.data.local.entity.ReplyTemplateEntity
+import com.example.network.wordpress.WordPressRuleMergePolicy
+import com.example.network.wordpress.WordPressRuleSyncStatus
+import com.example.network.wordpress.WordPressSyncAuthMode
+import com.example.network.wordpress.WordPressSyncConfig
+import com.example.ui.components.WordPressRuleSyncDialog
 
 private enum class RuleFilterTab(val label: String) {
     ALL("الكل"),
@@ -94,12 +100,21 @@ fun RulesScreen(
     onNavigateToFollowUps: (() -> Unit)? = null,
     onSaveAsTemplate: ((ReplyTemplateEntity) -> Unit)? = null,
     onTestRulesWithAi: ((String) -> Unit)? = null,
+    wpSyncStatus: WordPressRuleSyncStatus? = null,
+    wpSyncConfig: WordPressSyncConfig? = null,
+    onOpenWordPressSync: (() -> Unit)? = null,
+    onSyncWordPressBidirectional: (() -> Unit)? = null,
+    onPullWordPressRules: ((WordPressRuleMergePolicy) -> Unit)? = null,
+    onPushWordPressRules: (() -> Unit)? = null,
+    onSaveWordPressSyncConfig: ((String, WordPressSyncAuthMode, String, String) -> Unit)? = null,
+    onNavigateToSaSettings: (() -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
     var searchQuery by remember { mutableStateOf("") }
     var selectedTab by remember { mutableStateOf(RuleFilterTab.ALL) }
     var editingRule by remember { mutableStateOf<ReplyRuleEntity?>(null) }
     var showEditor by remember { mutableStateOf(false) }
+    var showWpSyncDialog by remember { mutableStateOf(false) }
 
     val templatesById = remember(templates) { templates.associateBy { it.id } }
 
@@ -164,11 +179,36 @@ fun RulesScreen(
             ) {
                 item {
                     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                        if (onTestRulesWithAi != null || onNavigateToTemplates != null || onNavigateToMenus != null || onNavigateToFollowUps != null) {
+                        if (onSyncWordPressBidirectional != null || onTestRulesWithAi != null || onNavigateToTemplates != null || onNavigateToMenus != null || onNavigateToFollowUps != null) {
                             FlowRow(
                                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                                 verticalArrangement = Arrangement.spacedBy(6.dp)
                             ) {
+                                if (onSyncWordPressBidirectional != null) {
+                                    AssistChip(
+                                        onClick = {
+                                            onOpenWordPressSync?.invoke()
+                                            showWpSyncDialog = true
+                                        },
+                                        leadingIcon = {
+                                            Icon(
+                                                imageVector = Icons.Filled.CloudSync,
+                                                contentDescription = "مزامنة ووردبريس",
+                                                modifier = Modifier.size(18.dp)
+                                            )
+                                        },
+                                        label = {
+                                            Text(
+                                                text = "مزامنة ووردبريس",
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                        },
+                                        modifier = Modifier
+                                            .minimumInteractiveComponentSize()
+                                            .testTag("rules_wp_sync_btn")
+                                    )
+                                }
                                 if (onTestRulesWithAi != null) {
                                     AssistChip(
                                         onClick = { onTestRulesWithAi("") },
@@ -361,6 +401,21 @@ fun RulesScreen(
                 onSaveRule(updated)
                 showEditor = false
             }
+        )
+    }
+
+    if (showWpSyncDialog && onSyncWordPressBidirectional != null) {
+        WordPressRuleSyncDialog(
+            syncStatus = wpSyncStatus ?: WordPressRuleSyncStatus(),
+            currentConfig = wpSyncConfig ?: WordPressSyncConfig(),
+            onDismiss = { showWpSyncDialog = false },
+            onBidirectionalSync = onSyncWordPressBidirectional,
+            onPullRules = { policy -> onPullWordPressRules?.invoke(policy) },
+            onPushRules = { onPushWordPressRules?.invoke() },
+            onSaveConfig = { siteUrl, mode, user, pass ->
+                onSaveWordPressSyncConfig?.invoke(siteUrl, mode, user, pass)
+            },
+            onOpenSaSettings = onNavigateToSaSettings
         )
     }
 }

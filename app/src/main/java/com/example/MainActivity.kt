@@ -329,6 +329,7 @@ fun AutoMateRootApp(
                     }
 
                     composable<RulesRoute> {
+                        val wpSyncStatus by viewModel.wpSyncStatus.collectAsStateWithLifecycle()
                         RulesScreen(
                             rules = uiState.rules,
                             onSaveRule = viewModel::saveRule,
@@ -341,7 +342,15 @@ fun AutoMateRootApp(
                             onSaveAsTemplate = viewModel::saveTemplate,
                             onTestRulesWithAi = { prefill ->
                                 navController.navigate(TestReplyRoute(initialTab = 1, prefillMessage = prefill))
-                            }
+                            },
+                            wpSyncStatus = wpSyncStatus,
+                            wpSyncConfig = viewModel.currentWpSyncConfig(),
+                            onOpenWordPressSync = viewModel::refreshWordPressSyncStatus,
+                            onSyncWordPressBidirectional = viewModel::syncWordPressRulesBidirectional,
+                            onPullWordPressRules = viewModel::pullWordPressRules,
+                            onPushWordPressRules = viewModel::pushWordPressRules,
+                            onSaveWordPressSyncConfig = viewModel::updateWordPressSyncConfig,
+                            onNavigateToSaSettings = { navController.navigate(SaSettingsRoute) }
                         )
                     }
 

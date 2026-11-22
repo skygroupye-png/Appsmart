@@ -17,6 +17,11 @@ import com.example.engine.DiagnosticOutcome
 import com.example.engine.PendingReplyCoordinator
 import com.example.engine.SafeDiagnosticLogger
 import com.example.engine.ServiceConnectionStatus
+import com.example.network.wordpress.WordPressRuleMergePolicy
+import com.example.network.wordpress.WordPressRuleSyncService
+import com.example.network.wordpress.WordPressRuleSyncStatus
+import com.example.network.wordpress.WordPressSyncAuthMode
+import com.example.network.wordpress.WordPressSyncConfig
 import com.example.service.AutoReplyKeepAliveService
 import com.example.service.ServiceStatusHelper
 import com.example.service.SystemPermissionsState
@@ -53,8 +58,11 @@ class MainViewModel @Inject constructor(
     private val pendingReplyCoordinator: PendingReplyCoordinator,
     private val scheduleCoordinator: ScheduleCoordinator,
     private val drivingModeManager: DrivingModeManager,
-    private val diagnosticLogger: SafeDiagnosticLogger
+    private val diagnosticLogger: SafeDiagnosticLogger,
+    private val wordPressRuleSyncService: WordPressRuleSyncService
 ) : ViewModel() {
+
+    val wpSyncStatus: StateFlow<WordPressRuleSyncStatus> = wordPressRuleSyncService.syncStatus
 
     private val permissionsFlow = MutableStateFlow(ServiceStatusHelper.inspectPermissions(context))
     private val statusMessageFlow = MutableStateFlow<String?>(null)
@@ -193,6 +201,48 @@ class MainViewModel @Inject constructor(
             repository.deleteRule(id)
             statusMessageFlow.value = "تم حذف القاعدة"
         }
+    }
+
+    fun currentWpSyncConfig(): WordPressSyncConfig = wordPressRuleSyncService.currentConfig()
+
+    fun refreshWordPressSyncStatus() {
+        wordPressRuleSyncService.refreshStatus()
+    }
+
+    fun syncWordPressRulesBidirectional() {
+        viewModelScope.launch {
+            val result = wordPressRuleSyncService.syncBidirectional()
+            statusMessageFlow.value = if (result.ok) result.message else result.error
+        }
+    }
+
+    fun pullWordPressRules(policy: WordPressRuleMergePolicy) {
+        viewModelScope.launch {
+            val result = wordPressRuleSyncService.pullRules(policy = policy)
+            statusMessageFlow.value = if (result.ok) result.message else result.error
+        }
+    }
+
+    fun pushWordPressRules() {
+        viewModelScope.launch {
+            val result = wordPressRuleSyncService.pushRules()
+            statusMessageFlow.value = if (result.ok) result.message else result.error
+        }
+    }
+
+    fun updateWordPressSyncConfig(
+        siteUrl: String,
+        authMode: WordPressSyncAuthMode,
+        username: String,
+        appPassword: String
+    ) {
+        wordPressRuleSyncService.updateSyncConfiguration(
+            customSiteUrl = siteUrl,
+            authMode = authMode,
+            username = username,
+            applicationPassword = appPassword
+        )
+        statusMessageFlow.value = "تم حفظ إعدادات مزامنة ووردبريس بنجاح"
     }
 
     fun saveTemplate(template: ReplyTemplateEntity) {

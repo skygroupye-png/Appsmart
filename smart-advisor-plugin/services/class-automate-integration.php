@@ -93,6 +93,23 @@ class SA_AutoMate_Integration {
             'callback'            => [ __CLASS__, 'account_action' ],
             'permission_callback' => [ 'SA_WhatsApp_Reply', 'permission' ],
         ] );
+        register_rest_route( 'smart-advisor/v1', $base . '/rules', [
+            [
+                'methods'             => 'GET',
+                'callback'            => [ __CLASS__, 'get_rules' ],
+                'permission_callback' => [ 'SA_WhatsApp_Reply', 'permission' ],
+            ],
+            [
+                'methods'             => 'POST',
+                'callback'            => [ __CLASS__, 'sync_rules' ],
+                'permission_callback' => [ 'SA_WhatsApp_Reply', 'permission' ],
+            ],
+        ] );
+        register_rest_route( 'smart-advisor/v1', $base . '/rules/(?P<rule_id>[A-Za-z0-9_.:-]+)', [
+            'methods'             => 'DELETE',
+            'callback'            => [ __CLASS__, 'delete_rule' ],
+            'permission_callback' => [ 'SA_WhatsApp_Reply', 'permission' ],
+        ] );
     }
 
     private static function config() {
@@ -201,6 +218,7 @@ class SA_AutoMate_Integration {
             'account_actions'         => $account_actions_enabled,
             'account_actions_enabled' => $account_actions_enabled,
             'consent_required'        => true,
+            'rules_sync'              => true,
             // Descriptive metadata:
             'conversation_owner'      => 'automate_ai',
             'live_history_storage'    => false,
@@ -1674,5 +1692,209 @@ class SA_AutoMate_Integration {
         $text = preg_replace( '/[\x{064B}-\x{065F}\x{0670}]/u', '', $text );
         $text = preg_replace( '/\s+/u', ' ', $text );
         return trim( $text );
+    }
+
+    // -------------------------------------------------------------------------
+    // Auto-Reply Rule Sync Endpoints (/whatsapp/assistant/rules)
+    // -------------------------------------------------------------------------
+
+    const RULES_OPTION_KEY = 'sa_automate_auto_reply_rules_state';
+    const MAX_SYNC_RULES = 200;
+
+    private static function read_rules_state() {
+        $raw = get_option( self::RULES_OPTION_KEY, [] );
+        if ( ! is_array( $raw ) ) {
+            $raw = [];
+        }
+        return [
+            'revision'      => max( 0, (int) ( $raw['revision'] ?? 0 ) ),
+            'updated_at'    => max( 0, (int) ( $raw['updated_at'] ?? 0 ) ),
+            'last_event_id' => (string) ( $raw['last_event_id'] ?? '' ),
+            'rules'         => is_array( $raw['rules'] ?? null ) ? array_values( $raw['rules'] ) : [],
+        ];
+    }
+
+    private static function sanitize_rule_item( $raw ) {
+        if ( ! is_array( $raw ) ) {
+            return null;
+        }
+        $keyword = trim( sanitize_textarea_field( (string) ( $raw['keyword'] ?? '' ) ) );
+        $reply_text = trim( sanitize_textarea_field( (string) ( $raw['reply_text'] ?? $raw['replyText'] ?? '' ) ) );
+        $raw_img = trim( (string) ( $raw['image_uri'] ?? $raw['imageUri'] ?? '' ) );
+        $image_uri = '';
+        if ( '' !== $raw_img ) {
+            $clean_url = esc_url_raw( $raw_img, [ 'https', 'http' ] );
+            if ( '' !== $clean_url && preg_match( '#^https?://#i', $clean_url ) ) {
+                $image_uri = $clean_url;
+            }
+        }
+        if ( '' === $keyword || ( '' === $reply_text && '' === $image_uri ) ) {
+            return null;
+        }
+
+        $match_raw = strtoupper( sanitize_key( (string) ( $raw['match_type'] ?? $raw['matchType'] ?? 'CONTAINS' ) ) );
+        $allowed_match = [ 'CONTAINS', 'EXACT', 'STARTS_WITH', 'REGEX' ];
+        $match_type = in_array( $match_raw, $allowed_match, true ) ? $match_raw : 'CONTAINS';
+
+        $reply_raw = strtoupper( sanitize_key( (string) ( $raw['reply_type'] ?? $raw['replyType'] ?? 'TEXT' ) ) );
+        $allowed_reply = [ 'TEXT', 'IMAGE', 'BOTH' ];
+        $reply_type = in_array( $reply_raw, $allowed_reply, true ) ? $reply_raw : 'TEXT';
+
+        $remote_id = sanitize_text_field( (string) ( $raw['remote_id'] ?? $raw['remoteId'] ?? '' ) );
+        if ( '' === $remote_id || ! preg_match( '/^[A-Za-z0-9_.:-]{1,80}$/', $remote_id ) ) {
+            $remote_id = 'rule_' . substr( hash( 'sha256', $match_type . '|' . strtolower( $keyword ) ), 0, 16 );
+        }
+
+        $priority = (int) ( $raw['priority'] ?? 0 );
+        $priority = max( -1000, min( 10000, $priority ) );
+        $is_enabled = array_key_exists( 'is_enabled', $raw )
+            ? (bool) $raw['is_enabled']
+            : ( array_key_exists( 'isEnabled', $raw ) ? (bool) $raw['isEnabled'] : true );
+
+        $template_title = sanitize_text_field( (string) ( $raw['template_title'] ?? $raw['templateTitle'] ?? '' ) );
+        $updated_at = (int) ( $raw['updated_at'] ?? $raw['updatedAt'] ?? ( time() * 1000 ) );
+        if ( $updated_at > 0 && $updated_at < 10000000000 ) {
+            $updated_at = $updated_at * 1000;
+        }
+
+        return [
+            'remote_id'      => $remote_id,
+            'keyword'        => function_exists( 'mb_substr' ) ? mb_substr( $keyword, 0, 500, 'UTF-8' ) : substr( $keyword, 0, 500 ),
+            'reply_text'     => function_exists( 'mb_substr' ) ? mb_substr( $reply_text, 0, 4000, 'UTF-8' ) : substr( $reply_text, 0, 4000 ),
+            'match_type'     => $match_type,
+            'is_enabled'     => $is_enabled,
+            'priority'       => $priority,
+            'reply_type'     => $reply_type,
+            'image_uri'      => '' !== $image_uri ? $image_uri : null,
+            'template_title' => '' !== $template_title ? $template_title : null,
+            'updated_at'     => max( 0, $updated_at ),
+        ];
+    }
+
+    public static function get_rules( $request = null ) {
+        if ( ! self::enabled( 'integration_enabled' ) ) {
+            return new WP_Error( 'sa_automate_integration_disabled', 'تكامل AutoMate AI غير مفعّل.', [ 'status' => 403 ] );
+        }
+        $state = self::read_rules_state();
+        $store_name = function_exists( 'get_bloginfo' )
+            ? trim( wp_strip_all_tags( html_entity_decode( (string) get_bloginfo( 'name' ), ENT_QUOTES, 'UTF-8' ) ) )
+            : '';
+        $payload = self::attach_diag( $request, [
+            'ok'         => true,
+            'store_name' => $store_name,
+            'revision'   => $state['revision'],
+            'updated_at' => $state['updated_at'],
+            'rules'      => $state['rules'],
+        ], 'sa_rules_pull', '/wp-json/smart-advisor/v1/whatsapp/assistant/rules', 'auth_verified', 200 );
+
+        return self::respond( $payload, 200 );
+    }
+
+    public static function sync_rules( $request ) {
+        if ( ! self::enabled( 'integration_enabled' ) ) {
+            return new WP_Error( 'sa_automate_integration_disabled', 'تكامل AutoMate AI غير مفعّل.', [ 'status' => 403 ] );
+        }
+
+        $state = self::read_rules_state();
+        $idem_key = method_exists( $request, 'get_header' ) ? trim( (string) $request->get_header( 'Idempotency-Key' ) ) : '';
+        if ( '' !== $idem_key && $idem_key === $state['last_event_id'] ) {
+            return self::respond( [
+                'ok'         => true,
+                'duplicate'  => true,
+                'revision'   => $state['revision'],
+                'updated_at' => $state['updated_at'],
+                'rules'      => $state['rules'],
+            ], 200, true );
+        }
+
+        $expected_rev = absint( $request->get_param( 'expected_revision' ) );
+        if ( $state['revision'] > 0 && $expected_rev > 0 && $expected_rev !== $state['revision'] ) {
+            return self::respond( [
+                'ok'         => false,
+                'conflict'   => true,
+                'revision'   => $state['revision'],
+                'updated_at' => $state['updated_at'],
+                'rules'      => $state['rules'],
+                'error'      => 'تعارض في نسخة القواعد على الخادم.',
+            ], 409 );
+        }
+
+        $raw_rules = $request->get_param( 'rules' );
+        if ( ! is_array( $raw_rules ) ) {
+            return new WP_Error( 'sa_rules_invalid', 'قائمة القواعد مطلوبة بصيغة مصفوفة.', [ 'status' => 400 ] );
+        }
+
+        $sanitized = [];
+        foreach ( array_slice( $raw_rules, 0, self::MAX_SYNC_RULES ) as $item ) {
+            $clean = self::sanitize_rule_item( $item );
+            if ( null !== $clean ) {
+                $sanitized[ $clean['remote_id'] ] = $clean;
+            }
+        }
+
+        $replace_all = $request->get_param( 'replace_all' );
+        $should_replace = ( null === $replace_all ) || filter_var( $replace_all, FILTER_VALIDATE_BOOLEAN );
+        if ( ! $should_replace ) {
+            $merged = [];
+            foreach ( $state['rules'] as $existing ) {
+                if ( isset( $existing['remote_id'] ) ) {
+                    $merged[ $existing['remote_id'] ] = $existing;
+                }
+            }
+            foreach ( $sanitized as $rid => $clean ) {
+                $merged[ $rid ] = $clean;
+            }
+            $final_rules = array_values( array_slice( $merged, 0, self::MAX_SYNC_RULES ) );
+        } else {
+            $final_rules = array_values( $sanitized );
+        }
+
+        $new_revision = $state['revision'] + 1;
+        $now_ms = time() * 1000;
+        $new_state = [
+            'revision'      => $new_revision,
+            'updated_at'    => $now_ms,
+            'last_event_id' => $idem_key,
+            'rules'         => $final_rules,
+        ];
+        update_option( self::RULES_OPTION_KEY, $new_state, false );
+
+        $payload = self::attach_diag( $request, [
+            'ok'         => true,
+            'revision'   => $new_revision,
+            'updated_at' => $now_ms,
+            'rules'      => $final_rules,
+        ], 'sa_rules_push', '/wp-json/smart-advisor/v1/whatsapp/assistant/rules', 'auth_verified', 200 );
+
+        return self::respond( $payload, 200 );
+    }
+
+    public static function delete_rule( $request ) {
+        if ( ! self::enabled( 'integration_enabled' ) ) {
+            return new WP_Error( 'sa_automate_integration_disabled', 'تكامل AutoMate AI غير مفعّل.', [ 'status' => 403 ] );
+        }
+
+        $rule_id = sanitize_text_field( (string) $request->get_param( 'rule_id' ) );
+        $state = self::read_rules_state();
+        $remaining = array_values( array_filter( $state['rules'], function( $item ) use ( $rule_id ) {
+            return (string) ( $item['remote_id'] ?? '' ) !== $rule_id;
+        } ) );
+
+        $new_revision = $state['revision'] + 1;
+        $now_ms = time() * 1000;
+        update_option( self::RULES_OPTION_KEY, [
+            'revision'      => $new_revision,
+            'updated_at'    => $now_ms,
+            'last_event_id' => $state['last_event_id'],
+            'rules'         => $remaining,
+        ], false );
+
+        return self::respond( [
+            'ok'         => true,
+            'deleted_id' => $rule_id,
+            'revision'   => $new_revision,
+            'updated_at' => $now_ms,
+            'rules'      => $remaining,
+        ], 200 );
     }
 }
