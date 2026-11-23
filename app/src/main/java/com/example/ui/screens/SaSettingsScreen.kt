@@ -37,6 +37,8 @@ import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -94,6 +96,10 @@ fun SaSettingsScreen(
     val isCheckingCapabilities by viewModel.isCheckingCapabilities.collectAsStateWithLifecycle()
     val isSyncingTelemetry by viewModel.isSyncingTelemetry.collectAsStateWithLifecycle()
     val telemetrySyncMessage by viewModel.telemetrySyncMessage.collectAsStateWithLifecycle()
+    val autoSyncEnabled by viewModel.autoSyncEnabled.collectAsStateWithLifecycle()
+    val autoSyncIntervalHours by viewModel.autoSyncIntervalHours.collectAsStateWithLifecycle()
+    val lastAutoSyncStatus by viewModel.lastAutoSyncStatus.collectAsStateWithLifecycle()
+    val isRunningBackgroundSyncNow by viewModel.isRunningBackgroundSyncNow.collectAsStateWithLifecycle()
     val snackbarHostState = remember { SnackbarHostState() }
 
     var apiKeyInput by remember { mutableStateOf("") }
@@ -487,6 +493,111 @@ fun SaSettingsScreen(
                                     SaCapabilityBadge("مزامنة القواعد (${caps.rulesCount})", caps.rulesSyncEnabled)
                                     SaCapabilityBadge("تدقيق الجودة", caps.replyQualityGrounding)
                                     SaCapabilityBadge("مزامنة الإحصاءات", caps.qualityTelemetryEnabled)
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // Scheduled Background WordPress Auto-Sync Card (Phase 4 - WorkManager)
+                item {
+                    Card(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("sa_auto_sync_card"),
+                        colors = CardDefaults.cardColors(
+                            containerColor = MaterialTheme.colorScheme.surface
+                        )
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(16.dp),
+                            verticalArrangement = Arrangement.spacedBy(12.dp)
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = "المزامنة المجدولة بالخلفية (WorkManager)",
+                                        style = MaterialTheme.typography.titleMedium
+                                    )
+                                    Text(
+                                        text = "تحديث متبادل تلقائي للقواعد وملخص الجودة مع ووردبريس عند توفر اتصال بالشبكة.",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                                Spacer(modifier = Modifier.width(8.dp))
+                                Switch(
+                                    checked = autoSyncEnabled,
+                                    onCheckedChange = viewModel::setAutoSyncEnabled,
+                                    modifier = Modifier.testTag("sa_auto_sync_switch")
+                                )
+                            }
+
+                            AnimatedVisibility(visible = autoSyncEnabled) {
+                                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    HorizontalDivider()
+                                    Text(
+                                        text = "فترة التشغيل الدورية: كل $autoSyncIntervalHours ساعة",
+                                        style = MaterialTheme.typography.labelLarge
+                                    )
+                                    @OptIn(ExperimentalLayoutApi::class)
+                                    FlowRow(
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                                    ) {
+                                        listOf(6, 12, 24).forEach { hours ->
+                                            FilterChip(
+                                                selected = autoSyncIntervalHours == hours,
+                                                onClick = { viewModel.selectAutoSyncIntervalHours(hours) },
+                                                label = { Text("كل $hours ساعة") },
+                                                modifier = Modifier
+                                                    .minimumInteractiveComponentSize()
+                                                    .testTag("sa_auto_sync_interval_${hours}h")
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+
+                            lastAutoSyncStatus?.takeIf { it.isNotBlank() }?.let { status ->
+                                Text(
+                                    text = "آخر حالة مزامنة مجدولة: $status",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+
+                            OutlinedButton(
+                                onClick = viewModel::runBackgroundSyncNow,
+                                enabled = !isRunningBackgroundSyncNow,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .minimumInteractiveComponentSize()
+                                    .testTag("sa_auto_sync_now_btn")
+                            ) {
+                                if (isRunningBackgroundSyncNow) {
+                                    CircularProgressIndicator(
+                                        modifier = Modifier.size(16.dp),
+                                        strokeWidth = 2.dp
+                                    )
+                                    Spacer(modifier = Modifier.width(6.dp))
+                                    Text("جارٍ تشغيل المزامنة الكاملة...")
+                                } else {
+                                    Icon(
+                                        imageVector = Icons.Filled.Sync,
+                                        contentDescription = null,
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                    Spacer(modifier = Modifier.width(6.dp))
+                                    Text(
+                                        text = "تشغيل مزامنة القواعد والجودة الآن",
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
                                 }
                             }
                         }

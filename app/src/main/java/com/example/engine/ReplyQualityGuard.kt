@@ -222,7 +222,7 @@ object ReplyQualityGuard {
         return PolishResult(text = working, appliedRepairs = repairs.distinct())
     }
 
-    private fun selectDeterministicVerifiedFallback(
+    internal fun selectDeterministicVerifiedFallback(
         verifiedKnowledge: SmartAdvisorClient.SaKnowledgeResponse,
         parsedPayload: SmartAdvisorResponseParser.ParsedPayload?
     ): String {

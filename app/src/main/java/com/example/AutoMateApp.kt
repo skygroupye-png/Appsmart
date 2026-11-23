@@ -10,6 +10,7 @@ import com.example.data.local.dao.ReplyLogDao
 import com.example.engine.IdempotencyGuard
 import com.example.engine.PendingReplyCoordinator
 import com.example.service.BluetoothDrivingService
+import com.example.worker.WordPressAutoSyncCoordinator
 import dagger.Lazy
 import dagger.hilt.android.HiltAndroidApp
 import kotlinx.coroutines.CoroutineScope
@@ -36,6 +37,9 @@ class AutoMateApp : Application(), Configuration.Provider {
     @Inject
     lateinit var replyLogDao: Lazy<ReplyLogDao>
 
+    @Inject
+    lateinit var wordPressAutoSyncCoordinator: Lazy<WordPressAutoSyncCoordinator>
+
     private val appScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
 
     override val workManagerConfiguration: Configuration
@@ -54,6 +58,9 @@ class AutoMateApp : Application(), Configuration.Provider {
             runCatching {
                 idempotencyGuard.get().recoverStaleInFlight()
                 replyLogDao.get().markInFlightLogsAsDeliveryUnknown()
+            }
+            runCatching {
+                wordPressAutoSyncCoordinator.get().ensureScheduledIfEnabled()
             }
         }
     }

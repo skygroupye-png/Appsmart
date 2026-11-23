@@ -96,7 +96,9 @@ data class AiSettingsState(
     val webhookToolEnabled: Boolean = true,
     val suppressReplyWhenUnunderstood: Boolean = true,
     val ununderstoodFallbackMode: UnunderstoodFallbackMode = UnunderstoodFallbackMode.NO_REPLY,
-    val ununderstoodCustomReply: String = DEFAULT_UNUNDERSTOOD_CUSTOM_REPLY
+    val ununderstoodCustomReply: String = DEFAULT_UNUNDERSTOOD_CUSTOM_REPLY,
+    val qualityGateEnabled: Boolean = true,
+    val qualityGateMinScore: Int = DEFAULT_QUALITY_GATE_MIN_SCORE
 ) {
     fun effectivePrimaryModel(): String =
         primaryModel.trim().ifBlank { model.trim().ifBlank { provider.defaultModels.first() } }
@@ -141,12 +143,15 @@ data class AiSettingsState(
             "لم أفهم طلبك بشكل واضح، هل يمكنك توضيحه؟"
         const val DEFAULT_UNUNDERSTOOD_CUSTOM_REPLY =
             "عذراً، لم أتمكن من فهم طلبك. هل يمكنك توضيحه أكثر؟"
+        const val DEFAULT_QUALITY_GATE_MIN_SCORE = 55
+        const val MIN_QUALITY_GATE_SCORE = 40
+        const val MAX_QUALITY_GATE_SCORE = 90
     }
 }
 
 @Singleton
 class AiSettingsPrefs internal constructor(
-    context: Context,
+    context: Context?,
     private val overridePrefs: SharedPreferences?
 ) {
     @Inject
@@ -154,12 +159,13 @@ class AiSettingsPrefs internal constructor(
 
     private val prefs: SharedPreferences by lazy {
         overridePrefs ?: run {
-            val masterKey = MasterKey.Builder(context)
+            val appContext = requireNotNull(context) { "Context required for AiSettingsPrefs" }
+            val masterKey = MasterKey.Builder(appContext)
                 .setKeyScheme(MasterKey.KeyScheme.AES256_GCM)
                 .build()
 
             EncryptedSharedPreferences.create(
-                context,
+                appContext,
                 PREFS_FILE_NAME,
                 masterKey,
                 EncryptedSharedPreferences.PrefKeyEncryptionScheme.AES256_SIV,
@@ -221,6 +227,14 @@ class AiSettingsPrefs internal constructor(
             putString(
                 KEY_UNUNDERSTOOD_CUSTOM_REPLY,
                 settings.ununderstoodCustomReply.trim().ifBlank { AiSettingsState.DEFAULT_UNUNDERSTOOD_CUSTOM_REPLY }
+            )
+            putBoolean(KEY_QUALITY_GATE_ENABLED, settings.qualityGateEnabled)
+            putInt(
+                KEY_QUALITY_GATE_MIN_SCORE,
+                settings.qualityGateMinScore.coerceIn(
+                    AiSettingsState.MIN_QUALITY_GATE_SCORE,
+                    AiSettingsState.MAX_QUALITY_GATE_SCORE
+                )
             )
         }
         _state.value = read()
@@ -323,7 +337,15 @@ class AiSettingsPrefs internal constructor(
             ununderstoodCustomReply = prefs.getString(
                 KEY_UNUNDERSTOOD_CUSTOM_REPLY,
                 AiSettingsState.DEFAULT_UNUNDERSTOOD_CUSTOM_REPLY
-            ).orEmpty().ifBlank { AiSettingsState.DEFAULT_UNUNDERSTOOD_CUSTOM_REPLY }
+            ).orEmpty().ifBlank { AiSettingsState.DEFAULT_UNUNDERSTOOD_CUSTOM_REPLY },
+            qualityGateEnabled = prefs.getBoolean(KEY_QUALITY_GATE_ENABLED, true),
+            qualityGateMinScore = prefs.getInt(
+                KEY_QUALITY_GATE_MIN_SCORE,
+                AiSettingsState.DEFAULT_QUALITY_GATE_MIN_SCORE
+            ).coerceIn(
+                AiSettingsState.MIN_QUALITY_GATE_SCORE,
+                AiSettingsState.MAX_QUALITY_GATE_SCORE
+            )
         )
     }
 
@@ -361,6 +383,8 @@ class AiSettingsPrefs internal constructor(
         private const val KEY_SUPPRESS_UNUNDERSTOOD = "ai_suppress_reply_when_ununderstood"
         private const val KEY_UNUNDERSTOOD_FALLBACK_MODE = "ai_ununderstood_fallback_mode"
         private const val KEY_UNUNDERSTOOD_CUSTOM_REPLY = "ai_ununderstood_custom_reply"
+        private const val KEY_QUALITY_GATE_ENABLED = "ai_quality_gate_enabled"
+        private const val KEY_QUALITY_GATE_MIN_SCORE = "ai_quality_gate_min_score"
 
         const val KEY_REF_NEW_API = "ai_api_key_new_api"
         const val KEY_REF_OLLAMA = "ai_api_key_ollama"

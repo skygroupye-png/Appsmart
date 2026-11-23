@@ -766,6 +766,54 @@ fun AISettingsScreen(
                     }
                 }
 
+                // 5b. Live Quality Gate & Bounded Auto-Retry (Phase 4)
+                item {
+                    Card(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("ai_quality_gate_card"),
+                        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(16.dp),
+                            verticalArrangement = Arrangement.spacedBy(12.dp)
+                        ) {
+                            SettingSwitchRow(
+                                title = "بوابة الجودة التلقائية قبل الإرسال",
+                                subtitle = "إذا انخفض تقييم الرد عن الحد الأدنى، يُجرى إصلاح تلقائي من بيانات المتجر الموثقة أو إعادة صياغة واحدة ذكية دون تكرار.",
+                                checked = state.qualityGateEnabled,
+                                onCheckedChange = viewModel::setQualityGateEnabled,
+                                testTag = "ai_quality_gate_switch"
+                            )
+
+                            AnimatedVisibility(visible = state.qualityGateEnabled) {
+                                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    Text(
+                                        text = "الحد الأدنى لقبول الرد مباشرة: ${state.qualityGateMinScore}%",
+                                        style = MaterialTheme.typography.labelLarge
+                                    )
+                                    val thresholds = listOf(50 to "مرن (50%)", 55 to "متوازن (55%)", 70 to "صارم (70%)", 80 to "فائق (80%)")
+                                    FlowRow(
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                                    ) {
+                                        thresholds.forEach { (value, label) ->
+                                            FilterChip(
+                                                selected = state.qualityGateMinScore == value,
+                                                onClick = { viewModel.selectQualityGateMinScore(value) },
+                                                label = { Text(label) },
+                                                modifier = Modifier
+                                                    .minimumInteractiveComponentSize()
+                                                    .testTag("ai_quality_gate_threshold_$value")
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
                 // 6. System Prompt, Safe Fallback & Save (Memory & Tools moved to ToolsAndMemoryScreen)
                 item {
                     Card(

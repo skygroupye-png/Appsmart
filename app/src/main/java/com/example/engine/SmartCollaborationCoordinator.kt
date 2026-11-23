@@ -129,7 +129,9 @@ class SmartCollaborationCoordinator(
         val suppressedByUnknownIntent: Boolean = false,
         val engineFailureCategory: EngineFailureCategory = EngineFailureCategory.NONE,
         val traceId: String = "",
-        val qualityReport: ReplyQualityReport? = null
+        val qualityReport: ReplyQualityReport? = null,
+        val qualityGateRetried: Boolean = false,
+        val qualityGateImproved: Boolean = false
     )
 
     private data class CollectedToolNote(
@@ -1152,7 +1154,7 @@ class SmartCollaborationCoordinator(
         }
         val resolvedReplyText = polishResult?.text?.takeIf { it.isNotBlank() }
 
-        val qualityReport = resolvedReplyText?.let { finalText ->
+        val initialQualityReport = resolvedReplyText?.let { finalText ->
             val previousAssistantReplies = recentTurns
                 .filter { it.role.equals("assistant", ignoreCase = true) }
                 .map { it.text.trim() }
@@ -1173,14 +1175,53 @@ class SmartCollaborationCoordinator(
             )
         }
 
+        val gateOutcome = ReplyQualityGateHelper.evaluateAndRefineIfNeeded(
+            initialReplyText = resolvedReplyText,
+            initialReport = initialQualityReport,
+            aiSettings = aiSettings,
+            userMessage = input.messageText,
+            saIntent = saIntent,
+            verifiedStoreDataUsed = verifiedStoreDataUsed,
+            verifiedKnowledge = effectiveVerified,
+            parsedPayload = parsedKnowledge,
+            webhookDataSnippet = webhookDataSnippet,
+            verifiedDataSnippet = verifiedDataSnippet,
+            recentTurns = recentTurns,
+            initialAnomalies = composedAnomalies,
+            containsEphemeralLink = deliveryContainsEphemeralLink,
+            expectedVerifiedDataMissing = lastFailedKnowledge != null && !verifiedStoreDataUsed,
+            hasMediaAttachment = resolvedProductMessage != null,
+            secretVault = secretVault,
+            traceId = traceId,
+            aiRefiner = { refinePrompt ->
+                val refineStart = clockMs()
+                aiReplyEngine.runCollaborationTurn(
+                    settings = aiSettings,
+                    userMessage = input.messageText,
+                    systemInstruction = refinePrompt,
+                    recentTurns = recentTurns,
+                    traceId = traceId
+                ).also { refineRes ->
+                    latencies["ai_quality_gate_refine"] =
+                        (latencies["ai_quality_gate_refine"] ?: 0L) + (clockMs() - refineStart).coerceAtLeast(0L)
+                    switchedToQwen = switchedToQwen || refineRes.switchedToFallback
+                    if (refineRes.activeEngineLabel.isNotBlank()) {
+                        activeEngineLabel = refineRes.activeEngineLabel
+                    }
+                }
+            }
+        )
+        val finalResolvedReplyText = gateOutcome.replyText
+        val qualityReport = gateOutcome.qualityReport
+
         val fallbackReply = when {
             resolvedProductMessage != null -> {
-                resolvedReplyText?.takeIf { it.isNotBlank() } ?: resolvedProductMessage.buildTextFallbackReply()
+                finalResolvedReplyText?.takeIf { it.isNotBlank() } ?: resolvedProductMessage.buildTextFallbackReply()
             }
-            else -> resolvedReplyText ?: cleanedReply.orEmpty()
+            else -> finalResolvedReplyText ?: cleanedReply.orEmpty()
         }
 
-        if (!resolvedReplyText.isNullOrBlank()) {
+        if (!finalResolvedReplyText.isNullOrBlank()) {
             conversationMemoryManager.resetClarificationState(conversationKey)
         }
 
@@ -1189,25 +1230,26 @@ class SmartCollaborationCoordinator(
             operationType = "reply_composed",
             stage = DiagnosticStage.STAGE_10_REPLY_COMPOSED,
             outcome = when {
-                resolvedReplyText.isNullOrBlank() -> DiagnosticOutcome.FAILURE
+                finalResolvedReplyText.isNullOrBlank() -> DiagnosticOutcome.FAILURE
                 composedAnomalies.isNotEmpty() -> DiagnosticOutcome.UNKNOWN
                 else -> DiagnosticOutcome.SUCCESS
             },
             category = if (composedAnomalies.isNotEmpty()) DiagnosticCategory.REPLY_ANOMALY else DiagnosticCategory.STAGE_PIPELINE,
             errorCode = composedAnomalies.firstOrNull()?.name?.lowercase().orEmpty(),
             description = when {
-                resolvedReplyText.isNullOrBlank() -> "تمت صياغة رد فارغ بعد استدعاء المحرك والأدوات"
+                finalResolvedReplyText.isNullOrBlank() -> "تمت صياغة رد فارغ بعد استدعاء المحرك والأدوات"
+                gateOutcome.improved -> "تمت صياغة الرد وتحسينه تلقائياً عبر بوابة الجودة (${initialQualityReport?.score ?: 0}% ← ${qualityReport?.score ?: 0}%)"
                 composedAnomalies.isNotEmpty() -> "تم رصد شذوذ محتمل في الرد النهائي: ${composedAnomalies.joinToString { it.labelAr }}"
                 else -> "تمت صياغة الرد النهائي بنجاح"
             },
             engineUsed = activeEngineLabel,
             fallbackTriggered = switchedToQwen,
             anomalies = composedAnomalies,
-            isVerboseStep = composedAnomalies.isEmpty() && !resolvedReplyText.isNullOrBlank()
+            isVerboseStep = composedAnomalies.isEmpty() && !finalResolvedReplyText.isNullOrBlank()
         )
 
         return CollaborationOutcome(
-            replyText = resolvedReplyText,
+            replyText = finalResolvedReplyText,
             conversationKey = conversationKey,
             usedNewApi = usedNewApiFlag,
             usedPrimaryEngine = pass1Outcome.primaryEngineLabel,
@@ -1240,11 +1282,13 @@ class SmartCollaborationCoordinator(
                 status = MessageProcessingStatus.UNDERSTOOD,
                 confidence = currentDecision.confidence,
                 detectedIntent = currentDecision.intent,
-                finalReply = resolvedReplyText,
+                finalReply = finalResolvedReplyText,
                 source = activeEngineLabel
             ),
             traceId = traceId,
-            qualityReport = qualityReport
+            qualityReport = qualityReport,
+            qualityGateRetried = gateOutcome.retried,
+            qualityGateImproved = gateOutcome.improved
         )
     }
 

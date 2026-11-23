@@ -13,7 +13,9 @@ import com.example.network.ResponseOutcomeAnalyzer.ResponseStatus
 import com.example.network.security.SecretVault
 import com.example.network.smartadvisor.SmartAdvisorAuthResolver
 import com.example.network.smartadvisor.SmartAdvisorClient
+import com.example.network.wordpress.WordPressSyncPrefs
 import com.example.ui.components.UnifiedTestResultCardModel
+import com.example.worker.WordPressAutoSyncCoordinator
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -28,8 +30,26 @@ class SaSettingsViewModel @Inject constructor(
     private val client: SmartAdvisorClient,
     private val vault: SecretVault,
     private val diagnosticLogger: SafeDiagnosticLogger? = null,
-    private val statisticsRepository: StatisticsRepository? = null
+    private val statisticsRepository: StatisticsRepository? = null,
+    private val wordPressAutoSyncCoordinator: WordPressAutoSyncCoordinator? = null,
+    private val wordPressSyncPrefs: WordPressSyncPrefs? = null
 ) : ViewModel() {
+    constructor(
+        prefs: SmartAdvisorPrefs,
+        client: SmartAdvisorClient,
+        vault: SecretVault,
+        diagnosticLogger: SafeDiagnosticLogger?,
+        statisticsRepository: StatisticsRepository?
+    ) : this(
+        prefs = prefs,
+        client = client,
+        vault = vault,
+        diagnosticLogger = diagnosticLogger,
+        statisticsRepository = statisticsRepository,
+        wordPressAutoSyncCoordinator = null,
+        wordPressSyncPrefs = null
+    )
+
     constructor(
         prefs: SmartAdvisorPrefs,
         client: SmartAdvisorClient,
@@ -40,14 +60,24 @@ class SaSettingsViewModel @Inject constructor(
         client = client,
         vault = vault,
         diagnosticLogger = diagnosticLogger,
-        statisticsRepository = null
+        statisticsRepository = null,
+        wordPressAutoSyncCoordinator = null,
+        wordPressSyncPrefs = null
     )
 
     constructor(
         prefs: SmartAdvisorPrefs,
         client: SmartAdvisorClient,
         vault: SecretVault
-    ) : this(prefs = prefs, client = client, vault = vault, diagnosticLogger = null, statisticsRepository = null)
+    ) : this(
+        prefs = prefs,
+        client = client,
+        vault = vault,
+        diagnosticLogger = null,
+        statisticsRepository = null,
+        wordPressAutoSyncCoordinator = null,
+        wordPressSyncPrefs = null
+    )
 
     private val _baseUrl = MutableStateFlow(prefs.baseUrl.ifBlank { SmartAdvisorPrefs.DEFAULT_BASE_URL })
     val baseUrl: StateFlow<String> = _baseUrl.asStateFlow()
@@ -109,6 +139,20 @@ class SaSettingsViewModel @Inject constructor(
 
     private val _telemetrySyncMessage = MutableStateFlow<String?>(null)
     val telemetrySyncMessage: StateFlow<String?> = _telemetrySyncMessage.asStateFlow()
+
+    private val _autoSyncEnabled = MutableStateFlow(wordPressSyncPrefs?.autoSyncEnabled ?: false)
+    val autoSyncEnabled: StateFlow<Boolean> = _autoSyncEnabled.asStateFlow()
+
+    private val _autoSyncIntervalHours = MutableStateFlow(
+        wordPressSyncPrefs?.autoSyncIntervalHours ?: WordPressSyncPrefs.DEFAULT_AUTO_SYNC_INTERVAL_HOURS
+    )
+    val autoSyncIntervalHours: StateFlow<Int> = _autoSyncIntervalHours.asStateFlow()
+
+    private val _lastAutoSyncStatus = MutableStateFlow(wordPressSyncPrefs?.lastAutoSyncStatus)
+    val lastAutoSyncStatus: StateFlow<String?> = _lastAutoSyncStatus.asStateFlow()
+
+    private val _isRunningBackgroundSyncNow = MutableStateFlow(false)
+    val isRunningBackgroundSyncNow: StateFlow<Boolean> = _isRunningBackgroundSyncNow.asStateFlow()
 
     fun updateBaseUrl(url: String) {
         _baseUrl.value = url
@@ -364,6 +408,52 @@ class SaSettingsViewModel @Inject constructor(
                 response.error ?: "تعذر إرسال ملخص الجودة إلى ووردبريس (HTTP ${response.statusCode})"
             }
             _isSyncingTelemetry.value = false
+        }
+    }
+
+    fun setAutoSyncEnabled(enabled: Boolean) {
+        _autoSyncEnabled.value = enabled
+        val interval = _autoSyncIntervalHours.value
+        wordPressAutoSyncCoordinator?.configureAutoSync(enabled, interval)
+            ?: run { wordPressSyncPrefs?.autoSyncEnabled = enabled }
+        _saveStatus.value = if (enabled) {
+            "تم تفعيل المزامنة التلقائية المجدولة كل $interval ساعة"
+        } else {
+            "تم إيقاف المزامنة التلقائية المجدولة"
+        }
+    }
+
+    fun selectAutoSyncIntervalHours(hours: Int) {
+        val clamped = hours.coerceIn(
+            WordPressSyncPrefs.MIN_AUTO_SYNC_INTERVAL_HOURS,
+            WordPressSyncPrefs.MAX_AUTO_SYNC_INTERVAL_HOURS
+        )
+        _autoSyncIntervalHours.value = clamped
+        if (_autoSyncEnabled.value) {
+            wordPressAutoSyncCoordinator?.configureAutoSync(true, clamped)
+                ?: run { wordPressSyncPrefs?.autoSyncIntervalHours = clamped }
+            _saveStatus.value = "تم تحديث فترة المزامنة المجدولة إلى $clamped ساعة"
+        } else {
+            wordPressSyncPrefs?.autoSyncIntervalHours = clamped
+        }
+    }
+
+    fun runBackgroundSyncNow() {
+        if (_isRunningBackgroundSyncNow.value) return
+        val coordinator = wordPressAutoSyncCoordinator
+        if (coordinator == null) {
+            _telemetrySyncMessage.value = "منسّق المزامنة الخلفية غير متاح حالياً"
+            return
+        }
+        val effectiveUrl = _baseUrl.value.ifBlank { SmartAdvisorPrefs.DEFAULT_BASE_URL }.trim()
+        val effectiveKeyRef = SmartAdvisorAuthResolver.resolveEffectiveKeyRef(vault, _apiKey.value)
+        prefs.saveCredentials(baseUrl = effectiveUrl, apiKeyRef = effectiveKeyRef, enabled = _enabled.value)
+        _isRunningBackgroundSyncNow.value = true
+        viewModelScope.launch {
+            val outcome = coordinator.runScheduledSync(forceWhenDisabled = true)
+            _lastAutoSyncStatus.value = outcome.statusMessage
+            _telemetrySyncMessage.value = outcome.statusMessage
+            _isRunningBackgroundSyncNow.value = false
         }
     }
 

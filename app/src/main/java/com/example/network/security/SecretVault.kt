@@ -9,27 +9,21 @@ import androidx.security.crypto.MasterKey
 import com.example.data.local.entity.HeaderItem
 import dagger.hilt.android.qualifiers.ApplicationContext
 
-open class SecretVault(
-    context: Context
+open class SecretVault internal constructor(
+    context: Context?,
+    private var overridePrefs: SharedPreferences?
 ) {
-    private var overridePrefs: SharedPreferences? = null
-
-    @VisibleForTesting
-    internal constructor(
-        context: Context,
-        testPrefs: SharedPreferences
-    ) : this(context) {
-        overridePrefs = testPrefs
-    }
+    constructor(context: Context) : this(context, null)
 
     private val prefs: SharedPreferences by lazy {
         overridePrefs ?: run {
-            val masterKey = MasterKey.Builder(context)
+            val appContext = requireNotNull(context) { "Context required for SecretVault" }
+            val masterKey = MasterKey.Builder(appContext)
                 .setKeyScheme(MasterKey.KeyScheme.AES256_GCM)
                 .build()
 
             EncryptedSharedPreferences.create(
-                context,
+                appContext,
                 VAULT_FILE_NAME,
                 masterKey,
                 EncryptedSharedPreferences.PrefKeyEncryptionScheme.AES256_SIV,

@@ -1998,4 +1998,129 @@ class SA_AutoMate_Integration {
 
         return self::respond( $payload, 200 );
     }
+
+    // -------------------------------------------------------------------------
+    // Admin Dashboard Helpers (Phase 4 - called by SA_WhatsApp_Settings)
+    // -------------------------------------------------------------------------
+
+    public static function get_rules_state_for_admin() {
+        return self::read_rules_state();
+    }
+
+    public static function get_telemetry_state_for_admin() {
+        return self::read_telemetry_state();
+    }
+
+    public static function admin_upsert_rule( array $input ) {
+        if ( ! current_user_can( 'manage_options' ) ) {
+            return [ 'ok' => false, 'message' => 'صلاحيات غير كافية.' ];
+        }
+        $clean = self::sanitize_rule_item( $input );
+        if ( null === $clean ) {
+            return [ 'ok' => false, 'message' => 'يرجى إدخال الكلمة المفتاحية ونص الرد بشكل صحيح.' ];
+        }
+
+        $state = self::read_rules_state();
+        $by_id = [];
+        foreach ( $state['rules'] as $existing ) {
+            if ( isset( $existing['remote_id'] ) ) {
+                $by_id[ $existing['remote_id'] ] = $existing;
+            }
+        }
+        $is_update = isset( $by_id[ $clean['remote_id'] ] );
+        if ( ! $is_update && count( $by_id ) >= self::MAX_SYNC_RULES ) {
+            return [ 'ok' => false, 'message' => 'تم الوصول إلى الحد الأقصى لعدد القواعد المزامَنة (' . self::MAX_SYNC_RULES . ').' ];
+        }
+
+        $clean['updated_at'] = time() * 1000;
+        $by_id[ $clean['remote_id'] ] = $clean;
+        $new_revision = $state['revision'] + 1;
+        update_option( self::RULES_OPTION_KEY, [
+            'revision'      => $new_revision,
+            'updated_at'    => $clean['updated_at'],
+            'last_event_id' => $state['last_event_id'],
+            'rules'         => array_values( $by_id ),
+        ], false );
+
+        return [
+            'ok'      => true,
+            'message' => $is_update
+                ? 'تم تحديث القاعدة في ووردبريس بنجاح (النسخة ' . $new_revision . ').'
+                : 'تمت إضافة القاعدة إلى ووردبريس بنجاح (النسخة ' . $new_revision . ').',
+        ];
+    }
+
+    public static function admin_toggle_rule( $rule_id, $enabled ) {
+        if ( ! current_user_can( 'manage_options' ) ) {
+            return [ 'ok' => false, 'message' => 'صلاحيات غير كافية.' ];
+        }
+        $clean_id = sanitize_text_field( (string) $rule_id );
+        $state = self::read_rules_state();
+        $found = false;
+        $now_ms = time() * 1000;
+        $updated_rules = [];
+        foreach ( $state['rules'] as $item ) {
+            if ( (string) ( $item['remote_id'] ?? '' ) === $clean_id ) {
+                $item['is_enabled'] = (bool) $enabled;
+                $item['updated_at'] = $now_ms;
+                $found = true;
+            }
+            $updated_rules[] = $item;
+        }
+        if ( ! $found ) {
+            return [ 'ok' => false, 'message' => 'لم يتم العثور على القاعدة المطلوبة.' ];
+        }
+        $new_revision = $state['revision'] + 1;
+        update_option( self::RULES_OPTION_KEY, [
+            'revision'      => $new_revision,
+            'updated_at'    => $now_ms,
+            'last_event_id' => $state['last_event_id'],
+            'rules'         => $updated_rules,
+        ], false );
+
+        return [
+            'ok'      => true,
+            'message' => $enabled
+                ? 'تم تفعيل القاعدة (النسخة ' . $new_revision . ').'
+                : 'تم تعطيل القاعدة (النسخة ' . $new_revision . ').',
+        ];
+    }
+
+    public static function admin_delete_rule( $rule_id ) {
+        if ( ! current_user_can( 'manage_options' ) ) {
+            return [ 'ok' => false, 'message' => 'صلاحيات غير كافية.' ];
+        }
+        $clean_id = sanitize_text_field( (string) $rule_id );
+        $state = self::read_rules_state();
+        $remaining = array_values( array_filter( $state['rules'], function( $item ) use ( $clean_id ) {
+            return (string) ( $item['remote_id'] ?? '' ) !== $clean_id;
+        } ) );
+        if ( count( $remaining ) === count( $state['rules'] ) ) {
+            return [ 'ok' => false, 'message' => 'القاعدة غير موجودة.' ];
+        }
+        $now_ms = time() * 1000;
+        $new_revision = $state['revision'] + 1;
+        update_option( self::RULES_OPTION_KEY, [
+            'revision'      => $new_revision,
+            'updated_at'    => $now_ms,
+            'last_event_id' => $state['last_event_id'],
+            'rules'         => $remaining,
+        ], false );
+
+        return [
+            'ok'      => true,
+            'message' => 'تم حذف القاعدة بنجاح (النسخة ' . $new_revision . ').',
+        ];
+    }
+
+    public static function admin_reset_telemetry() {
+        if ( ! current_user_can( 'manage_options' ) ) {
+            return [ 'ok' => false, 'message' => 'صلاحيات غير كافية.' ];
+        }
+        delete_option( self::TELEMETRY_OPTION_KEY );
+        return [
+            'ok'      => true,
+            'message' => 'تمت إعادة ضبط عدادات الجودة بنجاح.',
+        ];
+    }
 }

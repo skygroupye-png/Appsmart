@@ -100,6 +100,38 @@ class WordPressSyncPrefs internal constructor(
             }
         }
 
+    var autoSyncEnabled: Boolean
+        get() = prefs.getBoolean(KEY_AUTO_SYNC_ENABLED, false)
+        set(value) {
+            prefs.edit(commit = true) { putBoolean(KEY_AUTO_SYNC_ENABLED, value) }
+        }
+
+    var autoSyncIntervalHours: Int
+        get() = prefs.getInt(KEY_AUTO_SYNC_INTERVAL_HOURS, DEFAULT_AUTO_SYNC_INTERVAL_HOURS)
+            .coerceIn(MIN_AUTO_SYNC_INTERVAL_HOURS, MAX_AUTO_SYNC_INTERVAL_HOURS)
+        set(value) {
+            prefs.edit(commit = true) {
+                putInt(
+                    KEY_AUTO_SYNC_INTERVAL_HOURS,
+                    value.coerceIn(MIN_AUTO_SYNC_INTERVAL_HOURS, MAX_AUTO_SYNC_INTERVAL_HOURS)
+                )
+            }
+        }
+
+    var lastAutoSyncAttemptMs: Long
+        get() = prefs.getLong(KEY_LAST_AUTO_SYNC_ATTEMPT_MS, 0L)
+        set(value) {
+            prefs.edit(commit = true) { putLong(KEY_LAST_AUTO_SYNC_ATTEMPT_MS, value.coerceAtLeast(0L)) }
+        }
+
+    var lastAutoSyncStatus: String?
+        get() = prefs.getString(KEY_LAST_AUTO_SYNC_STATUS, null)
+        set(value) {
+            prefs.edit(commit = true) {
+                if (value == null) remove(KEY_LAST_AUTO_SYNC_STATUS) else putString(KEY_LAST_AUTO_SYNC_STATUS, value)
+            }
+        }
+
     fun recordSyncMetadata(
         direction: WordPressRuleSyncDirection,
         revision: Long,
@@ -113,6 +145,13 @@ class WordPressSyncPrefs internal constructor(
             putInt(KEY_REMOTE_RULE_COUNT, remoteCount.coerceAtLeast(0))
             putLong(KEY_LAST_SYNC_AT_MS, syncedAtMs.coerceAtLeast(0L))
             putString(KEY_LAST_MESSAGE, message)
+        }
+    }
+
+    fun recordAutoSyncOutcome(attemptedAtMs: Long, statusMessage: String) {
+        prefs.edit(commit = true) {
+            putLong(KEY_LAST_AUTO_SYNC_ATTEMPT_MS, attemptedAtMs.coerceAtLeast(0L))
+            putString(KEY_LAST_AUTO_SYNC_STATUS, statusMessage.trim())
         }
     }
 
@@ -131,5 +170,13 @@ class WordPressSyncPrefs internal constructor(
         private const val KEY_REMOTE_RULE_COUNT = "wp_remote_rule_count"
         private const val KEY_LAST_DIRECTION = "wp_last_direction"
         private const val KEY_LAST_MESSAGE = "wp_last_message"
+        private const val KEY_AUTO_SYNC_ENABLED = "wp_auto_sync_enabled"
+        private const val KEY_AUTO_SYNC_INTERVAL_HOURS = "wp_auto_sync_interval_hours"
+        private const val KEY_LAST_AUTO_SYNC_ATTEMPT_MS = "wp_last_auto_sync_attempt_ms"
+        private const val KEY_LAST_AUTO_SYNC_STATUS = "wp_last_auto_sync_status"
+
+        const val DEFAULT_AUTO_SYNC_INTERVAL_HOURS = 12
+        const val MIN_AUTO_SYNC_INTERVAL_HOURS = 1
+        const val MAX_AUTO_SYNC_INTERVAL_HOURS = 24
     }
 }

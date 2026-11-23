@@ -51,6 +51,8 @@ data class AISettingsUiState(
     val suppressReplyWhenUnunderstood: Boolean = true,
     val ununderstoodFallbackMode: UnunderstoodFallbackMode = UnunderstoodFallbackMode.NO_REPLY,
     val ununderstoodCustomReply: String = AiSettingsState.DEFAULT_UNUNDERSTOOD_CUSTOM_REPLY,
+    val qualityGateEnabled: Boolean = true,
+    val qualityGateMinScore: Int = AiSettingsState.DEFAULT_QUALITY_GATE_MIN_SCORE,
     val isTesting: Boolean = false,
     val isTestingFallback: Boolean = false,
     val testResult: String? = null,
@@ -109,6 +111,8 @@ class AISettingsViewModel @Inject constructor(
             suppressReplyWhenUnunderstood = current.suppressReplyWhenUnunderstood,
             ununderstoodFallbackMode = current.ununderstoodFallbackMode,
             ununderstoodCustomReply = current.ununderstoodCustomReply,
+            qualityGateEnabled = current.qualityGateEnabled,
+            qualityGateMinScore = current.qualityGateMinScore,
             lastPrimaryStatus = current.lastPrimaryStatus,
             lastFallbackStatus = current.lastFallbackStatus,
             lastErrorRedacted = current.lastErrorRedacted
@@ -277,6 +281,20 @@ class AISettingsViewModel @Inject constructor(
         _uiState.update { it.copy(ununderstoodCustomReply = reply) }
     }
 
+    fun setQualityGateEnabled(enabled: Boolean) {
+        _uiState.update { it.copy(qualityGateEnabled = enabled) }
+        persistSettings(showStatus = false)
+    }
+
+    fun selectQualityGateMinScore(minScore: Int) {
+        val clamped = minScore.coerceIn(
+            AiSettingsState.MIN_QUALITY_GATE_SCORE,
+            AiSettingsState.MAX_QUALITY_GATE_SCORE
+        )
+        _uiState.update { it.copy(qualityGateMinScore = clamped) }
+        persistSettings(showStatus = false)
+    }
+
     fun saveSettings() {
         persistSettings(showStatus = true, statusText = "تم حفظ إعدادات الذكاء الاصطناعي")
     }
@@ -428,7 +446,9 @@ class AISettingsViewModel @Inject constructor(
             webhookToolEnabled = state.webhookToolEnabled,
             suppressReplyWhenUnunderstood = state.suppressReplyWhenUnunderstood,
             ununderstoodFallbackMode = state.ununderstoodFallbackMode,
-            ununderstoodCustomReply = state.ununderstoodCustomReply
+            ununderstoodCustomReply = state.ununderstoodCustomReply,
+            qualityGateEnabled = state.qualityGateEnabled,
+            qualityGateMinScore = state.qualityGateMinScore
         )
     }
 
