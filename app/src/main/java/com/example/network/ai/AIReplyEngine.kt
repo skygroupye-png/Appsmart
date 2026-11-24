@@ -1286,9 +1286,10 @@ class AIReplyEngine @Inject constructor(
             }
 
             if (hasUrl) {
-                // Keep URL intact if trimming would slice inside the URL token
-                val urlMatch = Regex("""https?://\S+""").find(candidate)
-                if (urlMatch != null && urlMatch.range.last >= lengthCeiling) {
+                // Keep all verified URLs intact (including multi-product replies with up to 3 links)
+                val urlMatches = Regex("""https?://\S+""").findAll(candidate).toList()
+                val lastUrlEnd = urlMatches.lastOrNull()?.range?.last ?: -1
+                if (lastUrlEnd >= lengthCeiling || (urlMatches.size >= 2 && candidate.length <= maxOf(lengthCeiling, 1200))) {
                     return candidate
                 }
             }

@@ -375,9 +375,27 @@ class SA_Category_Intent_Service {
                 $next_ctx['shown_product_ids'] = [];
             }
 
-            if ( ! empty( $extracted['filters'] ) ) {
-                // Specific product specs or specialized qualifier ("مخدة طبية", "حذاء رياضي", "حذاء رجالي أسود") -> PRODUCT_SEARCH scoped to best term.
-                return self::execute_product_search_turn( self::INTENT_PRODUCT_SEARCH, $raw_message, $next_ctx, $config, true );
+            $is_synonym_or_parent_product_fallback = ! empty( $extracted['matched_via_synonym'] )
+                || ( ! empty( $extracted['fallback_to_parent'] ) && ! empty( $extracted['prefer_products_on_parent_fallback'] ) );
+
+            if ( ! empty( $extracted['filters'] ) || $is_synonym_or_parent_product_fallback ) {
+                // Specific product specs, synonym category fallback ("واقي شمس" -> "الحماية من الشمس"),
+                // or specific item falling back to a broad parent -> PRODUCT_SEARCH with up to 3 product links + category link.
+                return self::execute_product_search_turn(
+                    self::INTENT_PRODUCT_SEARCH,
+                    $raw_message,
+                    $next_ctx,
+                    $config,
+                    true,
+                    [
+                        'synonym_terms'         => (array) ( $extracted['synonym_terms'] ?? [] ),
+                        'strict_synonym_filter' => ! empty( $extracted['fallback_to_parent'] ),
+                        'matched_via_synonym'   => ! empty( $extracted['matched_via_synonym'] ),
+                        'fallback_to_parent'    => ! empty( $extracted['fallback_to_parent'] ),
+                        'force_multi_link'      => $is_synonym_or_parent_product_fallback,
+                        'requested_label'       => (string) ( $extracted['product_type'] ?? '' ),
+                    ]
+                );
             }
 
             // General category or sub-category request -> CATEGORY_BROWSE (real sub-category link + tailored narrowing question, NO product list!).
@@ -417,11 +435,17 @@ class SA_Category_Intent_Service {
             );
         }
 
-        // 8) Priority 4: Direct product search fallback when no category fits, otherwise honest clarification (NEVER invent URLs!).
+        // 8) Priority 4: Direct product search fallback (including semantic synonyms) when no category fits, otherwise honest clarification (NEVER invent URLs!).
         $shopping_candidate = self::extract_unknown_shopping_candidate( $norm );
         $direct_needle = $shopping_candidate ?: self::strip_shopping_lead_words( $norm );
         if ( '' !== $direct_needle ) {
-            $direct_products = self::find_direct_products_for_unmatched_query( $direct_needle, $raw_message );
+            self::ensure_tree_resolver_loaded();
+            $fallback_synonyms = ! empty( $extracted['synonym_terms'] )
+                ? (array) $extracted['synonym_terms']
+                : ( class_exists( 'SA_Taxonomy_Tree_Resolver' )
+                    ? SA_Taxonomy_Tree_Resolver::get_synonym_pool( $direct_needle . ' ' . $raw_message )
+                    : [] );
+            $direct_products = self::find_direct_products_for_unmatched_query( $direct_needle, $raw_message, $fallback_synonyms );
             if ( ! empty( $direct_products ) ) {
                 return self::build_direct_product_fallback_result( $direct_needle, $direct_products, $ctx, $config );
             }
@@ -528,18 +552,27 @@ class SA_Category_Intent_Service {
                 $matched_domain = self::infer_domain_from_text( $term['name'] );
             }
 
+            $concept_defs = method_exists( 'SA_Taxonomy_Tree_Resolver', 'concept_definitions' )
+                ? SA_Taxonomy_Tree_Resolver::concept_definitions()
+                : [];
+            $primary_key = (string) ( $primary['concept_key'] ?? '' );
+            $prefer_products_on_parent = ! empty( $concept_defs[ $primary_key ]['prefer_products_on_parent_fallback'] );
+
             return [
-                'product_type'               => $matched_type,
-                'domain'                     => $matched_domain,
-                'gender'                     => $gender,
-                'filters'                    => $filters,
-                'resolved_term'              => $term,
-                'resolution_status'          => $res['status'] ?? ( null !== $term ? 'resolved' : 'none' ),
-                'candidates'                 => $res['candidates'] ?? [],
-                'concept_key'                => $primary['concept_key'] ?? null,
-                'narrowing_hint'             => $primary['narrowing_hint'] ?? null,
-                'matched_qualifier_category' => ! empty( $res['matched_qualifier_category'] ),
-                'fallback_to_parent'         => ! empty( $res['fallback_to_parent'] ),
+                'product_type'                       => $matched_type,
+                'domain'                             => $matched_domain,
+                'gender'                             => $gender,
+                'filters'                            => $filters,
+                'resolved_term'                      => $term,
+                'resolution_status'                  => $res['status'] ?? ( null !== $term ? 'resolved' : 'none' ),
+                'candidates'                         => $res['candidates'] ?? [],
+                'concept_key'                        => $primary['concept_key'] ?? null,
+                'narrowing_hint'                     => $primary['narrowing_hint'] ?? null,
+                'matched_qualifier_category'         => ! empty( $res['matched_qualifier_category'] ),
+                'fallback_to_parent'                 => ! empty( $res['fallback_to_parent'] ),
+                'matched_via_synonym'                => ! empty( $res['matched_via_synonym'] ),
+                'synonym_terms'                      => (array) ( $res['synonym_terms'] ?? [] ),
+                'prefer_products_on_parent_fallback' => $prefer_products_on_parent,
             ];
         }
 
@@ -570,17 +603,20 @@ class SA_Category_Intent_Service {
         }
 
         return [
-            'product_type'               => $matched_type,
-            'domain'                     => $matched_domain,
-            'gender'                     => $gender,
-            'filters'                    => $filters,
-            'resolved_term'              => $resolved_term,
-            'resolution_status'          => null !== $resolved_term ? 'resolved' : 'none',
-            'candidates'                 => $resolved_term ? [ $resolved_term ] : [],
-            'concept_key'                => null,
-            'narrowing_hint'             => null,
-            'matched_qualifier_category' => false,
-            'fallback_to_parent'         => false,
+            'product_type'                       => $matched_type,
+            'domain'                             => $matched_domain,
+            'gender'                             => $gender,
+            'filters'                            => $filters,
+            'resolved_term'                      => $resolved_term,
+            'resolution_status'                  => null !== $resolved_term ? 'resolved' : 'none',
+            'candidates'                         => $resolved_term ? [ $resolved_term ] : [],
+            'concept_key'                        => null,
+            'narrowing_hint'                     => null,
+            'matched_qualifier_category'         => false,
+            'fallback_to_parent'                 => false,
+            'matched_via_synonym'                => false,
+            'synonym_terms'                      => [],
+            'prefer_products_on_parent_fallback' => false,
         ];
     }
 
@@ -1134,7 +1170,7 @@ class SA_Category_Intent_Service {
         return $res;
     }
 
-    private static function execute_product_search_turn( $intent, $raw_message, $ctx, $config, $context_updated ) {
+    private static function execute_product_search_turn( $intent, $raw_message, $ctx, $config, $context_updated, $options = [] ) {
         if ( empty( $config['skills']['product_search'] ) && ! empty( $config ) ) {
             return self::make_result( $intent, 'البحث عن المنتجات غير متاح حالياً.', $ctx, false );
         }
@@ -1142,16 +1178,25 @@ class SA_Category_Intent_Service {
             return self::make_result( $intent, 'خدمة البحث عن المنتجات غير متاحة حالياً.', $ctx, false );
         }
 
+        $options = is_array( $options ) ? $options : [];
         $search_args = array_merge( $ctx['filters'], [
-            'category_id'  => $ctx['category_id'],
-            'product_type' => $ctx['product_type'],
-            'gender'       => $ctx['gender'],
-            'exclude_ids'  => $ctx['shown_product_ids'],
+            'category_id'           => $ctx['category_id'],
+            'product_type'          => $ctx['product_type'],
+            'gender'                => $ctx['gender'],
+            'exclude_ids'           => $ctx['shown_product_ids'],
+            'synonym_terms'         => (array) ( $options['synonym_terms'] ?? [] ),
+            'strict_synonym_filter' => ! empty( $options['strict_synonym_filter'] ),
         ] );
 
         $search_res = Service_Smart_Search::find_with_category_filters( $search_args, $raw_message, 10 );
         $products   = $search_res['products'] ?? [];
         $exact      = ! empty( $search_res['exact_match'] );
+
+        // Catalog-wide synonym rescue if a parent/synonym fallback yielded 0 inside strict category scope
+        if ( empty( $products ) && ! empty( $options['synonym_terms'] ) ) {
+            $needle = (string) ( $options['requested_label'] ?: $raw_message );
+            $products = self::find_direct_products_for_unmatched_query( $needle, $raw_message, (array) $options['synonym_terms'] );
+        }
 
         if ( empty( $products ) ) {
             $filter_summary = self::describe_filters( $ctx['filters'] );
@@ -1165,7 +1210,10 @@ class SA_Category_Intent_Service {
             $ctx['last_product_ids'] = [];
             $ctx['last_intent']      = $intent;
             $ctx['last_reply_hash']  = md5( $reply );
-            return self::make_result( $intent, $reply, $ctx, $context_updated, [] );
+            return self::make_result( $intent, $reply, $ctx, $context_updated, [], [
+                'matched_via_synonym' => ! empty( $options['matched_via_synonym'] ),
+                'fallback_to_parent'  => ! empty( $options['fallback_to_parent'] ),
+            ] );
         }
 
         $listed = array_slice( $products, 0, 3 );
@@ -1182,10 +1230,13 @@ class SA_Category_Intent_Service {
         $ctx['last_product_ids'] = $shown_now;
         $ctx['last_intent']      = $intent;
 
-        $reply = self::format_product_list_reply( $listed, $ctx, $config, $exact, count( $products ) > count( $listed ) );
+        $reply = self::format_product_list_reply( $listed, $ctx, $config, $exact, count( $products ) > count( $listed ), false, $options );
         $reply = self::ensure_non_duplicate_reply( $reply, $ctx );
         $ctx['last_reply_hash']  = md5( $reply );
-        return self::make_result( $intent, $reply, $ctx, $context_updated, $listed );
+        return self::make_result( $intent, $reply, $ctx, $context_updated, $listed, [
+            'matched_via_synonym' => ! empty( $options['matched_via_synonym'] ),
+            'fallback_to_parent'  => ! empty( $options['fallback_to_parent'] ),
+        ] );
     }
 
     private static function handle_more_products_turn( $ctx, $config ) {
@@ -1390,13 +1441,24 @@ class SA_Category_Intent_Service {
         );
     }
 
-    private static function format_product_list_reply( $listed, $ctx, $config, $exact_match, $has_more, $is_more_page = false ) {
-        $reply_mode  = $config['reply_mode'] ?? 'single_link';
-        $filter_desc = self::describe_filters( $ctx['filters'] );
-        $cat_label   = (string) ( $ctx['category_name'] ?? $ctx['product_type'] ?? 'المنتجات' );
+    private static function format_product_list_reply( $listed, $ctx, $config, $exact_match, $has_more, $is_more_page = false, $options = [] ) {
+        $options         = is_array( $options ) ? $options : [];
+        $reply_mode      = $config['reply_mode'] ?? 'single_link';
+        $force_multi     = ! empty( $options['force_multi_link'] );
+        $send_all_links  = ( 'multi_link' === $reply_mode ) || $force_multi;
+        $matched_syn     = ! empty( $options['matched_via_synonym'] );
+        $parent_fallback = ! empty( $options['fallback_to_parent'] );
+        $direct_fallback = ! empty( $options['direct_fallback'] );
+        $requested_label = trim( (string) ( $options['requested_label'] ?? $ctx['product_type'] ?? '' ) );
+        $filter_desc     = self::describe_filters( $ctx['filters'] );
+        $cat_label       = (string) ( $ctx['category_name'] ?? $ctx['product_type'] ?? 'المنتجات' );
 
         if ( $is_more_page ) {
             $intro = 'إليك منتجات إضافية في ' . $cat_label . ( '' !== $filter_desc ? ' (' . $filter_desc . ')' : '' ) . ':';
+        } elseif ( $direct_fallback ) {
+            $intro = 'بحثنا لك عن «' . ( '' !== $requested_label ? $requested_label : $cat_label ) . '» وما يطابقه في المتجر، وإليك أبرز الخيارات المتوفرة:';
+        } elseif ( ( $matched_syn || $parent_fallback ) && '' !== $requested_label && self::normalize_ar( $cat_label ) !== self::normalize_ar( $requested_label ) ) {
+            $intro = 'لم يتوفر تصنيف باسم «' . $requested_label . '» مباشرة، ولكن وجدنا لك الأقرب تحت «' . $cat_label . '» مع أبرز الخيارات المتوفرة:';
         } elseif ( $exact_match ) {
             $intro = 'إليك أبرز الخيارات المتوفرة في ' . $cat_label . ( '' !== $filter_desc ? ' (' . $filter_desc . ')' : '' ) . ':';
         } else {
@@ -1414,13 +1476,15 @@ class SA_Category_Intent_Service {
             if ( '' !== $price ) {
                 $line .= ' — ' . $price;
             }
-            if ( 'single_link' === $reply_mode ) {
+            if ( $send_all_links ) {
+                if ( '' !== $url ) {
+                    $line .= "\n" . $url;
+                }
+            } elseif ( 'single_link' === $reply_mode ) {
                 if ( $first && '' !== $url ) {
                     $line .= "\n" . $url;
                     $first = false;
                 }
-            } elseif ( 'multi_link' === $reply_mode && '' !== $url ) {
-                $line .= "\n" . $url;
             }
             $lines[] = $line;
         }
@@ -1444,8 +1508,8 @@ class SA_Category_Intent_Service {
     // Hierarchical & Anti-Duplication Helpers
     // -------------------------------------------------------------------------
 
-    private static function make_result( $intent, $reply, $ctx, $context_updated, $products = [] ) {
-        return [
+    private static function make_result( $intent, $reply, $ctx, $context_updated, $products = [], $extra = [] ) {
+        $base = [
             'handled'              => true,
             'intent'               => $intent,
             'reply'                => $reply,
@@ -1465,6 +1529,12 @@ class SA_Category_Intent_Service {
             'active_context'       => $ctx,
             'products'             => $products,
         ];
+        if ( is_array( $extra ) && ! empty( $extra ) ) {
+            foreach ( $extra as $k => $v ) {
+                $base[ $k ] = $v;
+            }
+        }
+        return $base;
     }
 
     private static function apply_term_to_context( $ctx, $term ) {
@@ -1562,9 +1632,11 @@ class SA_Category_Intent_Service {
         return trim( (string) $stripped );
     }
 
-    private static function find_direct_products_for_unmatched_query( $needle, $raw_message ) {
+    private static function find_direct_products_for_unmatched_query( $needle, $raw_message, $synonym_terms = [] ) {
         if ( class_exists( 'Service_Smart_Search' ) && method_exists( 'Service_Smart_Search', 'find_by_name_contains' ) ) {
-            $found = Service_Smart_Search::find_by_name_contains( $needle, 5, [] );
+            $found = Service_Smart_Search::find_by_name_contains( $needle, 5, [
+                'synonym_terms' => (array) $synonym_terms,
+            ] );
             if ( ! empty( $found ) ) {
                 return $found;
             }
@@ -1572,16 +1644,19 @@ class SA_Category_Intent_Service {
         if ( ! function_exists( 'wc_get_products' ) || ! function_exists( 'get_permalink' ) ) {
             return [];
         }
-        $variants = [ $needle ];
+        $variants = array_merge( [ $needle ], (array) $synonym_terms );
         if ( class_exists( 'SA_Taxonomy_Tree_Resolver' ) ) {
+            $variants = array_merge( $variants, SA_Taxonomy_Tree_Resolver::get_synonym_pool( $needle . ' ' . $raw_message ) );
             foreach ( preg_split( '/\s+/u', self::normalize_ar( $needle ) ) as $tk ) {
                 $variants = array_merge( $variants, SA_Taxonomy_Tree_Resolver::stem_variants( $tk ) );
             }
         }
-        $variants = array_values( array_unique( array_filter( $variants ) ) );
+        $variants = array_values( array_unique( array_filter( array_map( function( $v ) {
+            return self::normalize_ar( (string) $v );
+        }, $variants ) ) ) );
         $all = wc_get_products( [
             'status'       => 'publish',
-            'limit'        => 30,
+            'limit'        => 60,
             'return'       => 'objects',
             'stock_status' => 'instock',
         ] );
@@ -1595,14 +1670,13 @@ class SA_Category_Intent_Service {
             if ( method_exists( $p, 'is_in_stock' ) && ! $p->is_in_stock() ) continue;
             $pname = self::normalize_ar( (string) $p->get_name() );
             $pdesc = self::normalize_ar( method_exists( $p, 'get_short_description' ) ? (string) $p->get_short_description() : '' );
-            $hit = false;
+            $hit_score = 0;
             foreach ( $variants as $v ) {
                 if ( '' !== $v && self::str_len( $v ) >= 3 && ( false !== strpos( $pname, $v ) || false !== strpos( $pdesc, $v ) ) ) {
-                    $hit = true;
-                    break;
+                    $hit_score += ( false !== strpos( $v, ' ' ) ? 100 : 35 );
                 }
             }
-            if ( $hit ) {
+            if ( $hit_score > 0 ) {
                 $pid = (int) $p->get_id();
                 $price = wp_strip_all_tags( (string) $p->get_price_html() );
                 $matched[] = [
@@ -1614,9 +1688,17 @@ class SA_Category_Intent_Service {
                     'short_description' => trim( wp_strip_all_tags( (string) $p->get_short_description() ) ),
                     'image'             => '',
                     'url'               => esc_url_raw( (string) get_permalink( $pid ) ),
+                    '_hit_score'        => $hit_score,
                 ];
             }
         }
+        usort( $matched, function( $a, $b ) {
+            return (int) ( $b['_hit_score'] ?? 0 ) <=> (int) ( $a['_hit_score'] ?? 0 );
+        } );
+        foreach ( $matched as &$m ) {
+            unset( $m['_hit_score'] );
+        }
+        unset( $m );
         return array_slice( $matched, 0, 5 );
     }
 
@@ -1637,11 +1719,25 @@ class SA_Category_Intent_Service {
         $next_ctx['last_product_ids'] = $ids;
         $next_ctx['last_intent']      = self::INTENT_PRODUCT_SEARCH;
 
-        $reply = self::format_product_list_reply( $listed, $next_ctx, $config, true, count( $products ) > count( $listed ) );
+        $reply = self::format_product_list_reply(
+            $listed,
+            $next_ctx,
+            $config,
+            true,
+            count( $products ) > count( $listed ),
+            false,
+            [
+                'force_multi_link' => true,
+                'direct_fallback'  => true,
+                'requested_label'  => $needle,
+            ]
+        );
         $reply = self::ensure_non_duplicate_reply( $reply, $ctx );
         $next_ctx['last_reply_hash'] = md5( $reply );
 
-        return self::make_result( self::INTENT_PRODUCT_SEARCH, $reply, $next_ctx, true, $listed );
+        return self::make_result( self::INTENT_PRODUCT_SEARCH, $reply, $next_ctx, true, $listed, [
+            'matched_via_synonym' => true,
+        ] );
     }
 
     private static function ensure_non_duplicate_reply( $reply, $ctx ) {

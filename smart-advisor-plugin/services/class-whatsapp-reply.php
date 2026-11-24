@@ -726,6 +726,7 @@ class SA_WhatsApp_Reply {
                         'category_path'        => $cat_result['category_path'] ?? null,
                         'category_level'       => (int) ( $cat_result['category_level'] ?? 0 ),
                         'clarification_needed' => ! empty( $cat_result['clarification_needed'] ),
+                        'matched_via_synonym'  => ! empty( $cat_result['matched_via_synonym'] ),
                         'candidate_categories' => (array) ( $cat_result['candidates'] ?? [] ),
                         'product_type'         => $cat_result['product_type'],
                         'gender'               => $cat_result['gender'],

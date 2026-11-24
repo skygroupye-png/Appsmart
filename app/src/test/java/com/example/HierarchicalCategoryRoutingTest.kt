@@ -6,6 +6,7 @@ import androidx.test.core.app.ApplicationProvider
 import com.example.data.local.AutoMateDatabase
 import com.example.data.preferences.AiSettingsPrefs
 import com.example.data.preferences.AiSettingsState
+import com.example.data.preferences.ResponseLength
 import com.example.data.security.SmartAdvisorPrefs
 import com.example.engine.ConversationMemoryManager
 import com.example.engine.ReplyQualityAuditor
@@ -540,5 +541,187 @@ class HierarchicalCategoryRoutingTest {
         assertTrue(parsedAmb.clarificationNeeded)
         assertNull(parsedAmb.categoryUrl)
         assertFalse(parsedAmb.categoryPath.contains("http"))
+    }
+
+    @Test
+    fun `synonym category lookup preserves all 3 verified product links and category link under SHORT length setting`() = runBlocking {
+        aiSettingsPrefs.save(
+            aiSettingsPrefs.current().copy(
+                responseLength = ResponseLength.SHORT,
+                maxReplyLengthChars = 160
+            )
+        )
+        var geminiTurn = 0
+        transport.handler = { url, _, _ ->
+            when {
+                url.endsWith("/capabilities") -> HttpTransport.Result.Success(
+                    """{"ok":true,"store_name":"متجر الجمال","knowledge":true,"active_context_sync":true}""",
+                    200,
+                    5L
+                )
+                url.endsWith("/knowledge") -> HttpTransport.Result.Success(
+                    """
+                    {
+                      "ok": true,
+                      "store_name": "متجر الجمال",
+                      "intent": "PRODUCT_SEARCH",
+                      "category_id": 92,
+                      "category_name": "الحماية من الشمس",
+                      "category_url": "https://store.example.test/product-category/sun-protection/",
+                      "matched_via_synonym": true,
+                      "summary": "لم نجد تصنيفاً باسم واقي شمس مباشرة، وأقرب تصنيف مرادف: الحماية من الشمس",
+                      "facts": [
+                        "التصنيف المرادف: الحماية من الشمس",
+                        "رابط التصنيف الموثوق: https://store.example.test/product-category/sun-protection/"
+                      ],
+                      "items": [
+                        {
+                          "id": 921,
+                          "name": "كريم الحماية من الشمس SPF 50",
+                          "price": "89 ر.س",
+                          "url": "https://store.example.test/product/sun-protection-spf50/",
+                          "in_stock": true
+                        },
+                        {
+                          "id": 922,
+                          "name": "لوشن صن بلوك مقاوم للماء",
+                          "price": "110 ر.س",
+                          "url": "https://store.example.test/product/waterproof-sunblock/",
+                          "in_stock": true
+                        },
+                        {
+                          "id": 923,
+                          "name": "واقي شمس خفيف للبشرة الدهنية",
+                          "price": "95 ر.س",
+                          "url": "https://store.example.test/product/light-sunscreen-gel/",
+                          "in_stock": true
+                        }
+                      ],
+                      "has_verified_data": true,
+                      "suggested_reply": "إليك منتجات الحماية من الشمس:\nhttps://store.example.test/product/sun-protection-spf50/\nhttps://store.example.test/product/waterproof-sunblock/\nhttps://store.example.test/product/light-sunscreen-gel/\nالتصنيف: https://store.example.test/product-category/sun-protection/"
+                    }
+                    """.trimIndent(),
+                    200,
+                    12L
+                )
+                else -> {
+                    geminiTurn++
+                    if (geminiTurn == 1) {
+                        geminiDecisionJson(
+                            """{"intent":"product_search","confidence":0.94,"needs_store_data":true,"store_query":"واقي شمس","store_intent":"product_search","reply":""}"""
+                        )
+                    } else {
+                        // Simulate synthesis model dropping product #2 and #3 links
+                        geminiDecisionJson(
+                            """{"intent":"PRODUCT_SEARCH","confidence":0.95,"reply":"أقرب قسم مناسب لطلبك هو الحماية من الشمس:\nhttps://store.example.test/product-category/sun-protection/\nوهذا أول منتج:\nhttps://store.example.test/product/sun-protection-spf50/"}"""
+                        )
+                    }
+                }
+            }
+        }
+
+        val outcome = coordinator.collaborate(
+            SmartCollaborationCoordinator.CollaborationInput(
+                packageName = "com.whatsapp",
+                senderName = "سارة",
+                phone = "967777300010",
+                messageText = "أريد واقي شمس",
+                messageId = "msg-sunscreen-1"
+            )
+        )
+
+        val reply = outcome.replyText.orEmpty()
+        assertEquals(ResponseType.PRODUCT_LIST, outcome.responseType)
+        assertEquals(3, outcome.products.size)
+        assertEquals("https://store.example.test/product-category/sun-protection/", outcome.categoryUrl)
+        assertTrue("Category URL missing in reply: $reply", reply.contains("https://store.example.test/product-category/sun-protection/"))
+        assertTrue("Product 1 URL missing in reply: $reply", reply.contains("https://store.example.test/product/sun-protection-spf50/"))
+        assertTrue("Product 2 URL missing in reply: $reply", reply.contains("https://store.example.test/product/waterproof-sunblock/"))
+        assertTrue("Product 3 URL missing in reply: $reply", reply.contains("https://store.example.test/product/light-sunscreen-gel/"))
+    }
+
+    @Test
+    fun `priority 4 synonym product fallback without category link preserves all 3 product links`() = runBlocking {
+        var geminiTurn = 0
+        transport.handler = { url, _, _ ->
+            when {
+                url.endsWith("/capabilities") -> HttpTransport.Result.Success(
+                    """{"ok":true,"store_name":"متجر الجمال","knowledge":true,"active_context_sync":true}""",
+                    200,
+                    5L
+                )
+                url.endsWith("/knowledge") -> HttpTransport.Result.Success(
+                    """
+                    {
+                      "ok": true,
+                      "store_name": "متجر الجمال",
+                      "intent": "PRODUCT_SEARCH",
+                      "category_id": null,
+                      "category_name": null,
+                      "category_url": null,
+                      "matched_via_synonym": true,
+                      "items": [
+                        {
+                          "id": 931,
+                          "name": "كريم الحماية من الشمس اليومي",
+                          "price": "79 ر.س",
+                          "url": "https://store.example.test/product/daily-sun-care/",
+                          "in_stock": true
+                        },
+                        {
+                          "id": 932,
+                          "name": "صن بلوك سائل SPF 50",
+                          "price": "99 ر.س",
+                          "url": "https://store.example.test/product/fluid-sunblock-50/",
+                          "in_stock": true
+                        },
+                        {
+                          "id": 933,
+                          "name": "جل Sun Protection للبشرة الحساسة",
+                          "price": "88 ر.س",
+                          "url": "https://store.example.test/product/sensitive-sunscreen/",
+                          "in_stock": true
+                        }
+                      ],
+                      "has_verified_data": true,
+                      "suggested_reply": "إليك أقرب منتجات متوفرة:"
+                    }
+                    """.trimIndent(),
+                    200,
+                    12L
+                )
+                else -> {
+                    geminiTurn++
+                    if (geminiTurn == 1) {
+                        geminiDecisionJson(
+                            """{"intent":"product_search","confidence":0.9,"needs_store_data":true,"store_query":"واقي شمس","store_intent":"product_search","reply":""}"""
+                        )
+                    } else {
+                        geminiDecisionJson(
+                            """{"intent":"PRODUCT_SEARCH","confidence":0.9,"reply":"إليك الخيارات المتوفرة لطلبك:"}"""
+                        )
+                    }
+                }
+            }
+        }
+
+        val outcome = coordinator.collaborate(
+            SmartCollaborationCoordinator.CollaborationInput(
+                packageName = "com.whatsapp",
+                senderName = "ريم",
+                phone = "967777300011",
+                messageText = "عندكم واقي شمس؟",
+                messageId = "msg-sunscreen-p4"
+            )
+        )
+
+        val reply = outcome.replyText.orEmpty()
+        assertEquals(ResponseType.PRODUCT_LIST, outcome.responseType)
+        assertNull(outcome.categoryUrl)
+        assertEquals(3, outcome.products.size)
+        assertFalse("Should not invent category URL: $reply", reply.contains("product-category/"))
+        assertTrue("Product 1 URL missing: $reply", reply.contains("https://store.example.test/product/daily-sun-care/"))
+        assertTrue("Product 2 URL missing: $reply", reply.contains("https://store.example.test/product/fluid-sunblock-50/"))
+        assertTrue("Product 3 URL missing: $reply", reply.contains("https://store.example.test/product/sensitive-sunscreen/"))
     }
 }

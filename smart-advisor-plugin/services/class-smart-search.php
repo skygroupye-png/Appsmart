@@ -109,6 +109,12 @@ class Service_Smart_Search {
         $size        = trim( (string) ( $args['size'] ?? '' ) );
         $brand       = trim( (string) ( $args['brand'] ?? '' ) );
         $exclude_ids = array_values( array_filter( array_map( 'absint', (array) ( $args['exclude_ids'] ?? [] ) ) ) );
+        $synonym_terms = array_values( array_unique( array_filter( array_map( function( $t ) {
+            return self::normalize_string( (string) $t );
+        }, (array) ( $args['synonym_terms'] ?? [] ) ), function( $t ) {
+            return self::string_length( $t ) >= 3;
+        } ) ) );
+        $strict_synonym_filter = ! empty( $args['strict_synonym_filter'] );
 
         $ids = [];
 
@@ -306,18 +312,86 @@ class Service_Smart_Search {
             $ranking_known['purpose'] = $style;
         }
 
-        $enriched = self::sort_products( $enriched, $ranking_known );
-        $enriched = self::rank_products( $enriched, $ranking_known );
+        // Prioritize / filter by synonym terms when resolving via synonym category or broad parent fallback.
+        if ( ! empty( $synonym_terms ) ) {
+            $syn_scored = [];
+            foreach ( $enriched as $item ) {
+                $syn_score = self::score_product_synonym_terms( $item, $synonym_terms );
+                if ( $strict_synonym_filter && $syn_score <= 0 ) {
+                    continue;
+                }
+                $item['_syn_score'] = $syn_score;
+                $syn_scored[] = $item;
+            }
+            $enriched = $syn_scored;
+        }
+
+        if ( ! empty( $enriched ) ) {
+            $enriched = self::sort_products( $enriched, $ranking_known );
+            $enriched = self::rank_products( $enriched, $ranking_known );
+            if ( ! empty( $synonym_terms ) ) {
+                usort( $enriched, function( $a, $b ) {
+                    $sa = (int) ( $a['_syn_score'] ?? 0 );
+                    $sb = (int) ( $b['_syn_score'] ?? 0 );
+                    if ( $sa !== $sb ) {
+                        return $sb <=> $sa;
+                    }
+                    return 0;
+                } );
+            }
+        }
+
+        // If a synonym/parent fallback yielded fewer than min(3, $limit) items inside the category,
+        // supplement with catalog-wide synonym product search (deduplicated).
+        if ( ! empty( $synonym_terms ) && count( $enriched ) < min( 3, $limit ) ) {
+            $existing_ids = array_merge(
+                $exclude_ids,
+                array_map( function( $it ) { return absint( $it['id'] ?? 0 ); }, $enriched )
+            );
+            $fallback_query = '' !== trim( (string) $query ) ? $query : (string) $type_slug;
+            if ( '' !== trim( $fallback_query ) ) {
+                $extra = self::find_by_name_contains( $fallback_query, $limit, [
+                    'synonym_terms' => $synonym_terms,
+                    'exclude_ids'   => $existing_ids,
+                    'gender'        => $gender,
+                ] );
+                foreach ( $extra as $ex ) {
+                    $eid = absint( $ex['id'] ?? 0 );
+                    if ( $eid > 0 && ! in_array( $eid, $existing_ids, true ) ) {
+                        $enriched[] = $ex;
+                        $existing_ids[] = $eid;
+                    }
+                }
+            }
+        }
 
         foreach ( $enriched as &$item ) {
-            unset( $item['_variation_values'] );
+            unset( $item['_variation_values'], $item['_syn_score'] );
         }
         unset( $item );
 
         return [
             'products'    => array_slice( $enriched, 0, $limit ),
-            'exact_match' => $exact_match,
+            'exact_match' => $exact_match && ! empty( $enriched ),
         ];
+    }
+
+    private static function score_product_synonym_terms( $product, $synonym_terms ) {
+        $blob = self::product_search_blob( $product );
+        if ( '' === $blob || empty( $synonym_terms ) ) {
+            return 0;
+        }
+        $score = 0;
+        foreach ( $synonym_terms as $term ) {
+            if ( '' === $term ) {
+                continue;
+            }
+            if ( false !== strpos( $blob, $term ) ) {
+                $len = self::string_length( $term );
+                $score += ( false !== strpos( $term, ' ' ) ? 100 : ( $len >= 4 ? 40 : 20 ) );
+            }
+        }
+        return $score;
     }
 
     private static function extract_variation_attribute_values( $wc_product ) {
@@ -741,9 +815,12 @@ class Service_Smart_Search {
     public static function find_by_name_contains( $needle, $limit = 15, $known = [] ) {
         if ( ! class_exists( 'WooCommerce' ) ) return [];
         $needle = trim( (string) $needle );
-        if ( $needle === '' ) return [];
+        $known  = is_array( $known ) ? $known : [];
+        if ( $needle === '' && empty( $known['synonym_terms'] ) ) return [];
         $limit = max( 1, min( 30, absint( $limit ) ) );
-        $ids = function_exists( 'get_posts' ) ? get_posts( [
+        $exclude_ids = array_values( array_filter( array_map( 'intval', (array) ( $known['exclude_ids'] ?? [] ) ) ) );
+
+        $ids = ( '' !== $needle && function_exists( 'get_posts' ) ) ? get_posts( [
             'post_type'      => 'product',
             'post_status'    => 'publish',
             'posts_per_page' => $limit * 3,
@@ -756,54 +833,111 @@ class Service_Smart_Search {
         if ( ! is_array( $ids ) ) $ids = [];
 
         $enriched = [];
+        $seen_ids = [];
         foreach ( array_unique( array_map( 'intval', $ids ) ) as $id ) {
+            if ( $id <= 0 || in_array( $id, $exclude_ids, true ) ) continue;
             $wc = wc_get_product( $id );
-            if ( $wc ) $enriched[] = self::enrich_product( $wc );
+            if ( $wc ) {
+                $item = self::enrich_product( $wc );
+                $item['_direct_hit'] = 1;
+                $enriched[] = $item;
+                $seen_ids[ $id ] = true;
+            }
         }
 
-        // Arabic stem-aware fallback across in-stock WooCommerce products if WP LIKE 's' missed plural/singular inflections
-        if ( empty( $enriched ) && function_exists( 'wc_get_products' ) ) {
-            $variants = [ self::normalize_string( $needle ) ];
-            if ( class_exists( 'SA_Taxonomy_Tree_Resolver' ) ) {
-                foreach ( preg_split( '/\s+/u', SA_Taxonomy_Tree_Resolver::normalize_ar( $needle ), -1, PREG_SPLIT_NO_EMPTY ) as $tk ) {
-                    $variants = array_merge( $variants, SA_Taxonomy_Tree_Resolver::stem_variants( $tk ) );
+        // Arabic stem-aware & semantic synonym expansion across in-stock WooCommerce products
+        // Runs whenever direct WP LIKE 's' returns fewer than $limit items (so synonym products supplement up to 3+).
+        if ( count( $enriched ) < $limit && function_exists( 'wc_get_products' ) ) {
+            $variants = [];
+            if ( '' !== $needle ) {
+                $variants[] = self::normalize_string( $needle );
+            }
+            if ( ! empty( $known['synonym_terms'] ) && is_array( $known['synonym_terms'] ) ) {
+                foreach ( $known['synonym_terms'] as $st ) {
+                    $sn = self::normalize_string( (string) $st );
+                    if ( '' !== $sn ) {
+                        $variants[] = $sn;
+                    }
                 }
             }
-            $variants = array_values( array_unique( array_filter( $variants, function( $v ) {
+            if ( class_exists( 'SA_Taxonomy_Tree_Resolver' ) ) {
+                if ( '' !== $needle ) {
+                    $variants = array_merge( $variants, SA_Taxonomy_Tree_Resolver::get_synonym_pool( $needle ) );
+                    foreach ( preg_split( '/\s+/u', SA_Taxonomy_Tree_Resolver::normalize_ar( $needle ), -1, PREG_SPLIT_NO_EMPTY ) as $tk ) {
+                        $variants = array_merge( $variants, SA_Taxonomy_Tree_Resolver::stem_variants( $tk ) );
+                    }
+                }
+            }
+            $variants = array_values( array_unique( array_filter( array_map( function( $v ) {
+                return self::normalize_string( (string) $v );
+            }, $variants ), function( $v ) {
                 return self::string_length( $v ) >= 3;
             } ) ) );
+
             if ( ! empty( $variants ) ) {
                 $pool = wc_get_products( [
                     'status'       => 'publish',
-                    'limit'        => 40,
+                    'limit'        => 60,
                     'return'       => 'objects',
                     'stock_status' => 'instock',
                 ] );
                 foreach ( (array) $pool as $wc ) {
                     if ( ! is_object( $wc ) ) continue;
+                    $pid = method_exists( $wc, 'get_id' ) ? (int) $wc->get_id() : 0;
+                    if ( $pid <= 0 || isset( $seen_ids[ $pid ] ) || in_array( $pid, $exclude_ids, true ) ) continue;
                     $item = self::enrich_product( $wc );
                     $blob = self::product_search_blob( $item );
+                    $matched_score = 0;
                     foreach ( $variants as $v ) {
                         if ( false !== strpos( $blob, $v ) ) {
-                            $enriched[] = $item;
-                            break;
+                            $matched_score += ( false !== strpos( $v, ' ' ) ? 100 : 35 );
                         }
+                    }
+                    if ( $matched_score > 0 ) {
+                        $item['_syn_hit_score'] = $matched_score;
+                        $enriched[] = $item;
+                        $seen_ids[ $pid ] = true;
                     }
                 }
             }
         }
 
-        $enriched = array_values( array_filter( $enriched, function( $p ) {
+        $enriched = array_values( array_filter( $enriched, function( $p ) use ( $exclude_ids ) {
+            $pid = (int) ( $p['id'] ?? 0 );
+            if ( in_array( $pid, $exclude_ids, true ) ) return false;
             $price = (float) ( $p['price_numeric'] ?? 0 );
             return ! empty( $p['is_visible'] )
                 && ! empty( $p['is_purchasable'] )
                 && ! empty( $p['is_in_stock'] )
                 && $price > 0;
         } ) );
-        $known = is_array( $known ) ? $known : [];
+
+        $gender = trim( (string) ( $known['gender'] ?? '' ) );
+        if ( '' !== $gender ) {
+            $gender_filtered = array_values( array_filter( $enriched, function( $p ) use ( $gender ) {
+                return ! self::product_is_opposite_gender( $p, $gender );
+            } ) );
+            if ( ! empty( $gender_filtered ) ) {
+                $enriched = $gender_filtered;
+            }
+        }
+
         $known['name_contains'] = $needle;
         $enriched = array_values( array_filter( $enriched, function( $product ) use ( $known ) { return ! self::matches_disliked_preferences( $product, (array) ( $known['disliked_products'] ?? [] ) ); } ) );
         $enriched = self::rank_products( $enriched, $known );
+        usort( $enriched, function( $a, $b ) {
+            $da = (int) ( $a['_direct_hit'] ?? 0 );
+            $db = (int) ( $b['_direct_hit'] ?? 0 );
+            if ( $da !== $db ) return $db <=> $da;
+            $sa = (int) ( $a['_syn_hit_score'] ?? 0 );
+            $sb = (int) ( $b['_syn_hit_score'] ?? 0 );
+            if ( $sa !== $sb ) return $sb <=> $sa;
+            return 0;
+        } );
+        foreach ( $enriched as &$item ) {
+            unset( $item['_direct_hit'], $item['_syn_hit_score'] );
+        }
+        unset( $item );
         return array_slice( $enriched, 0, $limit );
     }
 

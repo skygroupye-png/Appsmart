@@ -201,11 +201,24 @@ class SA_Taxonomy_Tree_Resolver {
             ],
 
             // --- Beauty ---
+            'beauty_sunscreen' => [
+                'domain'                           => 'beauty',
+                'product_type'                     => 'واقي شمس',
+                'is_broad'                         => false,
+                'prefer_products_on_parent_fallback' => true,
+                'keywords'                         => [
+                    'واقي شمس', 'واقي الشمس', 'واقيات الشمس', 'واقي للشمس',
+                    'الحمايه من الشمس', 'حمايه من الشمس', 'العنايه بالشمس', 'ضد الشمس', 'حمايه الشمس',
+                    'كريم شمس', 'لوشن شمس', 'صن بلوك', 'صن سكرين', 'سن بلوك', 'سن سكرين',
+                    'sunscreen', 'sun screen', 'sunblock', 'sun block', 'sun protection', 'sun care', 'spf', 'spf50', 'spf 50', 'uv protection',
+                ],
+                'narrowing_hint'                   => 'هل تفضلين واقي شمس للبشرة الدهنية أم الجافة أم الحساسة، وما درجة الحماية المطلوبة؟',
+            ],
             'beauty_skincare' => [
                 'domain'         => 'beauty',
                 'product_type'   => 'العناية بالبشرة',
                 'is_broad'       => false,
-                'keywords'       => [ 'بشره', 'عنايه بالبشره', 'سيروم', 'سيرومات', 'كريم', 'كريمات', 'غسول', 'مرطب', 'مرطبات', 'واقي شمس', 'skincare', 'serum', 'cream' ],
+                'keywords'       => [ 'بشره', 'عنايه بالبشره', 'سيروم', 'سيرومات', 'كريم', 'كريمات', 'غسول', 'مرطب', 'مرطبات', 'تونر', 'مقشر', 'skincare', 'serum', 'cream', 'cleanser', 'moisturizer' ],
                 'narrowing_hint' => 'ما نوع بشرتك أو الغرض المطلوب (ترطيب، تنظيف، تفتيح)؟',
             ],
             'beauty_hair' => [
@@ -415,6 +428,10 @@ class SA_Taxonomy_Tree_Resolver {
                 $stem = self::mb_sub( $v, 0, $len - 2 );
                 $variants[] = $stem;
                 $variants[] = $stem . 'ه';
+            }
+            if ( $len >= 4 && self::ends_with( $v, 'ي' ) ) {
+                $variants[] = $v . 'ات';
+                $variants[] = $v . 'ه';
             }
             // Broken plural patterns covered lightly: وسائد -> وساد/وساده, شراشف -> شرشف, حقائب -> حقيبه
             $irregular = [
@@ -748,6 +765,60 @@ class SA_Taxonomy_Tree_Resolver {
     }
 
     /**
+     * Collect normalized synonym phrases & stem tokens for a query using the concept lexicon.
+     * Useful when an exact category is missing and category/product search expands via synonyms.
+     *
+     * @param string     $raw_message
+     * @param array|null $analysis
+     * @return string[]
+     */
+    public static function get_synonym_pool( $raw_message, $analysis = null ) {
+        $analysis = is_array( $analysis ) ? $analysis : self::analyze_query( $raw_message );
+        $pool = [];
+
+        $norm = (string) ( $analysis['norm'] ?? self::normalize_ar( $raw_message ) );
+        if ( '' !== $norm ) {
+            $pool[] = $norm;
+        }
+
+        $concepts = [];
+        if ( ! empty( $analysis['specific_matches'] ) ) {
+            $concepts = $analysis['specific_matches'];
+        } elseif ( ! empty( $analysis['primary_concept'] ) ) {
+            $concepts = [ $analysis['primary_concept'] ];
+        } elseif ( ! empty( $analysis['broad_matches'] ) ) {
+            $concepts = $analysis['broad_matches'];
+        }
+
+        foreach ( $concepts as $concept ) {
+            foreach ( (array) ( $concept['keywords'] ?? [] ) as $kw ) {
+                $kn = self::normalize_ar( $kw );
+                if ( '' === $kn ) {
+                    continue;
+                }
+                $pool[] = $kn;
+                if ( false === strpos( $kn, ' ' ) ) {
+                    foreach ( self::stem_variants( $kn ) as $sv ) {
+                        if ( self::str_len( $sv ) >= 3 ) {
+                            $pool[] = $sv;
+                        }
+                    }
+                }
+            }
+        }
+
+        foreach ( (array) ( $analysis['tokens'] ?? [] ) as $tok ) {
+            foreach ( self::stem_variants( $tok ) as $sv ) {
+                if ( self::str_len( $sv ) >= 3 ) {
+                    $pool[] = $sv;
+                }
+            }
+        }
+
+        return array_values( array_unique( array_filter( $pool ) ) );
+    }
+
+    /**
      * Resolve the best WooCommerce category node according to strict 4-tier priority rules:
      *   1. Specific child / sub-category matching user intent (and active parent context if narrowing)
      *   2. Deeper specialized sub-category matching qualifiers (e.g. "مخدات طبية")
@@ -767,6 +838,7 @@ class SA_Taxonomy_Tree_Resolver {
     public static function resolve_hierarchical( $raw_message, $active_context = [], $gender = null, $filters = [] ) {
         $tree = self::build_tree();
         $analysis = self::analyze_query( $raw_message, null, $gender, $filters );
+        $synonym_pool = self::get_synonym_pool( $raw_message, $analysis );
 
         if ( empty( $tree ) ) {
             return [
@@ -776,6 +848,8 @@ class SA_Taxonomy_Tree_Resolver {
                 'analysis'                   => $analysis,
                 'matched_qualifier_category' => false,
                 'fallback_to_parent'         => false,
+                'matched_via_synonym'        => false,
+                'synonym_terms'              => $synonym_pool,
             ];
         }
 
@@ -786,6 +860,23 @@ class SA_Taxonomy_Tree_Resolver {
         $tokens           = $analysis['tokens'];
         $stems            = $analysis['stems'];
         $norm             = $analysis['norm'];
+
+        // Generic modifiers (gender, container words) and qualifier tokens that do not alter core noun identity.
+        $generic_modifiers = [ 'رجالي', 'رجاليه', 'للرجال', 'رجال', 'نسائي', 'نسائيه', 'للنساء', 'نساء', 'حريمي', 'بناتي', 'اطفال', 'للاطفال', 'للجنسين', 'متجر', 'قسم', 'تصنيف' ];
+        $qual_token_pool = [];
+        $qual_aliases_map_all = self::qualifier_definitions();
+        foreach ( $qualifiers as $q_canon ) {
+            foreach ( ( $qual_aliases_map_all[ $q_canon ] ?? [ $q_canon ] ) as $qa ) {
+                $qn = self::normalize_ar( $qa );
+                if ( '' !== $qn ) {
+                    $qual_token_pool = array_merge( $qual_token_pool, self::stem_variants( $qn ) );
+                }
+            }
+        }
+        $core_query_tokens = array_values( array_diff( $tokens, $generic_modifiers, $qual_token_pool ) );
+        if ( empty( $core_query_tokens ) ) {
+            $core_query_tokens = array_values( array_diff( $tokens, $generic_modifiers ) );
+        }
 
         // Collect keyword pool for primary concept (specific sub-concept OR broad parent).
         $concept_stems = [];
@@ -806,35 +897,63 @@ class SA_Taxonomy_Tree_Resolver {
         foreach ( $tree as $tid => $node ) {
             $score = 0;
             $direct_node_hit = false;
+            $direct_literal_hit = false;
+            $matched_via_synonym = false;
             $matched_qual_on_node = false;
             $broad_parent_fallback_hit = false;
 
             $node_name = $node['name_norm'];
             $node_slug = $node['slug_norm'];
+            $non_generic_node_tokens = array_values( array_diff( $node['tokens'], $generic_modifiers ) );
+            $non_generic_node_stems  = array_values( array_diff( $node['stems'], $generic_modifiers ) );
 
             // A) Exact full-name or full-phrase match on node name
             if ( '' !== $norm && ( $node_name === $norm || $node_slug === $norm ) ) {
                 $score += 340;
                 $direct_node_hit = true;
+                $direct_literal_hit = true;
             } elseif ( '' !== $norm && self::contains_term( $norm, $node_name ) ) {
                 $score += 240;
                 $direct_node_hit = true;
+                $direct_literal_hit = true;
             }
 
             // B) Morphological / token / fuzzy match directly against this node's own name & slug
             if ( ! empty( $tokens ) && ! empty( $node['stems'] ) ) {
-                $non_generic_node_stems = array_diff( $node['stems'], [ 'رجالي', 'نسائي', 'اطفال', 'للجنسين', 'متجر', 'قسم', 'تصنيف' ] );
                 $stem_overlap = array_intersect( $stems, $non_generic_node_stems );
                 if ( ! empty( $stem_overlap ) ) {
-                    $coverage = count( $stem_overlap ) / max( 1, count( $node['tokens'] ) );
-                    $score += (int) round( 180 + ( 80 * min( 1.0, $coverage ) ) );
-                    $direct_node_hit = true;
+                    // Check how many node tokens actually matched directly via stems
+                    $matched_node_token_count = 0;
+                    foreach ( $non_generic_node_tokens as $nt ) {
+                        if ( ! empty( array_intersect( $stems, self::stem_variants( $nt ) ) ) ) {
+                            $matched_node_token_count++;
+                        }
+                    }
+                    $node_den = max( 1, count( $non_generic_node_tokens ) );
+                    $coverage = $matched_node_token_count / $node_den;
+                    $full_node_covered = ( $matched_node_token_count >= count( $non_generic_node_tokens ) );
+                    $core_query_covered = ( count( $core_query_tokens ) <= 1 ) || ( $matched_node_token_count >= count( $core_query_tokens ) );
+
+                    if ( $full_node_covered && $core_query_covered ) {
+                        $score += (int) round( 180 + ( 80 * min( 1.0, $coverage ) ) );
+                        $direct_node_hit = true;
+                        $direct_literal_hit = true;
+                    } else {
+                        // Partial overlap only (e.g. "شمس" in "واقي شمس" vs "الحماية من الشمس"): reward modestly without claiming direct literal match.
+                        $score += (int) round( 90 + ( 60 * min( 1.0, $coverage ) ) );
+                        if ( empty( $core_query_tokens ) ) {
+                            $direct_node_hit = true;
+                        }
+                    }
                 } else {
                     // Check bounded typo tolerance between user tokens and node tokens
-                    foreach ( $node['tokens'] as $nt ) {
+                    foreach ( $non_generic_node_tokens as $nt ) {
                         if ( self::str_len( $nt ) >= 4 && self::fuzzy_token_matches( $tokens, $nt ) ) {
                             $score += 145;
                             $direct_node_hit = true;
+                            if ( count( $non_generic_node_tokens ) <= 1 ) {
+                                $direct_literal_hit = true;
+                            }
                             break;
                         }
                     }
@@ -842,7 +961,7 @@ class SA_Taxonomy_Tree_Resolver {
             }
 
             // C) Concept match (synonyms + dialects):
-            // Distinguish direct node concept match vs broad parent domain fallback!
+            // Distinguish direct literal match vs synonym category resolution vs broad parent fallback!
             if ( ! empty( $concept_stems ) ) {
                 $node_matches_concept = false;
                 if ( in_array( $node_name, $concept_stems, true ) ) {
@@ -864,12 +983,16 @@ class SA_Taxonomy_Tree_Resolver {
                     }
                 }
 
-                // If the user asked for a specific sub-item (e.g. "مخدة") which belongs to domain "bedding",
-                // give the root/broad domain parent ("المفروشات") a modest fallback score ONLY (95),
-                // NEVER the 240+ score of a matching child!
-                if ( ! $node_matches_concept && null !== $primary && ! empty( $primary['domain'] ) ) {
-                    if ( $node['domain'] === $primary['domain'] && 0 === $node['depth'] ) {
-                        $score += 95;
+                if ( $node_matches_concept && ! $direct_literal_hit ) {
+                    $matched_via_synonym = true;
+                }
+
+                // If user asked for a specific sub-item (e.g. "مخدة" or "واقي شمس") belonging to a domain,
+                // score root broad parent (95) or intermediate skincare parent (105) as fallback when direct & synonym nodes are absent.
+                if ( ! $node_matches_concept && null !== $primary && ! empty( $primary['domain'] ) && $node['domain'] === $primary['domain'] ) {
+                    $is_skincare_intermediate = ( 'beauty' === $primary['domain'] && false !== strpos( $node_name, 'بشره' ) );
+                    if ( 0 === $node['depth'] || $is_skincare_intermediate ) {
+                        $score += $is_skincare_intermediate ? 110 : 95;
                         $broad_parent_fallback_hit = true;
                     }
                 }
@@ -954,6 +1077,8 @@ class SA_Taxonomy_Tree_Resolver {
                 'score'                => $score,
                 'avail'                => $avail,
                 'direct_node_hit'      => $direct_node_hit,
+                'direct_literal_hit'   => $direct_literal_hit,
+                'matched_via_synonym'  => $matched_via_synonym,
                 'matched_qualifier'    => $matched_qual_on_node,
                 'broad_parent_fallback'=> $broad_parent_fallback_hit,
             ];
@@ -967,6 +1092,8 @@ class SA_Taxonomy_Tree_Resolver {
                 'analysis'                   => $analysis,
                 'matched_qualifier_category' => false,
                 'fallback_to_parent'         => false,
+                'matched_via_synonym'        => false,
+                'synonym_terms'              => $synonym_pool,
             ];
         }
 
@@ -1010,6 +1137,8 @@ class SA_Taxonomy_Tree_Resolver {
                 'analysis'                   => $analysis,
                 'matched_qualifier_category' => false,
                 'fallback_to_parent'         => false,
+                'matched_via_synonym'        => false,
+                'synonym_terms'              => $synonym_pool,
             ];
         }
 
@@ -1020,6 +1149,8 @@ class SA_Taxonomy_Tree_Resolver {
             'analysis'                   => $analysis,
             'matched_qualifier_category' => ! empty( $top['matched_qualifier'] ),
             'fallback_to_parent'         => ! empty( $top['broad_parent_fallback'] ),
+            'matched_via_synonym'        => ! empty( $top['matched_via_synonym'] ),
+            'synonym_terms'              => $synonym_pool,
         ];
     }
 

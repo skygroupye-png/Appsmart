@@ -527,6 +527,8 @@ class SA_AutoMate_Integration {
                     'categories'           => $categories,
                     'candidate_categories' => (array) ( $cat_res['candidates'] ?? [] ),
                     'clarification_needed' => ! empty( $cat_res['clarification_needed'] ),
+                    'matched_via_synonym'  => ! empty( $cat_res['matched_via_synonym'] ),
+                    'fallback_to_parent'   => ! empty( $cat_res['fallback_to_parent'] ),
                     'category_id'          => $cat_res['category_id'],
                     'category_name'        => $cat_res['category_name'],
                     'category_url'         => $cat_res['category_url'],
@@ -547,7 +549,9 @@ class SA_AutoMate_Integration {
                         ? ( ! empty( $cat_res['clarification_needed'] )
                             ? 'توجد عدة تصنيفات محتملة. اسأل العميل سؤالاً توضيحياً واحداً بالخيارات المؤكدة فقط دون اختراع روابط.'
                             : 'طلب العميل تصنيفاً أو تصنيفاً فرعياً. أرسل رابط التصنيف الموثوق المحدد مع سؤال واحد مناسب دون سرد قائمة منتجات، وصغ الرد النهائي في AutoMate AI.' )
-                        : 'هذه بيانات متجر موثوقة. لا تخترع حقائق أو أسعاراً أو روابط غير موجودة، وصغ الرد النهائي في AutoMate AI.',
+                        : ( ! empty( $items )
+                            ? 'هذه بيانات منتجات موثوقة (حتى 3 منتجات بروابطها). أرسل أسماء وروابط جميع المنتجات المؤكدة المعروضة (حتى 3 روابط منتجات) مع رابط التصنيف الموثوق إن وُجد دون اختصار أو اختراع روابط، وصغ الرد النهائي في AutoMate AI.'
+                            : 'هذه بيانات متجر موثوقة. لا تخترع حقائق أو أسعاراً أو روابط غير موجودة، وصغ الرد النهائي في AutoMate AI.' ),
                 ], 200 );
             }
         }

@@ -623,6 +623,67 @@ sa_assert_658(
     && false !== strpos( $r_rep2['reply'], 'https://shop.example.test/product-category/pillows/' )
 );
 
+// 10a. Synonym category + 3 product links: "أريد واقي شمس" without "واقي شمس" category resolves "الحماية من الشمس" + 3 product links
+$sa_test_terms[90] = (object) [ 'term_id' => 90, 'name' => 'مستحضرات التجميل', 'slug' => 'cosmetics',      'parent' => 0,  'count' => 6 ];
+$sa_test_terms[91] = (object) [ 'term_id' => 91, 'name' => 'العناية بالبشرة',   'slug' => 'skincare',       'parent' => 90, 'count' => 5 ];
+$sa_test_terms[92] = (object) [ 'term_id' => 92, 'name' => 'الحماية من الشمس', 'slug' => 'sun-protection', 'parent' => 91, 'count' => 3 ];
+$sa_test_products[921] = new SA_Mock_Product_658( [
+    'id' => 921, 'name' => 'كريم الحماية من الشمس SPF 50', 'slug' => 'sun-protection-spf50',
+    'price' => 89, 'cat_ids' => [ 90, 91, 92 ], 'in_stock' => true,
+    'short_description' => 'حماية عالية من أشعة الشمس بدون أثر دهني',
+] );
+$sa_test_products[922] = new SA_Mock_Product_658( [
+    'id' => 922, 'name' => 'لوشن صن بلوك مقاوم للماء', 'slug' => 'waterproof-sunblock',
+    'price' => 110, 'cat_ids' => [ 90, 91, 92 ], 'in_stock' => true,
+    'short_description' => 'صن بلوك للبشرة الحساسة SPF 50',
+] );
+$sa_test_products[923] = new SA_Mock_Product_658( [
+    'id' => 923, 'name' => 'واقي شمس خفيف للبشرة الدهنية', 'slug' => 'light-sunscreen-gel',
+    'price' => 95, 'cat_ids' => [ 90, 91, 92 ], 'in_stock' => true,
+    'short_description' => 'واقي شمس جل سريع الامتصاص',
+] );
+SA_Taxonomy_Tree_Resolver::reset_cache();
+$r_sun1 = send_wa_658( '967777200014', 'أريد واقي شمس', 'h-10a' )->get_data();
+sa_assert_658(
+    '10a. "أريد واقي شمس" resolves synonym category "الحماية من الشمس" with category URL + 3 verified product links',
+    SA_Category_Intent_Service::INTENT_PRODUCT_SEARCH === ( $r_sun1['intent'] ?? '' )
+    && ! empty( $r_sun1['matched_via_synonym'] )
+    && 92 === (int) ( $r_sun1['category_id'] ?? 0 )
+    && 'https://shop.example.test/product-category/sun-protection/' === ( $r_sun1['category_url'] ?? '' )
+    && 3 === count( $r_sun1['products'] ?? [] )
+    && false !== strpos( $r_sun1['reply'], 'https://shop.example.test/product-category/sun-protection/' )
+    && false !== strpos( $r_sun1['reply'], 'https://shop.example.test/product/sun-protection-spf50/' )
+    && false !== strpos( $r_sun1['reply'], 'https://shop.example.test/product/waterproof-sunblock/' )
+    && false !== strpos( $r_sun1['reply'], 'https://shop.example.test/product/light-sunscreen-gel/' )
+);
+
+// 10b. Synonym Priority 4 fallback: when NO sun/skincare category exists at all, expand synonym search directly to 3 products with zero invented category URL
+seed_hierarchical_catalog( false );
+$sa_test_products[931] = new SA_Mock_Product_658( [
+    'id' => 931, 'name' => 'كريم الحماية من الشمس اليومي', 'slug' => 'daily-sun-care',
+    'price' => 79, 'cat_ids' => [], 'in_stock' => true,
+] );
+$sa_test_products[932] = new SA_Mock_Product_658( [
+    'id' => 932, 'name' => 'صن بلوك سائل SPF 50', 'slug' => 'fluid-sunblock-50',
+    'price' => 99, 'cat_ids' => [], 'in_stock' => true,
+] );
+$sa_test_products[933] = new SA_Mock_Product_658( [
+    'id' => 933, 'name' => 'جل Sun Protection للبشرة الحساسة', 'slug' => 'sensitive-sunscreen',
+    'price' => 88, 'cat_ids' => [], 'in_stock' => true,
+] );
+SA_Taxonomy_Tree_Resolver::reset_cache();
+$r_sun2 = send_wa_658( '967777200015', 'عندكم واقي شمس؟', 'h-10b' )->get_data();
+sa_assert_658(
+    '10b. Without any skincare/sun category, "عندكم واقي شمس؟" hits Priority 4 synonym product search with 3 product links and zero category links',
+    SA_Category_Intent_Service::INTENT_PRODUCT_SEARCH === ( $r_sun2['intent'] ?? '' )
+    && null === ( $r_sun2['category_url'] ?? null )
+    && 3 === count( $r_sun2['products'] ?? [] )
+    && false === strpos( $r_sun2['reply'], 'product-category/' )
+    && false !== strpos( $r_sun2['reply'], 'https://shop.example.test/product/daily-sun-care/' )
+    && false !== strpos( $r_sun2['reply'], 'https://shop.example.test/product/fluid-sunblock-50/' )
+    && false !== strpos( $r_sun2['reply'], 'https://shop.example.test/product/sensitive-sunscreen/' )
+);
+
 $failed = 0;
 foreach ( $results as $r ) {
     echo ( $r['ok'] ? '[PASS] ' : '[FAIL] ' ) . $r['name'] . ( '' !== $r['detail'] ? ' — ' . $r['detail'] : '' ) . "\n";

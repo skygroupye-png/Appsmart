@@ -234,6 +234,33 @@ object ReplyQualityGuard {
                 working = "$working\n\nرابط التصنيف الموثوق:\n$catUrl".trim()
                 repairs += "إرفاق رابط التصنيف الموثوق"
             }
+
+            if (upperIntent in setOf("PRODUCT_SEARCH", "PRODUCT_FILTER", "MORE_PRODUCTS") &&
+                parsedPayload != null
+            ) {
+                val expectedProducts = parsedPayload.products
+                    .filter { !it.productUrl.isNullOrBlank() }
+                    .take(3)
+                if (expectedProducts.size >= 2) {
+                    val missingProducts = expectedProducts.filter { prod ->
+                        val normProdUrl = normalizeUrlForComparison(prod.productUrl.orEmpty())
+                        val presentUrls = URL_TOKEN_REGEX.findAll(working)
+                            .map { normalizeUrlForComparison(it.value) }
+                            .toSet()
+                        normProdUrl.isNotEmpty() && normProdUrl !in presentUrls
+                    }
+                    if (missingProducts.isNotEmpty()) {
+                        val addedLines = missingProducts.joinToString("\n\n") { prod ->
+                            val pricePart = ProductMessage.formatPriceLine(prod.price, prod.currency)
+                                ?.let { " — $it" }
+                                .orEmpty()
+                            "• ${prod.productName}$pricePart\n${prod.productUrl}"
+                        }
+                        working = "$working\n\n$addedLines".trim()
+                        repairs += "استكمال روابط المنتجات المؤكدة"
+                    }
+                }
+            }
         } else if (verifiedKnowledge != null && !verifiedKnowledge.hasVerifiedData && verifiedKnowledge.ok && isCategoryOrClarify) {
             // Non-existent category or unverified browse response must NEVER emit invented links
             if (collectUngroundedUrls(working, emptySet(), rejectAnyWhenEmpty = true).isNotEmpty()) {
