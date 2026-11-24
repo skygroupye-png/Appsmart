@@ -6,6 +6,7 @@ import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.intPreferencesKey
+import androidx.datastore.preferences.core.longPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.core.stringSetPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
@@ -24,6 +25,32 @@ enum class ContactFilterMode(val labelAr: String, val descriptionAr: String) {
     ALL("الرد على الجميع", "إرسال رد تلقائي لأي جهة اتصال ما لم يتم استثناؤها"),
     INCLUDE_ONLY("جهات محددة فقط", "الرد فقط على الأسماء المضافة في قائمة السماح"),
     EXCLUDE_LIST("استثناء جهات محددة", "الرد على الجميع باستثناء الأسماء في قائمة الاستثناء")
+}
+
+enum class DrivingModeSensitivity(
+    val labelAr: String,
+    val descriptionAr: String,
+    val enterConfirmationDelayMs: Long,
+    val exitGraceDelayMs: Long
+) {
+    LOW(
+        labelAr = "منخفضة",
+        descriptionAr = "تشترط استمرار ركوب المركبة 45 ثانية قبل التفعيل لتفادي التشغيل الخاطئ أثناء المشي أو قرب السيارات.",
+        enterConfirmationDelayMs = 45_000L,
+        exitGraceDelayMs = 120_000L
+    ),
+    MEDIUM(
+        labelAr = "متوسطة",
+        descriptionAr = "تفعيل فوري عند ركوب السيارة مع مهلة تثبيت 60 ثانية تمنع التوقف المتكرر عند إشارات المرور.",
+        enterConfirmationDelayMs = 0L,
+        exitGraceDelayMs = 60_000L
+    ),
+    HIGH(
+        labelAr = "عالية",
+        descriptionAr = "استجابة فورية مباشرة عند دخول السيارة أو الخروج منها دون أي مهلة انتظار.",
+        enterConfirmationDelayMs = 0L,
+        exitGraceDelayMs = 0L
+    )
 }
 
 enum class SupportedMessagingApp(val packageName: String, val displayName: String) {
@@ -47,6 +74,7 @@ data class AutoMateSettings(
     val scheduleEndMinute: Int = 0,
     val isDrivingModeEnabled: Boolean = false,
     val isAutoDetectDrivingEnabled: Boolean = false,
+    val drivingModeSensitivity: DrivingModeSensitivity = DrivingModeSensitivity.MEDIUM,
     val drivingModeReplyText: String = "أنا أقود السيارة حالياً، سأتواصل معك فور وصولي بأمان.",
     val enabledPackages: Set<String> = setOf(
         SupportedMessagingApp.WHATSAPP.packageName,
@@ -76,6 +104,9 @@ class SettingsDataStore @Inject constructor(
         val SCHEDULE_END_MINUTE = intPreferencesKey("schedule_end_minute")
         val DRIVING_MODE_ENABLED = booleanPreferencesKey("driving_mode_enabled")
         val AUTO_DETECT_DRIVING_ENABLED = booleanPreferencesKey("auto_detect_driving_enabled")
+        val DRIVING_MODE_SENSITIVITY = stringPreferencesKey("driving_mode_sensitivity")
+        val PENDING_VEHICLE_TRANSITION_KIND = stringPreferencesKey("pending_vehicle_transition_kind")
+        val PENDING_VEHICLE_TRANSITION_AT_MS = longPreferencesKey("pending_vehicle_transition_at_ms")
         val DRIVING_REPLY_TEXT = stringPreferencesKey("driving_reply_text")
         val ENABLED_PACKAGES = stringSetPreferencesKey("enabled_packages")
         val USE_ACCESSIBILITY_FALLBACK = booleanPreferencesKey("use_accessibility_fallback")
@@ -99,6 +130,9 @@ class SettingsDataStore @Inject constructor(
             scheduleEndMinute = prefs[Keys.SCHEDULE_END_MINUTE] ?: 0,
             isDrivingModeEnabled = prefs[Keys.DRIVING_MODE_ENABLED] ?: false,
             isAutoDetectDrivingEnabled = prefs[Keys.AUTO_DETECT_DRIVING_ENABLED] ?: false,
+            drivingModeSensitivity = prefs[Keys.DRIVING_MODE_SENSITIVITY]
+                ?.let { raw -> runCatching { DrivingModeSensitivity.valueOf(raw) }.getOrNull() }
+                ?: DrivingModeSensitivity.MEDIUM,
             drivingModeReplyText = prefs[Keys.DRIVING_REPLY_TEXT]
                 ?: "أنا أقود السيارة حالياً، سأتواصل معك فور وصولي بأمان.",
             enabledPackages = prefs[Keys.ENABLED_PACKAGES] ?: setOf(
@@ -161,6 +195,31 @@ class SettingsDataStore @Inject constructor(
 
     suspend fun setAutoDetectDrivingEnabled(enabled: Boolean) {
         context.autoMateDataStore.edit { it[Keys.AUTO_DETECT_DRIVING_ENABLED] = enabled }
+    }
+
+    suspend fun setDrivingModeSensitivity(sensitivity: DrivingModeSensitivity) {
+        context.autoMateDataStore.edit { it[Keys.DRIVING_MODE_SENSITIVITY] = sensitivity.name }
+    }
+
+    suspend fun getPendingVehicleTransition(): Pair<String, Long> {
+        val prefs = context.autoMateDataStore.data.first()
+        val kind = prefs[Keys.PENDING_VEHICLE_TRANSITION_KIND].orEmpty()
+        val atMs = prefs[Keys.PENDING_VEHICLE_TRANSITION_AT_MS] ?: 0L
+        return kind to atMs
+    }
+
+    suspend fun setPendingVehicleTransition(kind: String, atMs: Long) {
+        context.autoMateDataStore.edit {
+            it[Keys.PENDING_VEHICLE_TRANSITION_KIND] = kind
+            it[Keys.PENDING_VEHICLE_TRANSITION_AT_MS] = atMs
+        }
+    }
+
+    suspend fun clearPendingVehicleTransition() {
+        context.autoMateDataStore.edit {
+            it.remove(Keys.PENDING_VEHICLE_TRANSITION_KIND)
+            it.remove(Keys.PENDING_VEHICLE_TRANSITION_AT_MS)
+        }
     }
 
     suspend fun setDrivingModeReplyText(text: String) {

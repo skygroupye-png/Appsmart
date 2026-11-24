@@ -265,6 +265,8 @@ class AutoMateRepository @Inject constructor(
     suspend fun setDrivingModeEnabled(enabled: Boolean) = settingsDataStore.setDrivingModeEnabled(enabled)
     suspend fun setAutoDetectDrivingEnabled(enabled: Boolean) =
         settingsDataStore.setAutoDetectDrivingEnabled(enabled)
+    suspend fun setDrivingModeSensitivity(sensitivity: com.example.data.preferences.DrivingModeSensitivity) =
+        settingsDataStore.setDrivingModeSensitivity(sensitivity)
 
     suspend fun setDrivingModeReplyText(text: String) = settingsDataStore.setDrivingModeReplyText(text)
     suspend fun toggleSupportedPackage(packageName: String, enabled: Boolean) =

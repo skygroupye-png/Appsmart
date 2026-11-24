@@ -161,11 +161,15 @@ class MainViewModel @Inject constructor(
     fun setAutoDetectDriving(enabled: Boolean) {
         viewModelScope.launch {
             val applied = drivingModeManager.setAutoDrivingDetection(enabled)
-            if (enabled && !applied) {
+            if (!enabled || !applied) {
                 repository.setAutoDetectDrivingEnabled(false)
+            }
+            if (enabled && !applied) {
                 statusMessageFlow.value = "يرجى منح صلاحية النشاط البدني لتفعيل الكشف التلقائي"
             } else {
-                repository.setAutoDetectDrivingEnabled(enabled)
+                if (enabled) {
+                    repository.setAutoDetectDrivingEnabled(true)
+                }
                 statusMessageFlow.value = if (enabled) {
                     "تم تفعيل الكشف التلقائي للقيادة"
                 } else {
@@ -173,6 +177,13 @@ class MainViewModel @Inject constructor(
                 }
             }
             refreshPermissions()
+        }
+    }
+
+    fun setDrivingModeSensitivity(sensitivity: com.example.data.preferences.DrivingModeSensitivity) {
+        viewModelScope.launch {
+            repository.setDrivingModeSensitivity(sensitivity)
+            statusMessageFlow.value = "تم ضبط حساسية وضع القيادة إلى: ${sensitivity.labelAr}"
         }
     }
 

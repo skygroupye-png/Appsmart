@@ -389,7 +389,10 @@ fun AutoMateRootApp(
                             diagnosticErrorsCount = uiState.diagnosticErrorsCount,
                             onSetDiagnosticLogging = viewModel::setDiagnosticLoggingEnabled,
                             onNavigateToDiagnostics = { navController.navigate(DiagnosticsRoute) },
-                            onClearDiagnosticLogs = viewModel::clearDiagnosticLogs
+                            onClearDiagnosticLogs = viewModel::clearDiagnosticLogs,
+                            onToggleAutoReply = viewModel::toggleAutoReply,
+                            onToggleDrivingMode = viewModel::toggleDrivingMode,
+                            onSetDrivingModeSensitivity = viewModel::setDrivingModeSensitivity
                         )
                     }
 

@@ -35,4 +35,23 @@
     <string name="ai_ununderstood_suppressed_active_hint">الوضع الصامت مفعّل حالياً؛ سيتم تفعيل السلوك المختار أدناه فقط عند إيقاف المفتاح الرئيسي.</string>
     <string name="ai_ununderstood_custom_reply_label">نص الرد الاحتياطي المخصص</string>
     <string name="ai_ununderstood_custom_reply_hint">عذراً، لم أتمكن من فهم طلبك. هل يمكنك توضيحه أكثر؟</string>
+
+    <!-- Settings: Auto-Reply Service & Driving Sensitivity -->
+    <string name="settings_title">الإعدادات العامة</string>
+    <string name="settings_section_service">خدمة الرد التلقائي (التحكم الرئيسي)</string>
+    <string name="settings_service_toggle_title">تفعيل خدمة الرد التلقائي</string>
+    <string name="settings_service_toggle_subtitle_active">الخدمة تعمل الآن ومتزامنة مع الشاشة الرئيسية وخدمة الخلفية.</string>
+    <string name="settings_service_toggle_subtitle_inactive">الخدمة متوقفة حالياً ولن ترسل ردوداً تلقائية حتى يتم تفعيلها.</string>
+    <string name="settings_service_badge_active">نشط الآن</string>
+    <string name="settings_service_badge_driving">وضع القيادة نشط</string>
+    <string name="settings_service_badge_paused">متوقف</string>
+    <string name="settings_service_sync_note">تتم المزامنة لحظياً مع مفتاح الشاشة الرئيسية وإشعار الخدمة المستمرة.</string>
+
+    <string name="settings_section_driving">وضع القيادة والحساسية</string>
+    <string name="settings_driving_manual_title">تشغيل وضع القيادة يدوياً</string>
+    <string name="settings_driving_manual_subtitle">إرسال رسالة القيادة فوراً وإيقاف الردود الاعتيادية أثناء الطريق.</string>
+    <string name="settings_driving_sensitivity_title">حساسية الكشف التلقائي للقيادة</string>
+    <string name="settings_driving_sensitivity_low">منخفضة</string>
+    <string name="settings_driving_sensitivity_medium">متوسطة</string>
+    <string name="settings_driving_sensitivity_high">عالية</string>
 </resources>
