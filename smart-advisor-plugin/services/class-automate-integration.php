@@ -488,14 +488,27 @@ class SA_AutoMate_Integration {
                 $cat_facts  = [];
                 if ( ! empty( $cat_res['category_url'] ) && ! empty( $cat_res['category_id'] ) ) {
                     $categories[] = [
-                        'id'           => (int) $cat_res['category_id'],
-                        'name'         => (string) ( $cat_res['category_name'] ?? '' ),
-                        'url'          => (string) $cat_res['category_url'],
-                        'product_type' => $cat_res['product_type'],
-                        'gender'       => $cat_res['gender'],
+                        'id'                   => (int) $cat_res['category_id'],
+                        'name'                 => (string) ( $cat_res['category_name'] ?? '' ),
+                        'url'                  => (string) $cat_res['category_url'],
+                        'parent_id'            => $cat_res['parent_category_id'] ?? null,
+                        'parent_name'          => $cat_res['parent_category_name'] ?? null,
+                        'category_path'        => $cat_res['category_path'] ?? null,
+                        'category_level'       => (int) ( $cat_res['category_level'] ?? 0 ),
+                        'product_type'         => $cat_res['product_type'],
+                        'gender'               => $cat_res['gender'],
                     ];
-                    $cat_facts[] = 'التصنيف المناسب: ' . (string) $cat_res['category_name'];
+                    if ( ! empty( $cat_res['parent_category_name'] ) ) {
+                        $cat_facts[] = 'التصنيف الفرعي المناسب: ' . (string) $cat_res['category_name'] . ' (ضمن ' . (string) $cat_res['parent_category_name'] . ')';
+                    } else {
+                        $cat_facts[] = 'التصنيف المناسب: ' . (string) $cat_res['category_name'];
+                    }
                     $cat_facts[] = 'رابط التصنيف الموثوق: ' . (string) $cat_res['category_url'];
+                } elseif ( ! empty( $cat_res['clarification_needed'] ) && ! empty( $cat_res['candidates'] ) ) {
+                    $cand_names = array_map( function( $c ) {
+                        return (string) ( $c['name'] ?? '' );
+                    }, (array) $cat_res['candidates'] );
+                    $cat_facts[] = 'تصنيفات مرشحة للتوضيح: ' . implode( '، ', array_filter( $cand_names ) );
                 }
 
                 // For CATEGORY_BROWSE / CATEGORY_LINK: NEVER dump unsolicited product lists!
@@ -505,28 +518,36 @@ class SA_AutoMate_Integration {
                     : (string) ( $cat_res['reply'] ?? '' );
 
                 return self::respond( [
-                    'ok'                => true,
-                    'source'            => 'smart_advisor_woocommerce',
-                    'store_name'        => $store_name,
-                    'intent'            => $cat_intent,
-                    'summary'           => $summary,
-                    'facts'             => $cat_facts,
-                    'categories'        => $categories,
-                    'category_id'       => $cat_res['category_id'],
-                    'category_name'     => $cat_res['category_name'],
-                    'category_url'      => $cat_res['category_url'],
-                    'product_type'      => $cat_res['product_type'],
-                    'gender'            => $cat_res['gender'],
-                    'filters'           => $cat_res['filters'],
-                    'context_updated'   => (bool) $cat_res['context_updated'],
-                    'active_context'    => $cat_res['active_context'] ?? null,
-                    'items'             => $items,
-                    'products'          => $items,
-                    'has_verified_data' => ! empty( $categories ) || ! empty( $items ),
-                    'suggested_reply'   => (string) ( $cat_res['reply'] ?? '' ),
-                    'instruction'       => $is_cat_only
-                        ? 'طلب العميل تصنيفاً عاماً. أرسل رابط التصنيف الموثوق مع سؤال واحد عن المواصفات دون سرد قائمة منتجات، وصغ الرد النهائي في AutoMate AI.'
-                        : 'هذه بيانات متجر موثوقة. لا تخترع حقائق أو أسعاراً غير موجودة، وصغ الرد النهائي في AutoMate AI.',
+                    'ok'                   => true,
+                    'source'               => 'smart_advisor_woocommerce',
+                    'store_name'           => $store_name,
+                    'intent'               => $cat_intent,
+                    'summary'              => $summary,
+                    'facts'                => $cat_facts,
+                    'categories'           => $categories,
+                    'candidate_categories' => (array) ( $cat_res['candidates'] ?? [] ),
+                    'clarification_needed' => ! empty( $cat_res['clarification_needed'] ),
+                    'category_id'          => $cat_res['category_id'],
+                    'category_name'        => $cat_res['category_name'],
+                    'category_url'         => $cat_res['category_url'],
+                    'parent_category_id'   => $cat_res['parent_category_id'] ?? null,
+                    'parent_category_name' => $cat_res['parent_category_name'] ?? null,
+                    'category_path'        => $cat_res['category_path'] ?? null,
+                    'category_level'       => (int) ( $cat_res['category_level'] ?? 0 ),
+                    'product_type'         => $cat_res['product_type'],
+                    'gender'               => $cat_res['gender'],
+                    'filters'              => $cat_res['filters'],
+                    'context_updated'      => (bool) $cat_res['context_updated'],
+                    'active_context'       => $cat_res['active_context'] ?? null,
+                    'items'                => $items,
+                    'products'             => $items,
+                    'has_verified_data'    => ! empty( $categories ) || ! empty( $items ) || ! empty( $cat_res['clarification_needed'] ),
+                    'suggested_reply'      => (string) ( $cat_res['reply'] ?? '' ),
+                    'instruction'          => $is_cat_only
+                        ? ( ! empty( $cat_res['clarification_needed'] )
+                            ? 'توجد عدة تصنيفات محتملة. اسأل العميل سؤالاً توضيحياً واحداً بالخيارات المؤكدة فقط دون اختراع روابط.'
+                            : 'طلب العميل تصنيفاً أو تصنيفاً فرعياً. أرسل رابط التصنيف الموثوق المحدد مع سؤال واحد مناسب دون سرد قائمة منتجات، وصغ الرد النهائي في AutoMate AI.' )
+                        : 'هذه بيانات متجر موثوقة. لا تخترع حقائق أو أسعاراً أو روابط غير موجودة، وصغ الرد النهائي في AutoMate AI.',
                 ], 200 );
             }
         }

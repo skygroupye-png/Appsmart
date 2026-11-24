@@ -31,6 +31,7 @@ $mba_files = [
     'services/class-customer-service-composer.php',
     'services/class-advisor-skills.php',
     'services/class-whatsapp-inbox.php',
+    'services/class-taxonomy-tree-resolver.php',
     'services/class-category-intent-service.php',
     'services/class-whatsapp-reply.php',
     'services/class-automate-integration.php',

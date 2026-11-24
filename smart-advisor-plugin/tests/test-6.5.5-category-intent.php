@@ -464,6 +464,7 @@ class SA_WhatsApp_Settings {
 
 require_once ABSPATH . 'services/class-smart-search.php';
 require_once ABSPATH . 'services/class-whatsapp-inbox.php';
+require_once ABSPATH . 'services/class-taxonomy-tree-resolver.php';
 require_once ABSPATH . 'services/class-category-intent-service.php';
 require_once ABSPATH . 'services/class-whatsapp-reply.php';
 require_once ABSPATH . 'services/class-automate-integration.php';

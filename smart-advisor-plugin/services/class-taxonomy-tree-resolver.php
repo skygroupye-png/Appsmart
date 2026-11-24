@@ -1,0 +1,1221 @@
+<?php
+/**
+ * Smart Advisor - Hierarchical WooCommerce Taxonomy Tree & Arabic Linguistic Resolver
+ *
+ * Dynamically discovers WooCommerce product_cat trees (parent -> child -> specialized sub-child),
+ * normalizes Arabic/English morphology (singular/plural, synonyms, dialects, typos),
+ * applies strict 4-tier priority resolution with confidence & ambiguity detection,
+ * and ensures all category URLs and product counts come strictly from real WooCommerce data.
+ *
+ * @package SmartAdvisor
+ */
+if ( ! defined( 'ABSPATH' ) ) exit;
+
+class SA_Taxonomy_Tree_Resolver {
+
+    const MIN_CONFIDENCE_SCORE = 85;
+    const AMBIGUITY_MARGIN     = 35;
+
+    /**
+     * Request-scoped tree cache (invalidated when terms change).
+     *
+     * @var array|null
+     */
+    private static $cached_tree = null;
+    private static $cached_hash = '';
+
+    public static function reset_cache() {
+        self::$cached_tree = null;
+        self::$cached_hash = '';
+    }
+
+    /**
+     * Normalize Arabic and English text cleanly without losing semantic structure.
+     */
+    public static function normalize_ar( $text ) {
+        $text = (string) $text;
+        $digits = [
+            '٠'=>'0','١'=>'1','٢'=>'2','٣'=>'3','٤'=>'4','٥'=>'5','٦'=>'6','٧'=>'7','٨'=>'8','٩'=>'9',
+            '۰'=>'0','۱'=>'1','۲'=>'2','۳'=>'3','۴'=>'4','۵'=>'5','۶'=>'6','۷'=>'7','۸'=>'8','۹'=>'9',
+        ];
+        $text = strtr( $text, $digits );
+        $text = function_exists( 'mb_strtolower' ) ? mb_strtolower( $text, 'UTF-8' ) : strtolower( $text );
+        $text = preg_replace( '/[\x{064B}-\x{065F}\x{0670}]/u', '', $text );
+        $text = str_replace(
+            [ 'أ', 'إ', 'آ', 'ٱ', 'ى', 'ة', 'ؤ', 'ئ', 'ـ' ],
+            [ 'ا', 'ا', 'ا', 'ا', 'ي', 'ه', 'و', 'ي', '' ],
+            $text
+        );
+        $text = preg_replace( '/[؟?!.,،؛:"\'()\[\]{}\/\\\\\-_🔗👟😊🌹✨💄🏠👗🛏️⌚👜📱🧴📊🔎💰📦]+/u', ' ', $text );
+        $text = preg_replace( '/\s+/u', ' ', $text );
+        return trim( $text );
+    }
+
+    /**
+     * Concept catalog separating specific sub-category concepts from broad parent domains.
+     *
+     * @return array<string, array>
+     */
+    public static function concept_definitions() {
+        return [
+            // --- Bedding & Home Textile Sub-Concepts ---
+            'bedding_pillow' => [
+                'domain'         => 'bedding',
+                'product_type'   => 'مخدة',
+                'is_broad'       => false,
+                'keywords'       => [
+                    'مخده', 'مخدات', 'وساده', 'وسائد', 'وسايد', 'وساد',
+                    'تكايه', 'تكايات', 'كوشن', 'كوشنات', 'مسند', 'مساند',
+                    'مخدا', 'وساداه', 'pillow', 'pillows', 'cushion', 'cushions',
+                ],
+                'narrowing_hint' => 'هل تفضل مخدة طبية أم فندقية أم للاستخدام اليومي؟',
+            ],
+            'bedding_sheet' => [
+                'domain'         => 'bedding',
+                'product_type'   => 'شرشف',
+                'is_broad'       => false,
+                'keywords'       => [
+                    'شرشف', 'شراشف', 'ملايه', 'ملايات', 'غطاء سرير', 'طقم سرير',
+                    'تلبيسه سرير', 'شرشف مطاط', 'شراشف مطاط', 'sheet', 'sheets', 'bedsheet',
+                ],
+                'narrowing_hint' => 'هل تبحث عن شرشف مطاط أم طقم ملايات، وما مقاس السرير (نفر أم نفرين)؟',
+            ],
+            'bedding_quilt' => [
+                'domain'         => 'bedding',
+                'product_type'   => 'لحاف',
+                'is_broad'       => false,
+                'keywords'       => [
+                    'لحاف', 'الحفه', 'لحافات', 'مفرش', 'مفارش', 'كوفرته', 'كوفرتات',
+                    'دوفية', 'دوفيه', 'quilt', 'comforter', 'duvet',
+                ],
+                'narrowing_hint' => 'هل تبحث عن لحاف نفر أم نفرين، وهل تفضل خامة قطن أم فندقية؟',
+            ],
+            'bedding_blanket' => [
+                'domain'         => 'bedding',
+                'product_type'   => 'بطانية',
+                'is_broad'       => false,
+                'keywords'       => [
+                    'بطانيه', 'بطانيات', 'دفايه', 'دفايات', 'شال سرير', 'ثرو',
+                    'blanket', 'blankets', 'throw',
+                ],
+                'narrowing_hint' => 'هل تبحث عن بطانية شتوية ثقيلة أم خفيفة، وبأي مقاس (نفر أم نفرين)؟',
+            ],
+            'bedding_carpet' => [
+                'domain'         => 'bedding',
+                'product_type'   => 'سجاد',
+                'is_broad'       => false,
+                'keywords'       => [
+                    'سجاد', 'سجاده', 'سجادات', 'موكيت', 'زوليه', 'زوالي', 'زل',
+                    'دواسه', 'دواسات', 'carpet', 'carpets', 'rug', 'rugs',
+                ],
+                'narrowing_hint' => 'ما مقاس أو لون السجاد الذي يناسب مساحتك؟',
+            ],
+            'bedding_mattress' => [
+                'domain'         => 'bedding',
+                'product_type'   => 'مرتبة',
+                'is_broad'       => false,
+                'keywords'       => [
+                    'مرتبه', 'مراتب', 'فرشه', 'فرشات', 'لباد', 'توبير', 'دوشك',
+                    'mattress', 'mattresses', 'topper',
+                ],
+                'narrowing_hint' => 'ما مقاس المرتبة المطلوب (نفر أم نفرين)، وهل تفضلها طبية أم فندقية؟',
+            ],
+            'bedding_curtain' => [
+                'domain'         => 'bedding',
+                'product_type'   => 'ستائر',
+                'is_broad'       => false,
+                'keywords'       => [
+                    'ستاره', 'ستائر', 'ستاير', 'بلاك اوت', 'curtain', 'curtains',
+                ],
+                'narrowing_hint' => 'هل تبحث عن ستائر بلاك أوت أم شفافة، وما اللون أو المقاس المناسب؟',
+            ],
+            'bedding_parent' => [
+                'domain'         => 'bedding',
+                'product_type'   => 'مفروشات',
+                'is_broad'       => true,
+                'keywords'       => [
+                    'مفروشات', 'المفروشات', 'مستلزمات النوم', 'مستلزمات السرير', 'بياضات',
+                    'bedding', 'home textiles',
+                ],
+                'narrowing_hint' => 'ما نوع المفروشات الذي تبحث عنه (لحاف، مخدات، شراشف، أم بطانيات)؟',
+            ],
+
+            // --- Shoes Sub-Concepts ---
+            'shoes_sport' => [
+                'domain'         => 'shoes',
+                'product_type'   => 'حذاء رياضي',
+                'is_broad'       => false,
+                'keywords'       => [
+                    'كوتشي', 'كوتشيات', 'كوتش', 'سنيكرز', 'سنيكر', 'حذاء رياضي',
+                    'احذيه رياضيه', 'جزمه رياضيه', 'جزم رياضيه', 'رياضي', 'سبورت',
+                    'sneaker', 'sneakers', 'running shoes', 'sport shoes',
+                ],
+                'narrowing_hint' => 'ما المقاس أو اللون المفضل للحذاء الرياضي؟',
+            ],
+            'shoes_sandal' => [
+                'domain'         => 'shoes',
+                'product_type'   => 'صندل',
+                'is_broad'       => false,
+                'keywords'       => [ 'صندل', 'صنادل', 'شحاطه', 'شحاطات', 'sandal', 'sandals' ],
+                'narrowing_hint' => 'هل تفضل صندل رجالي أم نسائي، وما مقاسك؟',
+            ],
+            'shoes_slipper' => [
+                'domain'         => 'shoes',
+                'product_type'   => 'شبشب',
+                'is_broad'       => false,
+                'keywords'       => [ 'شبشب', 'شباشب', 'سليبر', 'سلبر', 'زنوبه', 'slipper', 'slippers' ],
+                'narrowing_hint' => 'ما المقاس أو اللون المطلوب؟',
+            ],
+            'shoes_boot' => [
+                'domain'         => 'shoes',
+                'product_type'   => 'بوت',
+                'is_broad'       => false,
+                'keywords'       => [ 'بوت', 'ابوات', 'هاف بوت', 'boot', 'boots' ],
+                'narrowing_hint' => 'ما اللون والمقاس الذي تفضله؟',
+            ],
+            'shoes_parent' => [
+                'domain'         => 'shoes',
+                'product_type'   => 'حذاء',
+                'is_broad'       => true,
+                'keywords'       => [
+                    'حذاء', 'احذيه', 'احذية', 'جزمه', 'جزم', 'شوز', 'شوزات', 'حذا',
+                    'shoes', 'shoe', 'footwear',
+                ],
+                'narrowing_hint' => 'هل تفضلون حذاءً رياضياً أم رسمياً، وهل لديكم لون أو مقاس محدد؟',
+            ],
+
+            // --- Perfumes ---
+            'perfumes_oud' => [
+                'domain'         => 'perfumes',
+                'product_type'   => 'عود ومخلطات',
+                'is_broad'       => false,
+                'keywords'       => [ 'عود', 'مخلط', 'مخلطات', 'دهن عود', 'بخور', 'مسك', 'عنبر', 'oud', 'musk' ],
+                'narrowing_hint' => 'هل تفضل دهن عود أم عطور بخاخ، وما الميزانية المناسبة؟',
+            ],
+            'perfumes_parent' => [
+                'domain'         => 'perfumes',
+                'product_type'   => 'عطر',
+                'is_broad'       => true,
+                'keywords'       => [ 'عطر', 'عطور', 'عطورات', 'برفان', 'برفيوم', 'رائحه', 'perfume', 'perfumes', 'fragrance' ],
+                'narrowing_hint' => 'هل تفضلون العطور الشرقية والعود أم الروائح الهادئة والمنعشة؟',
+            ],
+
+            // --- Beauty ---
+            'beauty_skincare' => [
+                'domain'         => 'beauty',
+                'product_type'   => 'العناية بالبشرة',
+                'is_broad'       => false,
+                'keywords'       => [ 'بشره', 'عنايه بالبشره', 'سيروم', 'سيرومات', 'كريم', 'كريمات', 'غسول', 'مرطب', 'مرطبات', 'واقي شمس', 'skincare', 'serum', 'cream' ],
+                'narrowing_hint' => 'ما نوع بشرتك أو الغرض المطلوب (ترطيب، تنظيف، تفتيح)؟',
+            ],
+            'beauty_hair' => [
+                'domain'         => 'beauty',
+                'product_type'   => 'العناية بالشعر',
+                'is_broad'       => false,
+                'keywords'       => [ 'شعر', 'عنايه بالشعر', 'شامبو', 'شامبوهات', 'بلسم', 'زيت شعر', 'haircare', 'shampoo' ],
+                'narrowing_hint' => 'ما نوع شعرك أو المشكلة التي تبحثين عن حل لها؟',
+            ],
+            'beauty_makeup' => [
+                'domain'         => 'beauty',
+                'product_type'   => 'مكياج',
+                'is_broad'       => false,
+                'keywords'       => [ 'مكياج', 'ميكاج', 'ميك اب', 'ميكب', 'روج', 'ارواج', 'ماسكرا', 'فاونديشن', 'makeup' ],
+                'narrowing_hint' => 'أي منتج مكياج تبحثين عنه تحديداً؟',
+            ],
+            'beauty_parent' => [
+                'domain'         => 'beauty',
+                'product_type'   => 'مستحضرات تجميل',
+                'is_broad'       => true,
+                'keywords'       => [ 'مستحضرات تجميل', 'مستحضرات', 'تجميل', 'cosmetics', 'beauty' ],
+                'narrowing_hint' => 'هل تبحثون عن منتجات للعناية بالبشرة أم الشعر أم المكياج؟',
+            ],
+
+            // --- Kitchen & Home Appliances ---
+            'kitchen_fryer' => [
+                'domain'         => 'kitchen',
+                'product_type'   => 'قلاية',
+                'is_broad'       => false,
+                'keywords'       => [ 'قلايه', 'قلايات', 'قلايه هوائيه', 'air fryer', 'fryer' ],
+                'narrowing_hint' => 'ما السعة المطلوبة باللتر أو الميزانية التقريبية؟',
+            ],
+            'kitchen_blender' => [
+                'domain'         => 'kitchen',
+                'product_type'   => 'خلاط',
+                'is_broad'       => false,
+                'keywords'       => [ 'خلاط', 'خلاطات', 'عصاره', 'عصارات', 'blender', 'juicer' ],
+                'narrowing_hint' => 'هل تبحث عن خلاط فواكه أم محضرة طعام متعددة الاستخدام؟',
+            ],
+            'kitchen_kettle' => [
+                'domain'         => 'kitchen',
+                'product_type'   => 'غلاية',
+                'is_broad'       => false,
+                'keywords'       => [ 'غلايه', 'غلايات', 'كتل', 'kettle' ],
+                'narrowing_hint' => 'هل تفضل غلاية ستانلس أم زجاج، وما السعة المطلوبة؟',
+            ],
+            'kitchen_parent' => [
+                'domain'         => 'kitchen',
+                'product_type'   => 'أجهزة مطبخ',
+                'is_broad'       => true,
+                'keywords'       => [ 'اجهزه مطبخ', 'ادوات مطبخ', 'مطبخ', 'اواني', 'فرن', 'مفرمه', 'ادوات منزليه', 'اجهزه منزليه', 'kitchen', 'appliances' ],
+                'narrowing_hint' => 'ما الجهاز أو الغرض الذي تحتاجونه تحديداً في المطبخ، وما الميزانية التقريبية؟',
+            ],
+
+            // --- Fashion ---
+            'fashion_dress' => [
+                'domain'         => 'fashion',
+                'product_type'   => 'فستان',
+                'is_broad'       => false,
+                'keywords'       => [ 'فستان', 'فساتين', 'dress', 'dresses' ],
+                'narrowing_hint' => 'هل تبحثين عن فستان سهرة أم يومي، وما المقاس المطلوب؟',
+            ],
+            'fashion_abaya' => [
+                'domain'         => 'fashion',
+                'product_type'   => 'عباية',
+                'is_broad'       => false,
+                'keywords'       => [ 'عبايه', 'عبايات', 'abaya', 'abayas' ],
+                'narrowing_hint' => 'ما القصة أو المقاس واللون المفضل للعباية؟',
+            ],
+            'fashion_shirt' => [
+                'domain'         => 'fashion',
+                'product_type'   => 'قميص',
+                'is_broad'       => false,
+                'keywords'       => [ 'قميص', 'قمصان', 'تيشيرت', 'تيشيرتات', 'بلوزه', 'بلوزات', 'shirt', 'tshirt' ],
+                'narrowing_hint' => 'ما المقاس واللون المفضل؟',
+            ],
+            'fashion_pants' => [
+                'domain'         => 'fashion',
+                'product_type'   => 'بنطلون',
+                'is_broad'       => false,
+                'keywords'       => [ 'بنطلون', 'بنطلونات', 'بناطيل', 'جينز', 'pants', 'jeans' ],
+                'narrowing_hint' => 'ما المقاس واللون المفضل؟',
+            ],
+            'fashion_parent' => [
+                'domain'         => 'fashion',
+                'product_type'   => 'ملابس',
+                'is_broad'       => true,
+                'keywords'       => [ 'ملابس', 'ازياء', 'جاكيت', 'بيجامه', 'ثوب', 'طقم', 'clothing', 'fashion', 'apparel' ],
+                'narrowing_hint' => 'ما نوع القطعة التي تبحثون عنها حالياً، وما المقاس أو اللون المفضل؟',
+            ],
+
+            // --- Watches, Bags, Electronics, Gifts ---
+            'watches_smart' => [
+                'domain'         => 'watches',
+                'product_type'   => 'ساعة ذكية',
+                'is_broad'       => false,
+                'keywords'       => [ 'ساعه ذكيه', 'ساعات ذكيه', 'سمارت واتش', 'smart watch', 'smartwatch' ],
+                'narrowing_hint' => 'هل تبحث عن ساعة ذكية للرياضة أم للمكالمات، وما الميزانية؟',
+            ],
+            'watches_parent' => [
+                'domain'         => 'watches',
+                'product_type'   => 'ساعة',
+                'is_broad'       => true,
+                'keywords'       => [ 'ساعه', 'ساعات', 'ساعه يد', 'watch', 'watches' ],
+                'narrowing_hint' => 'هل تفضل ساعة رجالي أم نسائي أم ذكية، وما الميزانية التقريبية؟',
+            ],
+            'bags_travel' => [
+                'domain'         => 'bags',
+                'product_type'   => 'شنطة سفر',
+                'is_broad'       => false,
+                'keywords'       => [ 'شنطه سفر', 'شنط سفر', 'حقيبه سفر', 'حقائب سفر', 'luggage', 'travel bag' ],
+                'narrowing_hint' => 'ما الحجم المطلوب أو هل تفضل طقم حقائب سفر؟',
+            ],
+            'bags_parent' => [
+                'domain'         => 'bags',
+                'product_type'   => 'حقيبة',
+                'is_broad'       => true,
+                'keywords'       => [ 'حقيبه', 'حقائب', 'شنطه', 'شنط', 'bag', 'bags' ],
+                'narrowing_hint' => 'لأي استخدام تحتاج الحقيبة (نسائية، سفر، لابتوب، أم مدرسية)؟',
+            ],
+            'electronics_audio' => [
+                'domain'         => 'electronics',
+                'product_type'   => 'سماعات',
+                'is_broad'       => false,
+                'keywords'       => [ 'سماعه', 'سماعات', 'ايربودز', 'هيدفون', 'earbuds', 'headphones' ],
+                'narrowing_hint' => 'هل تفضل سماعات لاسلكية أم سلكية، وما الميزانية؟',
+            ],
+            'electronics_phone' => [
+                'domain'         => 'electronics',
+                'product_type'   => 'جوالات',
+                'is_broad'       => false,
+                'keywords'       => [ 'جوال', 'جوالات', 'موبايل', 'موبايلات', 'هاتف', 'هواتف', 'تلفون', 'phone', 'smartphone' ],
+                'narrowing_hint' => 'ما العلامة التجارية أو السعة التخزينية والميزانية المطلوبة؟',
+            ],
+            'electronics_parent' => [
+                'domain'         => 'electronics',
+                'product_type'   => 'إلكترونيات',
+                'is_broad'       => true,
+                'keywords'       => [ 'الكترونيات', 'لابتوب', 'كمبيوتر', 'شاحن', 'شواحن', 'باور بانك', 'electronics' ],
+                'narrowing_hint' => 'ما الجهاز الإلكتروني أو الملحق الذي تبحث عنه تحديداً؟',
+            ],
+            'gifts_parent' => [
+                'domain'         => 'gifts',
+                'product_type'   => 'هدايا',
+                'is_broad'       => true,
+                'keywords'       => [ 'هديه', 'هدايا', 'gift', 'gifts' ],
+                'narrowing_hint' => 'لمن الهدية وما الميزانية التقريبية المناسبة لك؟',
+            ],
+        ];
+    }
+
+    /**
+     * Qualifier dictionary for specialized child categories & product narrowing.
+     */
+    public static function qualifier_definitions() {
+        return [
+            'طبي'    => [ 'طبي', 'طبيه', 'مريح', 'مريحه', 'تقويمي', 'تقويميه', 'فوم', 'ميموري', 'orthopedic', 'medical', 'memory foam' ],
+            'فندقي'  => [ 'فندقي', 'فندقيه', 'فاخر', 'فاخره', 'قطن', 'قطني', 'قطنيه', 'ساتان', 'hotel', 'luxury' ],
+            'يومي'   => [ 'يومي', 'يوميه', 'عادي', 'عاديه', 'عملي', 'عمليه', 'daily' ],
+            'رياضي'  => [ 'رياضي', 'رياضيه', 'سبورت', 'جري', 'مشي', 'sport', 'sports', 'running' ],
+            'رسمي'   => [ 'رسمي', 'رسميه', 'كلاسيك', 'سهره', 'formal', 'classic' ],
+            'كاجول'  => [ 'كاجول', 'كاجوال', 'casual' ],
+            'صيفي'   => [ 'صيفي', 'صيفيه', 'خفيف', 'خفيفه', 'summer' ],
+            'شتوي'   => [ 'شتوي', 'شتويه', 'ثقيل', 'ثقيله', 'winter' ],
+            'أطفال'  => [ 'اطفال', 'للاطفال', 'اطفالي', 'بيبي', 'kids', 'children' ],
+            'رجالي'  => [ 'رجالي', 'رجاليه', 'للرجال', 'رجال', 'men', 'mens' ],
+            'نسائي'  => [ 'نسائي', 'نسائيه', 'للنساء', 'نساء', 'حريمي', 'بناتي', 'women', 'womens', 'ladies' ],
+            'سفر'    => [ 'سفر', 'للسفر', 'رقبه', 'للرقبه', 'travel', 'neck' ],
+            'ذكية'   => [ 'ذكيه', 'سمارت', 'smart' ],
+        ];
+    }
+
+    /**
+     * Generate Arabic morphological variants (al- prefix, feminine/plural stems) for a token.
+     *
+     * @return string[]
+     */
+    public static function stem_variants( $token ) {
+        $t = self::normalize_ar( $token );
+        if ( '' === $t ) {
+            return [];
+        }
+        $variants = [ $t ];
+
+        // Strip common prefixes (ال, لل, وال, بال) safely when word remains >= 2 chars.
+        $base = $t;
+        foreach ( [ 'وال', 'بال', 'كال', 'فال', 'لل', 'ال' ] as $pref ) {
+            if ( 0 === strpos( $base, $pref ) && self::str_len( $base ) > self::str_len( $pref ) + 1 ) {
+                $stripped = substr( $base, strlen( $pref ) );
+                if ( '' !== $stripped ) {
+                    $variants[] = $stripped;
+                    $base = $stripped;
+                }
+                break;
+            }
+        }
+
+        // Handle feminine singular ("ه") <-> plural ("ات"): مخده <-> مخدات, بطانيه <-> بطانيات
+        foreach ( array_unique( $variants ) as $v ) {
+            $len = self::str_len( $v );
+            if ( $len >= 3 && self::ends_with( $v, 'ه' ) ) {
+                $stem = self::mb_sub( $v, 0, $len - 1 );
+                $variants[] = $stem;
+                $variants[] = $stem . 'ات';
+            }
+            if ( $len >= 4 && self::ends_with( $v, 'ات' ) ) {
+                $stem = self::mb_sub( $v, 0, $len - 2 );
+                $variants[] = $stem;
+                $variants[] = $stem . 'ه';
+            }
+            // Broken plural patterns covered lightly: وسائد -> وساد/وساده, شراشف -> شرشف, حقائب -> حقيبه
+            $irregular = [
+                'وسائد' => [ 'وساد', 'وساده', 'مخده', 'مخدات' ],
+                'وسايد' => [ 'وساد', 'وساده', 'مخده', 'مخدات' ],
+                'وساده' => [ 'وسائد', 'وسايد', 'مخده', 'مخدات' ],
+                'شراشف' => [ 'شرشف', 'ملايه', 'ملايات' ],
+                'شرشف'  => [ 'شراشف', 'ملايه', 'ملايات' ],
+                'مفارش' => [ 'مفرش', 'لحاف', 'الحفه' ],
+                'مفرش'  => [ 'مفارش', 'لحاف', 'الحفه' ],
+                'الحفه' => [ 'لحاف', 'لحافات' ],
+                'لحاف'  => [ 'الحفه', 'لحافات' ],
+                'حقائب' => [ 'حقيبه', 'شنطه', 'شنط' ],
+                'حقيبه' => [ 'حقائب', 'شنطه', 'شنط' ],
+                'شنط'   => [ 'شنطه', 'حقيبه', 'حقائب' ],
+                'احذيه' => [ 'حذاء', 'جزمه', 'جزم', 'شوز' ],
+                'حذاء'  => [ 'احذيه', 'جزمه', 'جزم', 'شوز' ],
+                'جزم'   => [ 'جزمه', 'حذاء', 'احذيه' ],
+                'عطور'  => [ 'عطر', 'عطورات' ],
+                'عطر'   => [ 'عطور', 'عطورات' ],
+                'فساتين'=> [ 'فستان' ],
+                'فستان' => [ 'فساتين' ],
+                'قمصان' => [ 'قميص' ],
+                'قميص'  => [ 'قمصان' ],
+                'بناطيل'=> [ 'بنطلون', 'بنطلونات' ],
+                'بنطلون'=> [ 'بناطيل', 'بنطلونات' ],
+                'ستائر' => [ 'ستاره', 'ستاير' ],
+                'ستاير' => [ 'ستاره', 'ستائر' ],
+                'ستاره' => [ 'ستائر', 'ستاير' ],
+                'مراتب' => [ 'مرتبه', 'فرشه' ],
+                'مرتبه' => [ 'مراتب', 'فرشه' ],
+            ];
+            if ( isset( $irregular[ $v ] ) ) {
+                $variants = array_merge( $variants, $irregular[ $v ] );
+            }
+        }
+
+        // Remove common plural English 's'
+        if ( preg_match( '/^[a-z]{4,}s$/', $base ) ) {
+            $variants[] = substr( $base, 0, -1 );
+        }
+
+        return array_values( array_unique( array_filter( $variants ) ) );
+    }
+
+    /**
+     * Tokenize text into normalized tokens plus their morphological stems.
+     *
+     * @return string[]
+     */
+    public static function significant_tokens( $norm ) {
+        $stop = [
+            'في', 'من', 'الي', 'علي', 'عن', 'و', 'ال', 'مع', 'ل', 'ام', 'او', 'هل',
+            'اريد', 'ابي', 'ابغي', 'اشتي', 'عايز', 'عوز', 'ممكن', 'عندكم', 'فيه', 'يوجد',
+            'تبيعون', 'متوفر', 'ابحث', 'رابط', 'تصنيف', 'قسم', 'فئه', 'ارسلي', 'ارسل', 'اعطني',
+            'لو', 'سمحت', 'لو سمحت', 'بليز', 'شوف', 'افضل', 'احسن', 'نوع',
+        ];
+        $raw = preg_split( '/\s+/u', self::normalize_ar( $norm ), -1, PREG_SPLIT_NO_EMPTY );
+        $out = [];
+        foreach ( (array) $raw as $tok ) {
+            if ( 0 === strpos( $tok, 'ال' ) && self::str_len( $tok ) > 3 ) {
+                $tok = preg_replace( '/^ال/u', '', $tok );
+            }
+            if ( '' === $tok || in_array( $tok, $stop, true ) || self::str_len( $tok ) < 2 ) {
+                continue;
+            }
+            $out[] = $tok;
+        }
+        return array_values( array_unique( $out ) );
+    }
+
+    /**
+     * Build the full WooCommerce product_cat hierarchy automatically from get_terms().
+     *
+     * @return array<int, array>
+     */
+    public static function build_tree() {
+        if ( ! function_exists( 'get_terms' ) || ! function_exists( 'get_term_link' ) ) {
+            return [];
+        }
+        $terms = get_terms( [
+            'taxonomy'   => 'product_cat',
+            'hide_empty' => false,
+        ] );
+        if ( is_wp_error( $terms ) || ! is_array( $terms ) ) {
+            return [];
+        }
+
+        // Fingerprint to avoid stale cache across unit tests that mutate globals.
+        $sig_parts = [];
+        foreach ( $terms as $t ) {
+            if ( is_object( $t ) && ! empty( $t->term_id ) ) {
+                $sig_parts[] = (int) $t->term_id . ':' . (int) ( $t->parent ?? 0 ) . ':' . (string) ( $t->name ?? '' ) . ':' . (int) ( $t->count ?? 0 );
+            }
+        }
+        $hash = md5( implode( '|', $sig_parts ) );
+        if ( null !== self::$cached_tree && self::$cached_hash === $hash ) {
+            return self::$cached_tree;
+        }
+
+        $raw_map = [];
+        $children_map = [];
+        foreach ( $terms as $t ) {
+            if ( ! is_object( $t ) || empty( $t->term_id ) ) {
+                continue;
+            }
+            $tid = (int) $t->term_id;
+            $slug = (string) ( $t->slug ?? '' );
+            $name_norm = self::normalize_ar( (string) ( $t->name ?? '' ) );
+            if ( 'uncategorized' === $slug || 'غير مصنف' === $name_norm || '' === $name_norm ) {
+                continue;
+            }
+            $pid = (int) ( $t->parent ?? 0 );
+            $raw_map[ $tid ] = $t;
+            if ( $pid > 0 ) {
+                if ( ! isset( $children_map[ $pid ] ) ) {
+                    $children_map[ $pid ] = [];
+                }
+                $children_map[ $pid ][] = $tid;
+            }
+        }
+
+        $nodes = [];
+        foreach ( $raw_map as $tid => $term ) {
+            $link = get_term_link( $term, 'product_cat' );
+            if ( is_wp_error( $link ) || ! is_string( $link ) || '' === trim( $link ) ) {
+                continue;
+            }
+
+            // Build ancestor chain (root -> ... -> immediate parent) safely guarding cycles.
+            $ancestors = [];
+            $seen = [ $tid => true ];
+            $cur_parent = (int) ( $term->parent ?? 0 );
+            while ( $cur_parent > 0 && isset( $raw_map[ $cur_parent ] ) && ! isset( $seen[ $cur_parent ] ) ) {
+                $seen[ $cur_parent ] = true;
+                $p_obj = $raw_map[ $cur_parent ];
+                array_unshift( $ancestors, [
+                    'term_id' => $cur_parent,
+                    'name'    => (string) $p_obj->name,
+                    'slug'    => (string) ( $p_obj->slug ?? '' ),
+                ] );
+                $cur_parent = (int) ( $p_obj->parent ?? 0 );
+            }
+
+            $parent_id   = (int) ( $term->parent ?? 0 );
+            $parent_name = ( $parent_id > 0 && isset( $raw_map[ $parent_id ] ) ) ? (string) $raw_map[ $parent_id ]->name : '';
+            $path_names  = array_map( function( $a ) { return $a['name']; }, $ancestors );
+            $path_names[] = (string) $term->name;
+
+            $name_norm   = self::normalize_ar( (string) $term->name );
+            $tokens      = self::significant_tokens( $name_norm );
+            $stems       = [];
+            foreach ( $tokens as $tk ) {
+                $stems = array_merge( $stems, self::stem_variants( $tk ) );
+            }
+            $stems = array_values( array_unique( $stems ) );
+
+            $nodes[ $tid ] = [
+                'term_id'          => $tid,
+                'term'             => $term,
+                'name'             => (string) $term->name,
+                'name_norm'        => $name_norm,
+                'slug'             => (string) ( $term->slug ?? '' ),
+                'slug_norm'        => self::normalize_ar( str_replace( [ '-', '_' ], ' ', (string) ( $term->slug ?? '' ) ) ),
+                'parent_id'        => $parent_id,
+                'parent_name'      => $parent_name,
+                'ancestors'        => $ancestors,
+                'ancestor_ids'     => array_map( function( $a ) { return (int) $a['term_id']; }, $ancestors ),
+                'children_ids'     => $children_map[ $tid ] ?? [],
+                'depth'            => count( $ancestors ),
+                'path'             => implode( ' ← ', $path_names ),
+                'path_norm'        => self::normalize_ar( implode( ' ', $path_names ) ),
+                'tokens'           => $tokens,
+                'stems'            => $stems,
+                'url'              => esc_url_raw( $link ),
+                'direct_count'     => max( 0, (int) ( $term->count ?? 0 ) ),
+                'available_count'  => null, // lazily verified on high candidates
+                'domain'           => self::infer_domain_from_node( $name_norm, $path_names ),
+            ];
+        }
+
+        self::$cached_tree = $nodes;
+        self::$cached_hash = $hash;
+        return $nodes;
+    }
+
+    /**
+     * Get direct verified child categories of a node (that exist and have valid links/products).
+     *
+     * @return array<int, array>
+     */
+    public static function get_child_categories( $parent_id, $require_available = true ) {
+        $tree = self::build_tree();
+        $parent_id = (int) $parent_id;
+        if ( $parent_id <= 0 || ! isset( $tree[ $parent_id ] ) ) {
+            return [];
+        }
+        $out = [];
+        foreach ( $tree[ $parent_id ]['children_ids'] as $cid ) {
+            if ( ! isset( $tree[ $cid ] ) ) {
+                continue;
+            }
+            if ( $require_available ) {
+                $cnt = self::get_node_available_count( $tree[ $cid ], $tree );
+                if ( $cnt <= 0 ) {
+                    continue;
+                }
+            }
+            $out[] = self::format_public_term( $tree[ $cid ], $tree );
+        }
+        return $out;
+    }
+
+    /**
+     * Get all descendant term IDs of a node (recursive, cycle-safe).
+     *
+     * @return int[]
+     */
+    public static function get_descendant_ids( $parent_id, $tree = null ) {
+        $tree = is_array( $tree ) ? $tree : self::build_tree();
+        $parent_id = (int) $parent_id;
+        $out = [];
+        $queue = $tree[ $parent_id ]['children_ids'] ?? [];
+        $seen = [ $parent_id => true ];
+        while ( ! empty( $queue ) ) {
+            $cid = (int) array_shift( $queue );
+            if ( isset( $seen[ $cid ] ) || ! isset( $tree[ $cid ] ) ) {
+                continue;
+            }
+            $seen[ $cid ] = true;
+            $out[] = $cid;
+            foreach ( $tree[ $cid ]['children_ids'] as $gc ) {
+                $queue[] = $gc;
+            }
+        }
+        return $out;
+    }
+
+    /**
+     * Analyze customer message signals: specific concepts, broad concepts, qualifiers, stems, and gender.
+     */
+    public static function analyze_query( $raw_message, $norm = null, $gender = null, $filters = [] ) {
+        $norm = null === $norm ? self::normalize_ar( $raw_message ) : self::normalize_ar( $norm );
+        $tokens = self::significant_tokens( $norm );
+        $token_stems = [];
+        foreach ( $tokens as $tok ) {
+            $token_stems = array_merge( $token_stems, self::stem_variants( $tok ) );
+        }
+        $token_stems = array_values( array_unique( $token_stems ) );
+
+        $specific_matches = [];
+        $broad_matches    = [];
+
+        foreach ( self::concept_definitions() as $key => $def ) {
+            $best_hit_len = 0;
+            $hit_exact    = false;
+            foreach ( $def['keywords'] as $kw ) {
+                $k = self::normalize_ar( $kw );
+                if ( '' === $k ) continue;
+
+                if ( self::contains_term( $norm, $k ) ) {
+                    $best_hit_len = max( $best_hit_len, self::str_len( $k ) );
+                    $hit_exact = true;
+                } else {
+                    // Check stem & bounded typo tolerance per concept keyword (single words).
+                    if ( false === strpos( $k, ' ' ) ) {
+                        $kw_stems = self::stem_variants( $k );
+                        if ( ! empty( array_intersect( $token_stems, $kw_stems ) ) ) {
+                            $best_hit_len = max( $best_hit_len, self::str_len( $k ) );
+                        } elseif ( self::fuzzy_token_matches( $tokens, $k ) ) {
+                            $best_hit_len = max( $best_hit_len, max( 2, self::str_len( $k ) - 1 ) );
+                        }
+                    }
+                }
+            }
+
+            if ( $best_hit_len > 0 ) {
+                $entry = [
+                    'concept_key'    => $key,
+                    'domain'         => $def['domain'],
+                    'product_type'   => $def['product_type'],
+                    'is_broad'       => ! empty( $def['is_broad'] ),
+                    'keywords'       => $def['keywords'],
+                    'narrowing_hint' => $def['narrowing_hint'],
+                    'score'          => $best_hit_len + ( $hit_exact ? 5 : 0 ) + ( empty( $def['is_broad'] ) ? 10 : 0 ),
+                ];
+                if ( ! empty( $def['is_broad'] ) ) {
+                    $broad_matches[] = $entry;
+                } else {
+                    $specific_matches[] = $entry;
+                }
+            }
+        }
+
+        usort( $specific_matches, function( $a, $b ) { return $b['score'] <=> $a['score']; } );
+        usort( $broad_matches, function( $a, $b ) { return $b['score'] <=> $a['score']; } );
+
+        // Primary concept: specific sub-concept ALWAYS takes precedence over broad parent when present!
+        $primary = ! empty( $specific_matches ) ? $specific_matches[0] : ( ! empty( $broad_matches ) ? $broad_matches[0] : null );
+
+        // Collect all active qualifiers from message + gender + filters['style']
+        $qualifiers = [];
+        if ( ! empty( $filters['style'] ) ) {
+            $qualifiers[] = (string) $filters['style'];
+        }
+        if ( null !== $gender && '' !== $gender ) {
+            $qualifiers[] = (string) $gender;
+        }
+        foreach ( self::qualifier_definitions() as $q_canon => $q_aliases ) {
+            foreach ( $q_aliases as $qa ) {
+                $qn = self::normalize_ar( $qa );
+                if ( self::contains_term( $norm, $qn ) || ! empty( array_intersect( $token_stems, self::stem_variants( $qn ) ) ) ) {
+                    if ( ! in_array( $q_canon, $qualifiers, true ) ) {
+                        $qualifiers[] = $q_canon;
+                    }
+                    break;
+                }
+            }
+        }
+
+        return [
+            'norm'             => $norm,
+            'tokens'           => $tokens,
+            'stems'            => $token_stems,
+            'primary_concept'  => $primary,
+            'specific_matches' => $specific_matches,
+            'broad_matches'    => $broad_matches,
+            'has_specific'     => ! empty( $specific_matches ),
+            'qualifiers'       => array_values( array_unique( $qualifiers ) ),
+        ];
+    }
+
+    /**
+     * Resolve the best WooCommerce category node according to strict 4-tier priority rules:
+     *   1. Specific child / sub-category matching user intent (and active parent context if narrowing)
+     *   2. Deeper specialized sub-category matching qualifiers (e.g. "مخدات طبية")
+     *      (or flag ambiguity if multiple close sub-categories exist)
+     *   3. Parent category when no specialized child exists in store
+     *   4. None -> caller proceeds to direct product search / honest clarification
+     *
+     * @return array{
+     *   status: string, // 'resolved'|'ambiguous'|'none'
+     *   term: array|null,
+     *   candidates: array,
+     *   analysis: array,
+     *   matched_qualifier_category: bool,
+     *   fallback_to_parent: bool
+     * }
+     */
+    public static function resolve_hierarchical( $raw_message, $active_context = [], $gender = null, $filters = [] ) {
+        $tree = self::build_tree();
+        $analysis = self::analyze_query( $raw_message, null, $gender, $filters );
+
+        if ( empty( $tree ) ) {
+            return [
+                'status'                     => 'none',
+                'term'                       => null,
+                'candidates'                 => [],
+                'analysis'                   => $analysis,
+                'matched_qualifier_category' => false,
+                'fallback_to_parent'         => false,
+            ];
+        }
+
+        $active_cat_id    = (int) ( $active_context['category_id'] ?? 0 );
+        $active_parent_id = (int) ( $active_context['parent_category_id'] ?? 0 );
+        $primary          = $analysis['primary_concept'];
+        $qualifiers       = $analysis['qualifiers'];
+        $tokens           = $analysis['tokens'];
+        $stems            = $analysis['stems'];
+        $norm             = $analysis['norm'];
+
+        // Collect keyword pool for primary concept (specific sub-concept OR broad parent).
+        $concept_stems = [];
+        if ( null !== $primary ) {
+            foreach ( $primary['keywords'] as $kw ) {
+                $kn = self::normalize_ar( $kw );
+                if ( '' !== $kn ) {
+                    $concept_stems[] = $kn;
+                    if ( false === strpos( $kn, ' ' ) ) {
+                        $concept_stems = array_merge( $concept_stems, self::stem_variants( $kn ) );
+                    }
+                }
+            }
+            $concept_stems = array_values( array_unique( $concept_stems ) );
+        }
+
+        $scored = [];
+        foreach ( $tree as $tid => $node ) {
+            $score = 0;
+            $direct_node_hit = false;
+            $matched_qual_on_node = false;
+            $broad_parent_fallback_hit = false;
+
+            $node_name = $node['name_norm'];
+            $node_slug = $node['slug_norm'];
+
+            // A) Exact full-name or full-phrase match on node name
+            if ( '' !== $norm && ( $node_name === $norm || $node_slug === $norm ) ) {
+                $score += 340;
+                $direct_node_hit = true;
+            } elseif ( '' !== $norm && self::contains_term( $norm, $node_name ) ) {
+                $score += 240;
+                $direct_node_hit = true;
+            }
+
+            // B) Morphological / token / fuzzy match directly against this node's own name & slug
+            if ( ! empty( $tokens ) && ! empty( $node['stems'] ) ) {
+                $non_generic_node_stems = array_diff( $node['stems'], [ 'رجالي', 'نسائي', 'اطفال', 'للجنسين', 'متجر', 'قسم', 'تصنيف' ] );
+                $stem_overlap = array_intersect( $stems, $non_generic_node_stems );
+                if ( ! empty( $stem_overlap ) ) {
+                    $coverage = count( $stem_overlap ) / max( 1, count( $node['tokens'] ) );
+                    $score += (int) round( 180 + ( 80 * min( 1.0, $coverage ) ) );
+                    $direct_node_hit = true;
+                } else {
+                    // Check bounded typo tolerance between user tokens and node tokens
+                    foreach ( $node['tokens'] as $nt ) {
+                        if ( self::str_len( $nt ) >= 4 && self::fuzzy_token_matches( $tokens, $nt ) ) {
+                            $score += 145;
+                            $direct_node_hit = true;
+                            break;
+                        }
+                    }
+                }
+            }
+
+            // C) Concept match (synonyms + dialects):
+            // Distinguish direct node concept match vs broad parent domain fallback!
+            if ( ! empty( $concept_stems ) ) {
+                $node_matches_concept = false;
+                if ( in_array( $node_name, $concept_stems, true ) ) {
+                    $node_matches_concept = true;
+                    $score += 240;
+                    $direct_node_hit = true;
+                } elseif ( ! empty( array_intersect( $node['stems'], $concept_stems ) ) ) {
+                    $node_matches_concept = true;
+                    $score += 210;
+                    $direct_node_hit = true;
+                } else {
+                    foreach ( $concept_stems as $cs ) {
+                        if ( false !== strpos( $cs, ' ' ) && self::contains_term( $node_name, $cs ) ) {
+                            $node_matches_concept = true;
+                            $score += 205;
+                            $direct_node_hit = true;
+                            break;
+                        }
+                    }
+                }
+
+                // If the user asked for a specific sub-item (e.g. "مخدة") which belongs to domain "bedding",
+                // give the root/broad domain parent ("المفروشات") a modest fallback score ONLY (95),
+                // NEVER the 240+ score of a matching child!
+                if ( ! $node_matches_concept && null !== $primary && ! empty( $primary['domain'] ) ) {
+                    if ( $node['domain'] === $primary['domain'] && 0 === $node['depth'] ) {
+                        $score += 95;
+                        $broad_parent_fallback_hit = true;
+                    }
+                }
+            }
+
+            // D) Qualifier matching (e.g. "طبي" on "مخدات طبية", or "رجالي" on "أحذية رجالية")
+            if ( ! empty( $qualifiers ) ) {
+                $qual_aliases_map = self::qualifier_definitions();
+                foreach ( $qualifiers as $q ) {
+                    if ( 'رجالي' === $q || 'نسائي' === $q || 'أطفال' === $q ) {
+                        continue; // Gender scored with strict guard below
+                    }
+                    $q_list = $qual_aliases_map[ $q ] ?? [ $q ];
+                    $q_stems = [];
+                    foreach ( $q_list as $qa ) {
+                        $q_stems = array_merge( $q_stems, self::stem_variants( $qa ) );
+                    }
+                    if ( ! empty( array_intersect( $node['stems'], array_unique( $q_stems ) ) ) || self::contains_term( $node_name, self::normalize_ar( $q ) ) ) {
+                        // Reward qualifier ONLY strongly when node also shares the domain/concept or is under an active matching ancestor
+                        if ( $direct_node_hit || ( null !== $primary && $node['domain'] === $primary['domain'] ) || ( $active_cat_id > 0 && in_array( $active_cat_id, $node['ancestor_ids'], true ) ) ) {
+                            $score += 185;
+                            $matched_qual_on_node = true;
+                        } else {
+                            // Weak standalone qualifier match without noun context
+                            $score += 65;
+                        }
+                    }
+                }
+            }
+
+            // If user requested a specific sub-category explicitly AND this node is just an ancestor
+            // of another matching node (or broad parent), do NOT let the broad parent steal depth bonuses.
+            if ( $score <= 0 ) {
+                continue;
+            }
+
+            // E) Gender scoring & opposite-gender guard
+            $node_gender = self::extract_node_gender( $node_name . ' ' . $node_slug );
+            if ( null !== $gender ) {
+                if ( $node_gender === $gender ) {
+                    $score += 125;
+                } elseif ( null !== $node_gender && 'للجنسين' !== $node_gender && $node_gender !== $gender ) {
+                    $score -= 500;
+                }
+            } elseif ( null !== $node_gender ) {
+                // User didn't mention gender: prefer non-gendered parent/sub-category slightly over a gendered one
+                $score -= 20;
+            }
+
+            // F) Hierarchical depth & active context narrowing bonus
+            if ( $direct_node_hit ) {
+                if ( $node['depth'] > 0 ) {
+                    // Deeper specialized categories beat broad parents when they directly match
+                    $score += ( 40 * min( 3, $node['depth'] ) );
+                }
+                // Context narrowing boost: e.g. previous turn was "المفروشات" (60) and now customer says "مخدات"
+                if ( $active_cat_id > 0 && in_array( $active_cat_id, $node['ancestor_ids'], true ) ) {
+                    $score += 115;
+                } elseif ( $active_parent_id > 0 && in_array( $active_parent_id, $node['ancestor_ids'], true ) ) {
+                    $score += 55;
+                }
+            }
+
+            // Penalize if customer asked a broad parent term ONLY (e.g. "هل عندكم مفروشات؟") and node is a child
+            // that didn't match the broad parent word directly
+            if ( null !== $primary && ! empty( $primary['is_broad'] ) && ! $direct_node_hit && $node['depth'] > 0 ) {
+                $score -= 60;
+            }
+
+            if ( $score < self::MIN_CONFIDENCE_SCORE ) {
+                continue;
+            }
+
+            // Verify node actually has published in-stock products (directly or in descendants)
+            $avail = self::get_node_available_count( $node, $tree );
+            if ( $avail <= 0 ) {
+                continue;
+            }
+
+            $scored[] = [
+                'node'                 => $node,
+                'score'                => $score,
+                'avail'                => $avail,
+                'direct_node_hit'      => $direct_node_hit,
+                'matched_qualifier'    => $matched_qual_on_node,
+                'broad_parent_fallback'=> $broad_parent_fallback_hit,
+            ];
+        }
+
+        if ( empty( $scored ) ) {
+            return [
+                'status'                     => 'none',
+                'term'                       => null,
+                'candidates'                 => [],
+                'analysis'                   => $analysis,
+                'matched_qualifier_category' => false,
+                'fallback_to_parent'         => false,
+            ];
+        }
+
+        usort( $scored, function( $a, $b ) {
+            if ( $a['score'] !== $b['score'] ) {
+                return $b['score'] <=> $a['score'];
+            }
+            if ( $a['node']['depth'] !== $b['node']['depth'] ) {
+                return $b['node']['depth'] <=> $a['node']['depth'];
+            }
+            return $b['avail'] <=> $a['avail'];
+        } );
+
+        $top = $scored[0];
+
+        // Ambiguity Check: Multiple distinct, closely scored categories where neither is an ancestor of the other
+        $close_competitors = [ $top ];
+        foreach ( array_slice( $scored, 1, 5 ) as $cand ) {
+            if ( ( $top['score'] - $cand['score'] ) <= self::AMBIGUITY_MARGIN ) {
+                $tid_a = (int) $top['node']['term_id'];
+                $tid_b = (int) $cand['node']['term_id'];
+                $is_parent_child = in_array( $tid_a, $cand['node']['ancestor_ids'], true )
+                    || in_array( $tid_b, $top['node']['ancestor_ids'], true );
+                if ( ! $is_parent_child ) {
+                    $close_competitors[] = $cand;
+                }
+            }
+        }
+
+        // Only trigger ambiguity when there are 2+ sibling/overlapping candidates AND top didn't win by exact full name match
+        $top_exact_full = ( $top['node']['name_norm'] === $norm );
+        if ( count( $close_competitors ) >= 2 && ! $top_exact_full ) {
+            $formatted_cands = [];
+            foreach ( array_slice( $close_competitors, 0, 4 ) as $c ) {
+                $formatted_cands[] = self::format_public_term( $c['node'], $tree );
+            }
+            return [
+                'status'                     => 'ambiguous',
+                'term'                       => self::format_public_term( $top['node'], $tree ),
+                'candidates'                 => $formatted_cands,
+                'analysis'                   => $analysis,
+                'matched_qualifier_category' => false,
+                'fallback_to_parent'         => false,
+            ];
+        }
+
+        return [
+            'status'                     => 'resolved',
+            'term'                       => self::format_public_term( $top['node'], $tree ),
+            'candidates'                 => [ self::format_public_term( $top['node'], $tree ) ],
+            'analysis'                   => $analysis,
+            'matched_qualifier_category' => ! empty( $top['matched_qualifier'] ),
+            'fallback_to_parent'         => ! empty( $top['broad_parent_fallback'] ),
+        ];
+    }
+
+    /**
+     * Format a tree node into the unified public term metadata array.
+     */
+    public static function format_public_term( $node, $tree = null ) {
+        $tree = is_array( $tree ) ? $tree : self::build_tree();
+        $avail = self::get_node_available_count( $node, $tree );
+        $children = [];
+        foreach ( $node['children_ids'] as $cid ) {
+            if ( isset( $tree[ $cid ] ) && self::get_node_available_count( $tree[ $cid ], $tree ) > 0 ) {
+                $children[] = [
+                    'term_id' => (int) $tree[ $cid ]['term_id'],
+                    'name'    => (string) $tree[ $cid ]['name'],
+                    'url'     => (string) $tree[ $cid ]['url'],
+                ];
+            }
+        }
+        return [
+            'term_id'            => (int) $node['term_id'],
+            'name'               => (string) $node['name'],
+            'slug'               => (string) $node['slug'],
+            'parent_id'          => (int) $node['parent_id'],
+            'parent_name'        => (string) $node['parent_name'],
+            'category_path'      => (string) $node['path'],
+            'category_level'     => (int) $node['depth'],
+            'is_subcategory'     => $node['parent_id'] > 0,
+            'url'                => (string) $node['url'],
+            'product_count'      => $avail,
+            'domain'             => (string) $node['domain'],
+            'child_categories'   => $children,
+        ];
+    }
+
+    /**
+     * Compute real in-stock published product count for a node (including descendants).
+     */
+    public static function get_node_available_count( &$node, $tree ) {
+        if ( null !== $node['available_count'] ) {
+            return (int) $node['available_count'];
+        }
+        $slugs = [ (string) $node['slug'] ];
+        foreach ( self::get_descendant_ids( $node['term_id'], $tree ) as $did ) {
+            if ( ! empty( $tree[ $did ]['slug'] ) ) {
+                $slugs[] = (string) $tree[ $did ]['slug'];
+            }
+        }
+        $slugs = array_values( array_unique( array_filter( $slugs ) ) );
+
+        $available = 0;
+        if ( function_exists( 'wc_get_products' ) && ! empty( $slugs ) ) {
+            $products = wc_get_products( [
+                'status'       => 'publish',
+                'limit'        => 25,
+                'return'       => 'objects',
+                'category'     => $slugs,
+                'stock_status' => 'instock',
+            ] );
+            if ( is_array( $products ) ) {
+                foreach ( $products as $p ) {
+                    if ( ! is_object( $p ) ) continue;
+                    if ( method_exists( $p, 'is_visible' ) && ! $p->is_visible() ) continue;
+                    if ( method_exists( $p, 'is_in_stock' ) && ! $p->is_in_stock() ) continue;
+                    $available++;
+                }
+            }
+        } else {
+            $available = max( 0, (int) $node['direct_count'] );
+        }
+
+        if ( $available <= 0 && (int) $node['direct_count'] > 0 && ! function_exists( 'wc_get_products' ) ) {
+            $available = (int) $node['direct_count'];
+        }
+        $node['available_count'] = $available;
+        return $available;
+    }
+
+    /**
+     * List top-level or active store categories that actually have available products.
+     */
+    public static function get_available_store_categories( $limit = 5 ) {
+        $tree = self::build_tree();
+        $out = [];
+        foreach ( $tree as $node ) {
+            if ( 0 === (int) $node['parent_id'] && self::get_node_available_count( $node, $tree ) > 0 ) {
+                $out[] = (string) $node['name'];
+                if ( count( $out ) >= $limit ) {
+                    break;
+                }
+            }
+        }
+        return $out;
+    }
+
+    // -------------------------------------------------------------------------
+    // Linguistic & Utility Helpers
+    // -------------------------------------------------------------------------
+
+    private static function infer_domain_from_node( $name_norm, $path_names ) {
+        $blob = self::normalize_ar( $name_norm . ' ' . implode( ' ', $path_names ) );
+        foreach ( self::concept_definitions() as $def ) {
+            foreach ( $def['keywords'] as $kw ) {
+                $kn = self::normalize_ar( $kw );
+                if ( '' !== $kn && self::contains_term( $blob, $kn ) ) {
+                    return $def['domain'];
+                }
+            }
+        }
+        return 'general';
+    }
+
+    private static function extract_node_gender( $text ) {
+        $norm = self::normalize_ar( $text );
+        $map = [
+            'رجالي'   => [ 'رجالي', 'رجاليه', 'للرجال', 'رجال', 'men', 'mens' ],
+            'نسائي'   => [ 'نسائي', 'نسائيه', 'للنساء', 'نساء', 'حريمي', 'بناتي', 'women', 'womens', 'ladies' ],
+            'أطفال'   => [ 'اطفال', 'للاطفال', 'بيبي', 'kids', 'children' ],
+            'للجنسين' => [ 'للجنسين', 'unisex' ],
+        ];
+        foreach ( $map as $g => $aliases ) {
+            foreach ( $aliases as $a ) {
+                if ( self::contains_term( $norm, self::normalize_ar( $a ) ) ) {
+                    return $g;
+                }
+            }
+        }
+        return null;
+    }
+
+    private static function fuzzy_token_matches( $tokens, $target ) {
+        $target = self::normalize_ar( $target );
+        $t_len = self::str_len( $target );
+        if ( $t_len < 4 ) {
+            return false;
+        }
+        $max_dist = $t_len >= 7 ? 2 : 1;
+        foreach ( $tokens as $tok ) {
+            $len = self::str_len( $tok );
+            if ( $len < 4 || abs( $len - $t_len ) > $max_dist ) {
+                continue;
+            }
+            if ( self::utf8_levenshtein( $tok, $target ) <= $max_dist ) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /**
+     * UTF-8 character-level Levenshtein distance (safe for multi-byte Arabic characters).
+     */
+    public static function utf8_levenshtein( $a, $b ) {
+        $chars_a = preg_split( '//u', (string) $a, -1, PREG_SPLIT_NO_EMPTY );
+        $chars_b = preg_split( '//u', (string) $b, -1, PREG_SPLIT_NO_EMPTY );
+        $len_a = count( $chars_a );
+        $len_b = count( $chars_b );
+        if ( 0 === $len_a ) return $len_b;
+        if ( 0 === $len_b ) return $len_a;
+
+        $prev = range( 0, $len_b );
+        for ( $i = 1; $i <= $len_a; $i++ ) {
+            $curr = [ $i ];
+            for ( $j = 1; $j <= $len_b; $j++ ) {
+                $cost = ( $chars_a[ $i - 1 ] === $chars_b[ $j - 1 ] ) ? 0 : 1;
+                $curr[ $j ] = min(
+                    $curr[ $j - 1 ] + 1,
+                    $prev[ $j ] + 1,
+                    $prev[ $j - 1 ] + $cost
+                );
+            }
+            $prev = $curr;
+        }
+        return (int) $prev[ $len_b ];
+    }
+
+    public static function contains_term( $haystack, $needle ) {
+        if ( '' === $haystack || '' === $needle ) {
+            return false;
+        }
+        $escaped = preg_quote( $needle, '/' );
+        return (bool) preg_match( '/(?:^|\s)(?:ال|لل|وال|بال)?' . $escaped . '(?:\s|$)/u', $haystack );
+    }
+
+    public static function str_len( $s ) {
+        return function_exists( 'mb_strlen' ) ? mb_strlen( (string) $s, 'UTF-8' ) : strlen( (string) $s );
+    }
+
+    private static function ends_with( $haystack, $suffix ) {
+        $hlen = self::str_len( $haystack );
+        $slen = self::str_len( $suffix );
+        if ( $slen > $hlen ) return false;
+        return self::mb_sub( $haystack, $hlen - $slen, $slen ) === $suffix;
+    }
+
+    private static function mb_sub( $s, $start, $len ) {
+        return function_exists( 'mb_substr' ) ? mb_substr( (string) $s, $start, $len, 'UTF-8' ) : substr( (string) $s, $start, $len );
+    }
+}

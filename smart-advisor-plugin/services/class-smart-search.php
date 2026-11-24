@@ -357,8 +357,10 @@ class Service_Smart_Search {
             $map = [
                 'رياضي'     => [ 'رياضي', 'رياضيه', 'رياضية', 'سبورت', 'جري', 'مشي', 'sport', 'sports', 'running' ],
                 'رسمي'      => [ 'رسمي', 'رسميه', 'رسمية', 'كلاسيك', 'سهره', 'سهرة', 'formal', 'classic' ],
-                'كاجول'     => [ 'كاجول', 'كاجوال', 'يومي', 'عملي', 'casual' ],
-                'طبي'       => [ 'طبي', 'طبيه', 'طبية', 'مريح', 'مريحه', 'مريحة', 'orthopedic', 'comfort' ],
+                'كاجول'     => [ 'كاجول', 'كاجوال', 'يومي', 'يوميه', 'يومية', 'عملي', 'عمليه', 'casual', 'daily' ],
+                'طبي'       => [ 'طبي', 'طبيه', 'طبية', 'مريح', 'مريحه', 'مريحة', 'تقويمي', 'فوم', 'ميموري', 'orthopedic', 'comfort', 'memory foam' ],
+                'فندقي'     => [ 'فندقي', 'فندقيه', 'فندقية', 'فاخر', 'فاخره', 'hotel', 'luxury' ],
+                'قطن'       => [ 'قطن', 'قطني', 'قطنيه', 'قطنية', 'cotton' ],
                 'صيفي'      => [ 'صيفي', 'صيفيه', 'صيفية', 'summer' ],
                 'شتوي'      => [ 'شتوي', 'شتويه', 'شتوية', 'winter' ],
                 'شرقي'      => [ 'شرقي', 'شرقيه', 'شرقية', 'عود', 'عنبر', 'مسك', 'oriental' ],
@@ -741,7 +743,7 @@ class Service_Smart_Search {
         $needle = trim( (string) $needle );
         if ( $needle === '' ) return [];
         $limit = max( 1, min( 30, absint( $limit ) ) );
-        $ids = get_posts( [
+        $ids = function_exists( 'get_posts' ) ? get_posts( [
             'post_type'      => 'product',
             'post_status'    => 'publish',
             'posts_per_page' => $limit * 3,
@@ -750,13 +752,47 @@ class Service_Smart_Search {
             's'              => $needle,
             'orderby'        => 'date',
             'order'          => 'DESC',
-        ] );
+        ] ) : [];
         if ( ! is_array( $ids ) ) $ids = [];
+
         $enriched = [];
         foreach ( array_unique( array_map( 'intval', $ids ) ) as $id ) {
             $wc = wc_get_product( $id );
             if ( $wc ) $enriched[] = self::enrich_product( $wc );
         }
+
+        // Arabic stem-aware fallback across in-stock WooCommerce products if WP LIKE 's' missed plural/singular inflections
+        if ( empty( $enriched ) && function_exists( 'wc_get_products' ) ) {
+            $variants = [ self::normalize_string( $needle ) ];
+            if ( class_exists( 'SA_Taxonomy_Tree_Resolver' ) ) {
+                foreach ( preg_split( '/\s+/u', SA_Taxonomy_Tree_Resolver::normalize_ar( $needle ), -1, PREG_SPLIT_NO_EMPTY ) as $tk ) {
+                    $variants = array_merge( $variants, SA_Taxonomy_Tree_Resolver::stem_variants( $tk ) );
+                }
+            }
+            $variants = array_values( array_unique( array_filter( $variants, function( $v ) {
+                return self::string_length( $v ) >= 3;
+            } ) ) );
+            if ( ! empty( $variants ) ) {
+                $pool = wc_get_products( [
+                    'status'       => 'publish',
+                    'limit'        => 40,
+                    'return'       => 'objects',
+                    'stock_status' => 'instock',
+                ] );
+                foreach ( (array) $pool as $wc ) {
+                    if ( ! is_object( $wc ) ) continue;
+                    $item = self::enrich_product( $wc );
+                    $blob = self::product_search_blob( $item );
+                    foreach ( $variants as $v ) {
+                        if ( false !== strpos( $blob, $v ) ) {
+                            $enriched[] = $item;
+                            break;
+                        }
+                    }
+                }
+            }
+        }
+
         $enriched = array_values( array_filter( $enriched, function( $p ) {
             $price = (float) ( $p['price_numeric'] ?? 0 );
             return ! empty( $p['is_visible'] )

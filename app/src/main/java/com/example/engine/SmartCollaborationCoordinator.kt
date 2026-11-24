@@ -131,7 +131,13 @@ class SmartCollaborationCoordinator(
         val traceId: String = "",
         val qualityReport: ReplyQualityReport? = null,
         val qualityGateRetried: Boolean = false,
-        val qualityGateImproved: Boolean = false
+        val qualityGateImproved: Boolean = false,
+        val categoryId: Long? = null,
+        val categoryName: String = "",
+        val categoryUrl: String? = null,
+        val parentCategoryName: String = "",
+        val categoryPath: String = "",
+        val clarificationNeeded: Boolean = false
     )
 
     private data class CollectedToolNote(
@@ -258,11 +264,30 @@ class SmartCollaborationCoordinator(
                 anomalies = listOf(DiagnosticAnomaly.CONTEXT_LOST)
             )
         }
-        val localContextBlock = if (aiSettings.useConversationContext) {
+        val activeSaContext = if (aiSettings.useConversationContext) {
+            conversationMemoryManager.getActiveKnowledgeContext(conversationKey)
+        } else {
+            null
+        }
+        val baseContextBlock = if (aiSettings.useConversationContext) {
             conversationMemoryManager.buildContextSummaryBlock(contextEntity)
         } else {
             ""
         }
+        val activeCategorySummaryLine = activeSaContext?.let { ctx ->
+            val pathOrName = ctx.categoryPath.ifBlank { ctx.categoryName }
+            when {
+                ctx.clarificationNeeded && pathOrName.isBlank() -> "حالة المحادثة: بانتظار توضيح التصنيف من العميل"
+                pathOrName.isNotBlank() -> buildString {
+                    append("التصنيف النشط في المتجر: ").append(pathOrName)
+                    if (ctx.categoryUrl != null) append(" (").append(ctx.categoryUrl).append(')')
+                }
+                else -> ""
+            }
+        }.orEmpty()
+        val localContextBlock = listOf(baseContextBlock, activeCategorySummaryLine)
+            .filter { it.isNotBlank() }
+            .joinToString("\n")
         val pass1SystemPrompt = buildPass1SystemInstruction(
             aiSettings = aiSettings,
             senderName = input.rawTitle.ifBlank { input.senderName },
@@ -348,8 +373,10 @@ class SmartCollaborationCoordinator(
             lastErrorRedacted = pass1Outcome.redactedError ?: ""
         )
 
-        val hasActiveContext = aiSettings.useConversationContext &&
-            conversationMemoryManager.hasActiveContextualHistory(contextEntity, excludeLastUserMessage = true)
+        val hasActiveContext = aiSettings.useConversationContext && (
+            conversationMemoryManager.hasActiveContextualHistory(contextEntity, excludeLastUserMessage = true) ||
+                activeSaContext != null
+            )
         val ununderstoodStatus = detectUnunderstoodStatus(
             decision = decision1,
             userMessage = input.messageText,
@@ -713,17 +740,19 @@ class SmartCollaborationCoordinator(
                         } else {
                             lastFailedKnowledge = knowledge
                             verifiedStoreDataUsed = verifiedStoreDataUsed && false
-                            val errMsg = knowledge.error ?: "لا توجد بيانات مؤكدة من المتجر"
+                            val errMsg = knowledge.suggestedReply.takeIf { knowledge.ok && it.isNotBlank() }
+                                ?: knowledge.error
+                                ?: "لا توجد بيانات مؤكدة من المتجر"
                             if (verifiedDataSnippet.isBlank()) verifiedDataSnippet = errMsg
                             collectedToolNotes += CollectedToolNote(
                                 toolLabel = TOOL_SMART_ADVISOR,
-                                trustLabel = "فشل/لا توجد بيانات مؤكدة",
+                                trustLabel = if (knowledge.ok) "عدم تطابق أو عدم توفر في المتجر" else "فشل/لا توجد بيانات مؤكدة",
                                 query = queryText,
                                 reason = saToolReason,
                                 content = errMsg,
                                 ok = false
                             )
-                            currentDecision = currentDecision.copy(needsHuman = true)
+                            currentDecision = currentDecision.copy(needsHuman = !knowledge.ok)
                         }
                     } else {
                         saToolReason = "Smart Advisor معطّل أو غير مهيأ"
@@ -1029,15 +1058,16 @@ class SmartCollaborationCoordinator(
             }
         }
 
-        // Guard against SA returning 403 / has_verified_data=false even if synthesis repeated a guessed price
+        // Guard against SA returning 403 / has_verified_data=false even if synthesis repeated a guessed price or invented URL
         if (lastFailedKnowledge != null && !verifiedStoreDataUsed) {
             val sanitizedSafe = buildNoVerifiedDataReply(lastFailedKnowledge, currentDecision.reply)
             if (currentDecision.reply.isBlank() ||
-                containsSpeculativePriceOrStock(currentDecision.reply)
+                containsSpeculativePriceOrStock(currentDecision.reply) ||
+                ReplyQualityGuard.collectUngroundedUrls(currentDecision.reply, emptySet(), rejectAnyWhenEmpty = true).isNotEmpty()
             ) {
                 currentDecision = currentDecision.copy(
                     reply = sanitizedSafe,
-                    needsHuman = true
+                    needsHuman = !lastFailedKnowledge.ok
                 )
             }
         } else if (requestsStoreKnowledge(currentDecision) && !saAvailable && currentDecision.reply.isBlank()) {
@@ -1288,7 +1318,13 @@ class SmartCollaborationCoordinator(
             traceId = traceId,
             qualityReport = qualityReport,
             qualityGateRetried = gateOutcome.retried,
-            qualityGateImproved = gateOutcome.improved
+            qualityGateImproved = gateOutcome.improved,
+            categoryId = effectiveVerified?.categoryId ?: parsedKnowledge?.categoryId,
+            categoryName = (effectiveVerified?.categoryName?.ifBlank { parsedKnowledge?.categoryName.orEmpty() }).orEmpty(),
+            categoryUrl = effectiveVerified?.categoryUrl ?: parsedKnowledge?.categoryUrl,
+            parentCategoryName = (effectiveVerified?.parentCategoryName?.ifBlank { parsedKnowledge?.parentCategoryName.orEmpty() }).orEmpty(),
+            categoryPath = (effectiveVerified?.categoryPath?.ifBlank { parsedKnowledge?.categoryPath.orEmpty() }).orEmpty(),
+            clarificationNeeded = effectiveVerified?.clarificationNeeded ?: (parsedKnowledge?.clarificationNeeded == true)
         )
     }
 
@@ -1455,6 +1491,13 @@ class SmartCollaborationCoordinator(
         if (!knowledge.ok) {
             return "تعذر التحقق من بيانات المتجر حالياً، يرجى المحاولة لاحقاً أو انتظار رد خدمة العملاء."
         }
+        val cleanSuggested = knowledge.suggestedReply.trim()
+        if (cleanSuggested.isNotBlank() &&
+            !containsSpeculativePriceOrStock(cleanSuggested) &&
+            ReplyQualityGuard.collectUngroundedUrls(cleanSuggested, emptySet(), rejectAnyWhenEmpty = true).isEmpty()
+        ) {
+            return cleanSuggested
+        }
         if (fallbackFromPass1.isNotBlank() &&
             !containsSpeculativePriceOrStock(fallbackFromPass1)
         ) {
@@ -1468,6 +1511,21 @@ class SmartCollaborationCoordinator(
         return buildString {
             if (k.storeName.isNotBlank()) {
                 append("المتجر: ").append(k.storeName).append('\n')
+            }
+            if (k.categoryPath.isNotBlank()) {
+                append("المسار الهرمي للتصنيف: ").append(k.categoryPath).append('\n')
+            } else if (k.categoryName.isNotBlank()) {
+                val catLine = if (k.parentCategoryName.isNotBlank()) {
+                    "${k.categoryName} (ضمن ${k.parentCategoryName})"
+                } else {
+                    k.categoryName
+                }
+                append("التصنيف المحدد: ").append(catLine).append('\n')
+            }
+            if (k.clarificationNeeded && k.candidateCategories.isNotEmpty()) {
+                append("يتطلب توضيحاً واحداً بين التصنيفات المحتملة: ")
+                    .append(k.candidateCategories.joinToString("، "))
+                    .append('\n')
             }
             if (k.summary.isNotBlank()) append(k.summary).append('\n')
             if (k.facts.isNotEmpty()) {
@@ -1548,10 +1606,11 @@ class SmartCollaborationCoordinator(
             append("\nالتعليمات الصارمة:\n")
             append("- أجب بصيغة JSON صالحة بهذه الحقول: intent, confidence, needs_store_data, store_query, store_intent, needs_webhook_data, webhook_query, webhook_reason, tool_requests, needs_human, reply, account_action, account_action_confirmed, memory_update.\n")
             append("- قيم store_intent المسموحة: product_search, product_details, offers, store_info, store_location, shipping_policy, returns_policy, general.\n")
-            append("- تحقق من سياق المحادثة الحالي أولاً قبل الحكم بعدم الفهم: إذا أرسل العميل رداً قصيراً مرتبطاً بالسؤال أو المنتجات السابقة (مثل: نعم، لا، أكثر، الثاني، قارن، المنعش) فافهمه ضمن السياق وأجب بثقة واضحة.\n")
+            append("- تحقق من سياق المحادثة الحالي أولاً قبل الحكم بعدم الفهم: إذا أرسل العميل رداً قصيراً مرتبطاً بالسؤال أو التصنيف أو المنتجات السابقة (مثل: مخدات، نعم، لا، أكثر، الثاني، طبية، المنعش) فافهمه ضمن السياق وأجب بثقة واضحة.\n")
+            append("- إذا طلب العميل نوع منتج أو تصنيفاً فرعياً أو تصنيفاً رئيسياً، اجعل needs_store_data=true ليتم مطابقته مع شجرة تصنيفات WooCommerce الحقيقية (الرئيسية والفرعية والمتخصصة).\n")
             append("- إذا كانت الرسالة غير مفهومة أو عشوائية أو غامضة بلا دليل كافٍ حتى مع السياق: لا تخمّن نية العميل، ولا تطلب منتجات أو تصنيفات غير مرتبطة (اجعل needs_store_data=false و needs_webhook_data=false)، ولا تعِد إجابة قديمة غير مرتبطة؛ بل أعد intent=\"UNKNOWN_INTENT\" و confidence أقل من 0.45 و reply=\"\".\n")
             append("- يمكنك استدعاء Smart Advisor فقط أو Webhook فقط أو كليهما معاً أو عدم استدعاء أي أداة إذا كانت الرسالة محادثة عامة.\n")
-            append("- لا تخترع أسعاراً أو توفر منتجات أو حالات طلبات؛ إذا احتجت بيانات المتجر اجعل needs_store_data=true، وإذا احتجت النظام الخارجي اجعل needs_webhook_data=true.\n")
+            append("- لا تخترع أسعاراً أو توفر منتجات أو روابط تصنيفات أو حالات طلبات؛ إذا احتجت بيانات المتجر اجعل needs_store_data=true، وإذا احتجت النظام الخارجي اجعل needs_webhook_data=true.\n")
             if (!saAvailable || capabilities?.accountActionsEnabled != true) {
                 append("- إجراءات الحساب غير متاحة حالياً.\n")
             }
@@ -1587,7 +1646,8 @@ class SmartCollaborationCoordinator(
             }
             append("\nتعليمات الصياغة النهائية:\n")
             append("- ميّز بوضوح بين بيانات Smart Advisor المؤكدة من المتجر وبيانات Webhook الخارجي (لا تنسب بيانات Webhook الخارجي كسياسة متجر مؤكدة إذا لم تُؤكد).\n")
-            append("- إذا تعذر استرجاع معلومة مطلوبة أو فشلت أداة، صِغ رداً مهذباً واضحاً دون اختلاق أي رقم أو حالة أو سعر.\n")
+            append("- عند عودة تصنيف أو تصنيف فرعي مؤكد، أرسل رابط التصنيف الموثوق المحدد نفسه واسأل سؤالاً واحداً مناسباً عند الحاجة، ولا تبتكر روابط من عندك أو تكرر صياغة رد سابق.\n")
+            append("- إذا تعذر استرجاع معلومة مطلوبة أو لم يوجد التصنيف أو فشلت أداة، أخبر العميل بوضوح ولباقة دون اختلاق أي رابط أو رقم أو حالة أو سعر.\n")
             if (allowMoreTools && (saAvailable || webhookToolAvailable)) {
                 append("- إذا كنت تحتاج لاستدعاء أداة أخرى مختلفة لم تُستدعَ بعد، يمكنك طلبها، وإلا اكتب الرد النهائي مباشرة.\n")
                 if (webhookToolAvailable && webhookConfig != null) {

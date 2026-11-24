@@ -505,6 +505,52 @@ class Core_Chat_Controller {
             }
         }
 
+        // 6.5) Hierarchical WooCommerce Category & Sub-Category Intent Routing (Site Web Chat).
+        if ( class_exists( 'SA_Category_Intent_Service' ) && SA_Category_Intent_Service::is_available() && '' !== trim( (string) $user_message_only ) ) {
+            $web_active_ctx = is_array( $conversation_state['active_context'] ?? null )
+                ? $conversation_state['active_context']
+                : [];
+            $web_config = class_exists( 'SA_WhatsApp_Settings' ) ? SA_WhatsApp_Settings::get_config() : [];
+            $cat_res = SA_Category_Intent_Service::process_turn( $user_message_only, $web_active_ctx, $web_config );
+            if ( is_array( $cat_res ) && ! empty( $cat_res['handled'] ) ) {
+                $next_active = is_array( $cat_res['active_context'] ?? null )
+                    ? $cat_res['active_context']
+                    : $web_active_ctx;
+                $web_known = is_array( $next_active['filters'] ?? null ) ? $next_active['filters'] : [];
+                if ( ! empty( $next_active['gender'] ) ) {
+                    $web_known['gender'] = $next_active['gender'];
+                }
+                $web_ctx_out = [
+                    'type'  => $next_active['product_type'] ?? ( $known_context['type'] ?? null ),
+                    'known' => $web_known,
+                ];
+                $web_state_out = array_merge( $conversation_state, [
+                    'last_product_ids' => (array) ( $next_active['last_product_ids'] ?? [] ),
+                    'active_context'   => $next_active,
+                ] );
+                $formatted_web_products = ! empty( $cat_res['products'] )
+                    ? self::format_products( array_slice( (array) $cat_res['products'], 0, 3 ) )
+                    : [];
+                return self::chat_response(
+                    (string) ( $cat_res['reply'] ?? '' ),
+                    $formatted_web_products,
+                    $web_ctx_out,
+                    $web_state_out,
+                    [
+                        'intent'               => $cat_res['intent'] ?? null,
+                        'category_id'          => $cat_res['category_id'] ?? null,
+                        'category_name'        => $cat_res['category_name'] ?? null,
+                        'category_url'         => $cat_res['category_url'] ?? null,
+                        'parent_category_id'   => $cat_res['parent_category_id'] ?? null,
+                        'parent_category_name' => $cat_res['parent_category_name'] ?? null,
+                        'category_path'        => $cat_res['category_path'] ?? null,
+                        'category_level'       => (int) ( $cat_res['category_level'] ?? 0 ),
+                        'clarification_needed' => ! empty( $cat_res['clarification_needed'] ),
+                    ]
+                );
+            }
+        }
+
         // 7) Analyze shopping/project/cart intent (existing engine remains unchanged).
         $analysis = Service_Conversation_Analyzer::analyze( $message, $history, $known_context, $conversation_state );
         $context_out = [
@@ -622,14 +668,22 @@ class Core_Chat_Controller {
         return self::chat_response( (string) $reply_text, $final, $context_out, $state_out );
     }
 
-    private static function chat_response( $reply, $products, $context_out, $state_out ) {
+    private static function chat_response( $reply, $products, $context_out, $state_out, $extra = [] ) {
         if ( class_exists( 'SA_Customer_Service_Composer' ) ) $reply = SA_Customer_Service_Composer::style( $reply );
-        return new WP_REST_Response( [
-            'reply'    => (string) $reply,
-            'products' => is_array( $products ) ? $products : [],
-            'known_context' => $context_out,
+        $payload = [
+            'reply'              => (string) $reply,
+            'products'           => is_array( $products ) ? $products : [],
+            'known_context'      => $context_out,
             'conversation_state' => $state_out,
-        ], 200 );
+        ];
+        if ( is_array( $extra ) && ! empty( $extra ) ) {
+            foreach ( $extra as $k => $v ) {
+                if ( ! array_key_exists( $k, $payload ) ) {
+                    $payload[ $k ] = $v;
+                }
+            }
+        }
+        return new WP_REST_Response( $payload, 200 );
     }
 
     private static function format_product_attributes( $attributes ) {

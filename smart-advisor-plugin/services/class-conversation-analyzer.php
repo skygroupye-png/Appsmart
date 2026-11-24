@@ -369,6 +369,12 @@ class Service_Conversation_Analyzer {
         if ( $t_len > 80 ) $term = function_exists( 'mb_substr' ) ? mb_substr( $term, 0, 80, 'UTF-8' ) : substr( $term, 0, 80 );
         $out['cart_plan']['pending_term'] = $term;
 
+        if ( is_array( $input['active_context'] ?? null ) ) {
+            $out['active_context'] = class_exists( 'SA_Category_Intent_Service' )
+                ? SA_Category_Intent_Service::sanitize_context( $input['active_context'] )
+                : $input['active_context'];
+        }
+
         return $out;
     }
 

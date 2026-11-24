@@ -6,8 +6,10 @@ import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.doubleOrNull
+import kotlinx.serialization.json.intOrNull
 import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.longOrNull
 
@@ -27,7 +29,12 @@ object SmartAdvisorResponseParser {
         val intent: String = "general",
         val categoryId: Long? = null,
         val categoryName: String = "",
-        val categoryUrl: String? = null
+        val categoryUrl: String? = null,
+        val parentCategoryId: Long? = null,
+        val parentCategoryName: String = "",
+        val categoryPath: String = "",
+        val categoryLevel: Int = 0,
+        val clarificationNeeded: Boolean = false
     )
 
     private val json = Json { ignoreUnknownKeys = true }
@@ -64,6 +71,18 @@ object SmartAdvisorResponseParser {
             str(root["category_url"]),
             str(dataObj["category_url"])
         ).takeIf { ProductMessage.isValidWebUrl(it) }
+        val parentCategoryId = (root["parent_category_id"] ?: dataObj["parent_category_id"])?.jsonPrimitive?.longOrNull
+        val parentCategoryName = firstNonBlank(
+            str(root["parent_category_name"]),
+            str(dataObj["parent_category_name"])
+        )
+        val categoryPath = firstNonBlank(
+            str(root["category_path"]),
+            str(dataObj["category_path"])
+        )
+        val categoryLevel = (root["category_level"] ?: dataObj["category_level"])?.jsonPrimitive?.intOrNull ?: 0
+        val clarificationNeeded = (root["clarification_needed"] ?: dataObj["clarification_needed"])
+            ?.jsonPrimitive?.booleanOrNull == true
 
         val rawProducts = extractProducts(root, dataObj, storeName)
 
@@ -91,6 +110,11 @@ object SmartAdvisorResponseParser {
             categoryId = categoryId,
             categoryName = categoryName,
             categoryUrl = categoryUrl,
+            parentCategoryId = parentCategoryId,
+            parentCategoryName = parentCategoryName,
+            categoryPath = categoryPath,
+            categoryLevel = categoryLevel,
+            clarificationNeeded = clarificationNeeded,
             selectedProductId = selectedProductId
         )
     }
@@ -101,7 +125,14 @@ object SmartAdvisorResponseParser {
         intent: String = "general",
         summary: String = "",
         categoryUrl: String? = null,
-        selectedProductId: Long? = null
+        selectedProductId: Long? = null,
+        categoryId: Long? = null,
+        categoryName: String = "",
+        parentCategoryId: Long? = null,
+        parentCategoryName: String = "",
+        categoryPath: String = "",
+        categoryLevel: Int = 0,
+        clarificationNeeded: Boolean = false
     ): ParsedPayload {
         val arr = runCatching {
             if (itemsJson.isBlank()) null else json.parseToJsonElement(itemsJson) as? JsonArray
@@ -117,9 +148,14 @@ object SmartAdvisorResponseParser {
             replyText = summary,
             suggestedReply = summary,
             storeName = storeName,
-            categoryId = null,
-            categoryName = "",
+            categoryId = categoryId,
+            categoryName = categoryName,
             categoryUrl = categoryUrl?.takeIf { ProductMessage.isValidWebUrl(it) },
+            parentCategoryId = parentCategoryId,
+            parentCategoryName = parentCategoryName,
+            categoryPath = categoryPath,
+            categoryLevel = categoryLevel,
+            clarificationNeeded = clarificationNeeded,
             selectedProductId = selectedProductId
         )
     }
@@ -133,14 +169,25 @@ object SmartAdvisorResponseParser {
         categoryId: Long? = null,
         categoryName: String = "",
         categoryUrl: String? = null,
+        parentCategoryId: Long? = null,
+        parentCategoryName: String = "",
+        categoryPath: String = "",
+        categoryLevel: Int = 0,
+        clarificationNeeded: Boolean = false,
         selectedProductId: Long? = null
     ): ParsedPayload {
         val normalizedIntent = intent.trim().uppercase()
 
         // 1. Category browse / link MUST never turn into product images.
+        // If clarification is needed without a resolved URL, keep as TEXT_MESSAGE so we don't emit empty link payloads.
         if (normalizedIntent in CATEGORY_INTENTS) {
+            val catResponseType = if (clarificationNeeded && categoryUrl == null) {
+                ResponseType.TEXT_MESSAGE
+            } else {
+                ResponseType.CATEGORY_LINK
+            }
             return ParsedPayload(
-                responseType = ResponseType.CATEGORY_LINK,
+                responseType = catResponseType,
                 products = emptyList(),
                 selectedProduct = null,
                 replyText = replyText,
@@ -149,7 +196,12 @@ object SmartAdvisorResponseParser {
                 intent = intent,
                 categoryId = categoryId,
                 categoryName = categoryName,
-                categoryUrl = categoryUrl
+                categoryUrl = categoryUrl,
+                parentCategoryId = parentCategoryId,
+                parentCategoryName = parentCategoryName,
+                categoryPath = categoryPath,
+                categoryLevel = categoryLevel,
+                clarificationNeeded = clarificationNeeded
             )
         }
 
@@ -165,7 +217,12 @@ object SmartAdvisorResponseParser {
                 intent = intent,
                 categoryId = categoryId,
                 categoryName = categoryName,
-                categoryUrl = categoryUrl
+                categoryUrl = categoryUrl,
+                parentCategoryId = parentCategoryId,
+                parentCategoryName = parentCategoryName,
+                categoryPath = categoryPath,
+                categoryLevel = categoryLevel,
+                clarificationNeeded = clarificationNeeded
             )
         }
 
@@ -184,7 +241,12 @@ object SmartAdvisorResponseParser {
                     intent = intent,
                     categoryId = categoryId,
                     categoryName = categoryName,
-                    categoryUrl = categoryUrl
+                    categoryUrl = categoryUrl,
+                    parentCategoryId = parentCategoryId,
+                    parentCategoryName = parentCategoryName,
+                    categoryPath = categoryPath,
+                    categoryLevel = categoryLevel,
+                    clarificationNeeded = clarificationNeeded
                 )
             }
         }
@@ -204,7 +266,12 @@ object SmartAdvisorResponseParser {
                     intent = intent,
                     categoryId = categoryId,
                     categoryName = categoryName,
-                    categoryUrl = categoryUrl
+                    categoryUrl = categoryUrl,
+                    parentCategoryId = parentCategoryId,
+                    parentCategoryName = parentCategoryName,
+                    categoryPath = categoryPath,
+                    categoryLevel = categoryLevel,
+                    clarificationNeeded = clarificationNeeded
                 )
             }
             val textFallback = replyText.ifBlank { single.buildTextFallbackReply() }
@@ -218,7 +285,12 @@ object SmartAdvisorResponseParser {
                 intent = intent,
                 categoryId = categoryId,
                 categoryName = categoryName,
-                categoryUrl = categoryUrl
+                categoryUrl = categoryUrl,
+                parentCategoryId = parentCategoryId,
+                parentCategoryName = parentCategoryName,
+                categoryPath = categoryPath,
+                categoryLevel = categoryLevel,
+                clarificationNeeded = clarificationNeeded
             )
         }
 
@@ -235,7 +307,12 @@ object SmartAdvisorResponseParser {
                 intent = intent,
                 categoryId = categoryId,
                 categoryName = categoryName,
-                categoryUrl = categoryUrl
+                categoryUrl = categoryUrl,
+                parentCategoryId = parentCategoryId,
+                parentCategoryName = parentCategoryName,
+                categoryPath = categoryPath,
+                categoryLevel = categoryLevel,
+                clarificationNeeded = clarificationNeeded
             )
         }
 
@@ -250,7 +327,12 @@ object SmartAdvisorResponseParser {
             intent = intent,
             categoryId = categoryId,
             categoryName = categoryName,
-            categoryUrl = categoryUrl
+            categoryUrl = categoryUrl,
+            parentCategoryId = parentCategoryId,
+            parentCategoryName = parentCategoryName,
+            categoryPath = categoryPath,
+            categoryLevel = categoryLevel,
+            clarificationNeeded = clarificationNeeded
         )
     }
 

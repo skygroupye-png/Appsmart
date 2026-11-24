@@ -95,9 +95,11 @@ object ReplyQualityGuard {
 
     internal fun collectUngroundedUrls(
         reply: String,
-        allowedUrls: Set<String>
+        allowedUrls: Set<String>,
+        rejectAnyWhenEmpty: Boolean = false
     ): List<String> {
-        if (reply.isBlank() || allowedUrls.isEmpty()) return emptyList()
+        if (reply.isBlank()) return emptyList()
+        if (allowedUrls.isEmpty() && !rejectAnyWhenEmpty) return emptyList()
         return URL_TOKEN_REGEX.findAll(reply)
             .map { it.value }
             .filter { token -> normalizeUrlForComparison(token) !in allowedUrls }
@@ -108,9 +110,11 @@ object ReplyQualityGuard {
     fun sanitizeUngroundedUrls(
         reply: String,
         allowedUrls: Set<String>,
-        fallbackUrl: String? = null
+        fallbackUrl: String? = null,
+        rejectAnyWhenEmpty: Boolean = false
     ): String {
-        if (reply.isBlank() || allowedUrls.isEmpty()) return reply
+        if (reply.isBlank()) return reply
+        if (allowedUrls.isEmpty() && !rejectAnyWhenEmpty) return reply
         val cleanFallback = fallbackUrl?.trim()?.takeIf { it.isNotEmpty() }
         var replacedWithFallback = false
 
@@ -175,18 +179,27 @@ object ReplyQualityGuard {
         }
 
         var working = formatted
+        val upperIntent = saIntent.trim().uppercase()
+        val isCategoryOrClarify = verifiedKnowledge?.clarificationNeeded == true ||
+            upperIntent == "CATEGORY_BROWSE" ||
+            upperIntent == "CATEGORY_LINK"
 
         if (verifiedStoreDataUsed && verifiedKnowledge != null && verifiedKnowledge.hasVerifiedData) {
             val allowedUrls = extractAllowedUrls(verifiedKnowledge, parsedPayload, webhookDataSnippet)
-            val primaryVerifiedUrl = parsedPayload?.categoryUrl
-                ?: verifiedKnowledge.categoryUrl
-                ?: parsedPayload?.products?.firstOrNull()?.productUrl
+            val primaryVerifiedUrl = if (verifiedKnowledge.clarificationNeeded) {
+                null
+            } else {
+                parsedPayload?.categoryUrl
+                    ?: verifiedKnowledge.categoryUrl
+                    ?: parsedPayload?.products?.firstOrNull()?.productUrl
+            }
 
-            if (allowedUrls.isNotEmpty() && collectUngroundedUrls(working, allowedUrls).isNotEmpty()) {
+            if (collectUngroundedUrls(working, allowedUrls, rejectAnyWhenEmpty = isCategoryOrClarify).isNotEmpty()) {
                 val afterUrlSanitize = sanitizeUngroundedUrls(
                     reply = working,
                     allowedUrls = allowedUrls,
-                    fallbackUrl = primaryVerifiedUrl
+                    fallbackUrl = primaryVerifiedUrl,
+                    rejectAnyWhenEmpty = isCategoryOrClarify
                 )
                 if (afterUrlSanitize != working) {
                     repairs += "إزالة أو استبدال رابط غير موثق"
@@ -206,16 +219,29 @@ object ReplyQualityGuard {
                 }
             }
 
-            // Ensure category browse / category link responses never drop the verified WordPress category link
-            val upperIntent = saIntent.trim().uppercase()
-            val catUrl = verifiedKnowledge.categoryUrl?.trim()?.takeIf { it.isNotEmpty() }
-                ?: parsedPayload?.categoryUrl?.trim()?.takeIf { it.isNotEmpty() }
+            // Ensure resolved category browse / category link responses never drop the verified WooCommerce category link.
+            // Skip appending if the turn is asking a clarifying disambiguation question with no chosen category yet.
+            val catUrl = if (verifiedKnowledge.clarificationNeeded) {
+                null
+            } else {
+                verifiedKnowledge.categoryUrl?.trim()?.takeIf { it.isNotEmpty() }
+                    ?: parsedPayload?.categoryUrl?.trim()?.takeIf { it.isNotEmpty() }
+            }
             if ((upperIntent == "CATEGORY_BROWSE" || upperIntent == "CATEGORY_LINK") &&
                 catUrl != null &&
                 !working.contains(catUrl)
             ) {
                 working = "$working\n\nرابط التصنيف الموثوق:\n$catUrl".trim()
                 repairs += "إرفاق رابط التصنيف الموثوق"
+            }
+        } else if (verifiedKnowledge != null && !verifiedKnowledge.hasVerifiedData && verifiedKnowledge.ok && isCategoryOrClarify) {
+            // Non-existent category or unverified browse response must NEVER emit invented links
+            if (collectUngroundedUrls(working, emptySet(), rejectAnyWhenEmpty = true).isNotEmpty()) {
+                val stripped = sanitizeUngroundedUrls(working, emptySet(), fallbackUrl = null, rejectAnyWhenEmpty = true)
+                if (stripped != working) {
+                    repairs += "إزالة رابط غير موجود في المتجر"
+                    working = stripped
+                }
             }
         }
 

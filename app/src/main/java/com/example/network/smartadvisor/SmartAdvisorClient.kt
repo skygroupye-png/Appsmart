@@ -84,7 +84,13 @@ class SmartAdvisorClient internal constructor(
         val productType: String = "",
         val gender: String = "",
         val shownProductIds: List<Long> = emptyList(),
-        val lastProductIds: List<Long> = emptyList()
+        val lastProductIds: List<Long> = emptyList(),
+        val parentCategoryId: Long? = null,
+        val parentCategoryName: String = "",
+        val categoryPath: String = "",
+        val categoryLevel: Int = 0,
+        val conceptKey: String = "",
+        val clarificationNeeded: Boolean = false
     )
 
     data class SaCapabilities(
@@ -135,7 +141,15 @@ class SmartAdvisorClient internal constructor(
         val storeName: String = "",
         val categoryUrl: String? = null,
         val suggestedReply: String = "",
-        val activeContext: SaActiveContext? = null
+        val activeContext: SaActiveContext? = null,
+        val categoryId: Long? = null,
+        val categoryName: String = "",
+        val parentCategoryId: Long? = null,
+        val parentCategoryName: String = "",
+        val categoryPath: String = "",
+        val categoryLevel: Int = 0,
+        val clarificationNeeded: Boolean = false,
+        val candidateCategories: List<String> = emptyList()
     ) {
         fun toParsedPayload(selectedProductId: Long? = null): SmartAdvisorResponseParser.ParsedPayload =
             SmartAdvisorResponseParser.parseKnowledgeItems(
@@ -144,7 +158,14 @@ class SmartAdvisorClient internal constructor(
                 intent = intent,
                 summary = suggestedReply.ifBlank { summary },
                 categoryUrl = categoryUrl,
-                selectedProductId = selectedProductId
+                selectedProductId = selectedProductId,
+                categoryId = categoryId ?: activeContext?.categoryId,
+                categoryName = categoryName.ifBlank { activeContext?.categoryName.orEmpty() },
+                parentCategoryId = parentCategoryId ?: activeContext?.parentCategoryId,
+                parentCategoryName = parentCategoryName.ifBlank { activeContext?.parentCategoryName.orEmpty() },
+                categoryPath = categoryPath.ifBlank { activeContext?.categoryPath.orEmpty() },
+                categoryLevel = if (categoryLevel > 0) categoryLevel else (activeContext?.categoryLevel ?: 0),
+                clarificationNeeded = clarificationNeeded || (activeContext?.clarificationNeeded == true)
             )
     }
 
@@ -552,6 +573,27 @@ class SmartAdvisorClient internal constructor(
                         if (gender != null && baseCtxObj?.containsKey("gender") != true) {
                             put("gender", JsonPrimitive(gender))
                         }
+                        if (activeContext?.parentCategoryId != null && baseCtxObj?.containsKey("parent_category_id") != true) {
+                            put("parent_category_id", JsonPrimitive(activeContext.parentCategoryId))
+                        }
+                        val parentCategoryName = activeContext?.parentCategoryName?.takeIf { it.isNotBlank() }
+                        if (parentCategoryName != null && baseCtxObj?.containsKey("parent_category_name") != true) {
+                            put("parent_category_name", JsonPrimitive(parentCategoryName))
+                        }
+                        val categoryPath = activeContext?.categoryPath?.takeIf { it.isNotBlank() }
+                        if (categoryPath != null && baseCtxObj?.containsKey("category_path") != true) {
+                            put("category_path", JsonPrimitive(categoryPath))
+                        }
+                        if ((activeContext?.categoryLevel ?: 0) > 0 && baseCtxObj?.containsKey("category_level") != true) {
+                            put("category_level", JsonPrimitive(activeContext!!.categoryLevel))
+                        }
+                        val conceptKey = activeContext?.conceptKey?.takeIf { it.isNotBlank() }
+                        if (conceptKey != null && baseCtxObj?.containsKey("concept_key") != true) {
+                            put("concept_key", JsonPrimitive(conceptKey))
+                        }
+                        if (activeContext?.clarificationNeeded == true && baseCtxObj?.containsKey("clarification_needed") != true) {
+                            put("clarification_needed", JsonPrimitive(true))
+                        }
                         if (mergedShownIds.isNotEmpty()) {
                             put(
                                 "shown_product_ids",
@@ -881,14 +923,33 @@ class SmartAdvisorClient internal constructor(
             val categoryUrl = (obj["category_url"] ?: dataObj["category_url"])?.jsonPrimitive?.contentOrNull?.trim()
                 ?.takeIf { it.isNotEmpty() }
             val suggestedReply = (obj["suggested_reply"] ?: dataObj["suggested_reply"])?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
+            val catId = (obj["category_id"] ?: dataObj["category_id"])?.jsonPrimitive?.longOrNull
+            val catName = (obj["category_name"] ?: dataObj["category_name"])?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
+            val parentCatId = (obj["parent_category_id"] ?: dataObj["parent_category_id"])?.jsonPrimitive?.longOrNull
+            val parentCatName = (obj["parent_category_name"] ?: dataObj["parent_category_name"])?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
+            val catPath = (obj["category_path"] ?: dataObj["category_path"])?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
+            val catLevel = (obj["category_level"] ?: dataObj["category_level"])?.jsonPrimitive?.intOrNull ?: 0
+            val clarificationNeeded = (obj["clarification_needed"] ?: dataObj["clarification_needed"])
+                ?.jsonPrimitive?.booleanOrNull == true
+            val candidateCats = ((obj["candidate_categories"] ?: dataObj["candidate_categories"]) as? JsonArray)
+                ?.mapNotNull { el ->
+                    (el as? JsonObject)?.get("name")?.jsonPrimitive?.contentOrNull?.trim()
+                        ?.takeIf { it.isNotEmpty() }
+                }
+                .orEmpty()
             val ctxObj = (obj["active_context"] as? JsonObject) ?: (dataObj["active_context"] as? JsonObject)
             val parsedActiveContext = parseActiveContext(
                 ctxObj = ctxObj,
-                fallbackCatId = (obj["category_id"] ?: dataObj["category_id"])?.jsonPrimitive?.longOrNull,
-                fallbackCatName = (obj["category_name"] ?: dataObj["category_name"])?.jsonPrimitive?.contentOrNull.orEmpty(),
+                fallbackCatId = catId,
+                fallbackCatName = catName,
                 fallbackCatUrl = categoryUrl,
                 fallbackProductType = (obj["product_type"] ?: dataObj["product_type"])?.jsonPrimitive?.contentOrNull.orEmpty(),
-                fallbackGender = (obj["gender"] ?: dataObj["gender"])?.jsonPrimitive?.contentOrNull.orEmpty()
+                fallbackGender = (obj["gender"] ?: dataObj["gender"])?.jsonPrimitive?.contentOrNull.orEmpty(),
+                fallbackParentCatId = parentCatId,
+                fallbackParentCatName = parentCatName,
+                fallbackCategoryPath = catPath,
+                fallbackCategoryLevel = catLevel,
+                fallbackClarificationNeeded = clarificationNeeded
             )
 
             SaKnowledgeResponse(
@@ -902,7 +963,15 @@ class SmartAdvisorClient internal constructor(
                 storeName = storeName,
                 categoryUrl = categoryUrl,
                 suggestedReply = suggestedReply,
-                activeContext = parsedActiveContext
+                activeContext = parsedActiveContext,
+                categoryId = catId,
+                categoryName = catName,
+                parentCategoryId = parentCatId,
+                parentCategoryName = parentCatName,
+                categoryPath = catPath,
+                categoryLevel = catLevel,
+                clarificationNeeded = clarificationNeeded,
+                candidateCategories = candidateCats
             )
         }.getOrElse {
             SaKnowledgeResponse(
@@ -921,7 +990,12 @@ class SmartAdvisorClient internal constructor(
         fallbackCatName: String,
         fallbackCatUrl: String?,
         fallbackProductType: String,
-        fallbackGender: String
+        fallbackGender: String,
+        fallbackParentCatId: Long? = null,
+        fallbackParentCatName: String = "",
+        fallbackCategoryPath: String = "",
+        fallbackCategoryLevel: Int = 0,
+        fallbackClarificationNeeded: Boolean = false
     ): SaActiveContext? {
         val catId = ctxObj?.get("category_id")?.jsonPrimitive?.longOrNull ?: fallbackCatId
         val catName = ctxObj?.get("category_name")?.jsonPrimitive?.contentOrNull?.trim()
@@ -932,6 +1006,15 @@ class SmartAdvisorClient internal constructor(
             ?.takeIf { it.isNotEmpty() } ?: fallbackProductType.trim()
         val gender = ctxObj?.get("gender")?.jsonPrimitive?.contentOrNull?.trim()
             ?.takeIf { it.isNotEmpty() } ?: fallbackGender.trim()
+        val parentCatId = ctxObj?.get("parent_category_id")?.jsonPrimitive?.longOrNull ?: fallbackParentCatId
+        val parentCatName = ctxObj?.get("parent_category_name")?.jsonPrimitive?.contentOrNull?.trim()
+            ?.takeIf { it.isNotEmpty() } ?: fallbackParentCatName.trim()
+        val catPath = ctxObj?.get("category_path")?.jsonPrimitive?.contentOrNull?.trim()
+            ?.takeIf { it.isNotEmpty() } ?: fallbackCategoryPath.trim()
+        val catLevel = ctxObj?.get("category_level")?.jsonPrimitive?.intOrNull ?: fallbackCategoryLevel
+        val conceptKey = ctxObj?.get("concept_key")?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
+        val clarificationNeeded = ctxObj?.get("clarification_needed")?.jsonPrimitive?.booleanOrNull
+            ?: fallbackClarificationNeeded
         val shownIds = (ctxObj?.get("shown_product_ids") as? JsonArray)
             ?.mapNotNull { it.jsonPrimitive.longOrNull }
             .orEmpty()
@@ -939,7 +1022,7 @@ class SmartAdvisorClient internal constructor(
             ?.mapNotNull { it.jsonPrimitive.longOrNull }
             .orEmpty()
 
-        val hasAny = ctxObj != null || catId != null || catName.isNotEmpty() || productType.isNotEmpty() || gender.isNotEmpty()
+        val hasAny = ctxObj != null || catId != null || catName.isNotEmpty() || productType.isNotEmpty() || gender.isNotEmpty() || clarificationNeeded
         if (!hasAny) return null
 
         return SaActiveContext(
@@ -950,7 +1033,13 @@ class SmartAdvisorClient internal constructor(
             productType = productType,
             gender = gender,
             shownProductIds = shownIds,
-            lastProductIds = lastIds
+            lastProductIds = lastIds,
+            parentCategoryId = parentCatId,
+            parentCategoryName = parentCatName,
+            categoryPath = catPath,
+            categoryLevel = catLevel,
+            conceptKey = conceptKey,
+            clarificationNeeded = clarificationNeeded
         )
     }
 

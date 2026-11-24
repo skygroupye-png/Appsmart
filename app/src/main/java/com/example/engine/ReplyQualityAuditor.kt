@@ -81,9 +81,18 @@ object ReplyQualityAuditor {
         }
 
         // 3. Verified WordPress / Webhook grounding
+        val upperIntent = saIntent.trim().uppercase()
+        val isCategoryOrClarify = verifiedKnowledge?.clarificationNeeded == true ||
+            upperIntent == "CATEGORY_BROWSE" ||
+            upperIntent == "CATEGORY_LINK"
+
         if (verifiedStoreDataUsed && verifiedKnowledge != null && verifiedKnowledge.hasVerifiedData && !containsEphemeralLink) {
             val allowedUrls = ReplyQualityGuard.extractAllowedUrls(verifiedKnowledge, parsedPayload, webhookDataSnippet)
-            val ungrounded = ReplyQualityGuard.collectUngroundedUrls(clean, allowedUrls)
+            val ungrounded = ReplyQualityGuard.collectUngroundedUrls(
+                reply = clean,
+                allowedUrls = allowedUrls,
+                rejectAnyWhenEmpty = isCategoryOrClarify
+            )
             if (ungrounded.isNotEmpty()) {
                 score -= 30
                 warnings += "يحتوي على رابط غير موجود في بيانات المتجر الموثقة"
@@ -91,9 +100,12 @@ object ReplyQualityAuditor {
                 passed += "الروابط متطابقة مع بيانات المتجر الموثقة"
             }
 
-            val upperIntent = saIntent.trim().uppercase()
-            val expectedCatUrl = verifiedKnowledge.categoryUrl?.trim()?.takeIf { it.isNotEmpty() }
-                ?: parsedPayload?.categoryUrl?.trim()?.takeIf { it.isNotEmpty() }
+            val expectedCatUrl = if (verifiedKnowledge.clarificationNeeded) {
+                null
+            } else {
+                verifiedKnowledge.categoryUrl?.trim()?.takeIf { it.isNotEmpty() }
+                    ?: parsedPayload?.categoryUrl?.trim()?.takeIf { it.isNotEmpty() }
+            }
             if ((upperIntent == "CATEGORY_BROWSE" || upperIntent == "CATEGORY_LINK") &&
                 expectedCatUrl != null &&
                 !clean.contains(expectedCatUrl)
@@ -101,9 +113,14 @@ object ReplyQualityAuditor {
                 score -= 15
                 warnings += "رابط التصنيف الموثوق مفقود من الرد"
             }
-        } else if (expectedVerifiedDataMissing && SPECULATIVE_PRICE_OR_STOCK.containsMatchIn(clean)) {
-            score -= 25
-            warnings += "ادعاء سعر أو توفر دون بيانات متجر موثقة"
+        } else if (expectedVerifiedDataMissing) {
+            if (isCategoryOrClarify && ReplyQualityGuard.collectUngroundedUrls(clean, emptySet(), rejectAnyWhenEmpty = true).isNotEmpty()) {
+                score -= 30
+                warnings += "يحتوي على رابط تصنيف مخترع غير موجود في المتجر"
+            } else if (SPECULATIVE_PRICE_OR_STOCK.containsMatchIn(clean)) {
+                score -= 25
+                warnings += "ادعاء سعر أو توفر دون بيانات متجر موثقة"
+            }
         }
 
         // 4. Anti-duplication / loop check against recent assistant replies

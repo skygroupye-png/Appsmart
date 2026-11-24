@@ -94,8 +94,10 @@ class SA_Category_Intent_Service {
         return [
             'رياضي'     => [ 'رياضي', 'رياضيه', 'رياضية', 'سبورت', 'جري', 'مشي', 'sport', 'sports', 'running' ],
             'رسمي'      => [ 'رسمي', 'رسميه', 'رسمية', 'كلاسيك', 'سهره', 'سهرة', 'formal', 'classic' ],
-            'كاجول'     => [ 'كاجول', 'كاجوال', 'يومي', 'عملي', 'casual' ],
-            'طبي'       => [ 'طبي', 'طبيه', 'طبية', 'مريح', 'مريحه', 'مريحة', 'orthopedic', 'comfort' ],
+            'كاجول'     => [ 'كاجول', 'كاجوال', 'يومي', 'يوميه', 'يومية', 'عملي', 'عمليه', 'casual', 'daily' ],
+            'طبي'       => [ 'طبي', 'طبيه', 'طبية', 'مريح', 'مريحه', 'مريحة', 'تقويمي', 'تقويميه', 'فوم', 'ميموري', 'ميموري فوم', 'orthopedic', 'comfort', 'memory foam' ],
+            'فندقي'     => [ 'فندقي', 'فندقيه', 'فندقية', 'فاخر', 'فاخره', 'hotel', 'luxury' ],
+            'قطن'       => [ 'قطن', 'قطني', 'قطنيه', 'قطنية', 'cotton' ],
             'صيفي'      => [ 'صيفي', 'صيفيه', 'صيفية', 'summer' ],
             'شتوي'      => [ 'شتوي', 'شتويه', 'شتوية', 'winter' ],
             'شرقي'      => [ 'شرقي', 'شرقيه', 'شرقية', 'عود', 'عنبر', 'مسك', 'oriental' ],
@@ -139,16 +141,25 @@ class SA_Category_Intent_Service {
 
     public static function empty_context() {
         return [
-            'product_type'      => null,
-            'gender'            => null,
-            'category_id'       => null,
-            'category_name'     => null,
-            'category_url'      => null,
-            'domain'            => null,
-            'filters'           => [],
-            'shown_product_ids' => [],
-            'last_product_ids'  => [],
-            'last_intent'       => null,
+            'product_type'         => null,
+            'gender'               => null,
+            'category_id'          => null,
+            'category_name'        => null,
+            'category_url'         => null,
+            'parent_category_id'   => null,
+            'parent_category_name' => null,
+            'category_path'        => null,
+            'category_level'       => 0,
+            'concept_key'          => null,
+            'narrowing_hint'       => null,
+            'ambiguous_candidates' => [],
+            'clarification_needed' => false,
+            'last_reply_hash'      => null,
+            'domain'               => null,
+            'filters'              => [],
+            'shown_product_ids'    => [],
+            'last_product_ids'     => [],
+            'last_intent'          => null,
         ];
     }
 
@@ -158,14 +169,36 @@ class SA_Category_Intent_Service {
             return $empty;
         }
         $out = $empty;
-        foreach ( [ 'product_type', 'gender', 'category_name', 'category_url', 'domain', 'last_intent' ] as $sk ) {
+        foreach ( [ 'product_type', 'gender', 'category_name', 'category_url', 'parent_category_name', 'category_path', 'concept_key', 'narrowing_hint', 'last_reply_hash', 'domain', 'last_intent' ] as $sk ) {
             if ( isset( $ctx[ $sk ] ) && is_scalar( $ctx[ $sk ] ) ) {
                 $val = trim( (string) $ctx[ $sk ] );
                 $out[ $sk ] = '' !== $val ? $val : null;
             }
         }
-        if ( isset( $ctx['category_id'] ) && is_numeric( $ctx['category_id'] ) && (int) $ctx['category_id'] > 0 ) {
-            $out['category_id'] = (int) $ctx['category_id'];
+        foreach ( [ 'category_id', 'parent_category_id' ] as $ik ) {
+            if ( isset( $ctx[ $ik ] ) && is_numeric( $ctx[ $ik ] ) && (int) $ctx[ $ik ] > 0 ) {
+                $out[ $ik ] = (int) $ctx[ $ik ];
+            }
+        }
+        if ( isset( $ctx['category_level'] ) && is_numeric( $ctx['category_level'] ) ) {
+            $out['category_level'] = max( 0, (int) $ctx['category_level'] );
+        }
+        $out['clarification_needed'] = ! empty( $ctx['clarification_needed'] );
+        if ( is_array( $ctx['ambiguous_candidates'] ?? null ) ) {
+            $cands = [];
+            foreach ( array_slice( $ctx['ambiguous_candidates'], 0, 4 ) as $cand ) {
+                if ( is_array( $cand ) && ! empty( $cand['term_id'] ) && ! empty( $cand['name'] ) ) {
+                    $cands[] = [
+                        'term_id'     => (int) $cand['term_id'],
+                        'name'        => (string) $cand['name'],
+                        'parent_id'   => (int) ( $cand['parent_id'] ?? 0 ),
+                        'parent_name' => (string) ( $cand['parent_name'] ?? '' ),
+                        'url'         => (string) ( $cand['url'] ?? '' ),
+                        'domain'      => (string) ( $cand['domain'] ?? 'general' ),
+                    ];
+                }
+            }
+            $out['ambiguous_candidates'] = $cands;
         }
         if ( is_array( $ctx['filters'] ?? null ) ) {
             foreach ( $ctx['filters'] as $fk => $fv ) {
@@ -259,43 +292,82 @@ class SA_Category_Intent_Service {
             return self::handle_product_details_turn( $raw_message, $norm, $ctx );
         }
 
-        // Extract category, gender, and product-level filters from current message.
+        // 4.5) Follow-up selection after an ambiguous multi-category clarification prompt
+        if ( ! empty( $ctx['ambiguous_candidates'] ) ) {
+            $picked_candidate = self::match_ambiguous_candidate( $norm, $ctx['ambiguous_candidates'] );
+            if ( null !== $picked_candidate ) {
+                $next_ctx = self::apply_term_to_context( self::empty_context(), $picked_candidate );
+                $next_ctx['product_type']   = $picked_candidate['name'];
+                $next_ctx['domain']         = $picked_candidate['domain'] ?: 'general';
+                $next_ctx['filters']        = self::extract_filters( $raw_message, $norm );
+                $next_ctx['last_reply_hash'] = $ctx['last_reply_hash'];
+
+                if ( ! empty( $next_ctx['filters'] ) && empty( $picked_candidate['child_categories'] ) ) {
+                    return self::execute_product_search_turn( self::INTENT_PRODUCT_SEARCH, $raw_message, $next_ctx, $config, true );
+                }
+                return self::build_category_browse_result( self::INTENT_CATEGORY_BROWSE, $next_ctx );
+            }
+        }
+
+        // Extract category, gender, and product-level filters using hierarchical taxonomy resolution.
         $extracted = self::extract_signals( $raw_message, $norm, $ctx );
 
-        // 5) Category mentioned in message -> distinguish CATEGORY_BROWSE vs PRODUCT_SEARCH (and switch cleanly).
+        // 4.8) Ambiguous competing sub-categories -> ask 1 clarifying question using real store options only
+        if ( 'ambiguous' === ( $extracted['resolution_status'] ?? '' ) && count( $extracted['candidates'] ?? [] ) >= 2 ) {
+            return self::build_ambiguous_category_result( $extracted['candidates'], $ctx );
+        }
+
+        // 5) Category mentioned in message -> distinguish CATEGORY_BROWSE vs PRODUCT_SEARCH (supporting parent -> sub-category narrowing).
         if ( null !== $extracted['product_type'] || null !== $extracted['resolved_term'] ) {
             $new_type   = $extracted['product_type'] ?: ( $extracted['resolved_term']['name'] ?? null );
             $new_gender = $extracted['gender'];
             $term       = $extracted['resolved_term'];
 
-            // Switch context cleanly whenever product_type or category changes.
-            $same_type = ( null !== $ctx['product_type'] && null !== $new_type && self::normalize_ar( $ctx['product_type'] ) === self::normalize_ar( $new_type ) );
-            $same_cat  = ( null !== $ctx['category_id'] && null !== ( $term['term_id'] ?? null ) && (int) $ctx['category_id'] === (int) $term['term_id'] );
-            $is_switch = ! $same_type && ! $same_cat;
+            $new_cat_id   = isset( $term['term_id'] ) ? (int) $term['term_id'] : null;
+            $prev_cat_id  = isset( $ctx['category_id'] ) ? (int) $ctx['category_id'] : null;
+            $new_domain   = $extracted['domain'] ?: ( $term['domain'] ?? 'general' );
+            $prev_domain  = $ctx['domain'] ?? null;
 
-            // Even if same broad type, changing gender (e.g. رجالي -> نسائي) switches product set.
+            $same_cat = ( null !== $prev_cat_id && null !== $new_cat_id && $prev_cat_id === $new_cat_id );
+            $is_narrowing = false;
+            if ( null !== $prev_cat_id && null !== $new_cat_id && $prev_cat_id !== $new_cat_id ) {
+                // Moving from parent -> child ("مفروشات" -> "مخدات") or sibling refinement within same domain
+                if ( (int) ( $term['parent_id'] ?? 0 ) === $prev_cat_id || ( null !== $prev_domain && $prev_domain === $new_domain ) ) {
+                    $is_narrowing = true;
+                }
+            }
+
+            $same_type = ( null !== $ctx['product_type'] && null !== $new_type && self::normalize_ar( $ctx['product_type'] ) === self::normalize_ar( $new_type ) );
+            $is_switch = ! $same_type && ! $same_cat && ! $is_narrowing;
+
+            // Changing gender (e.g. رجالي -> نسائي) switches product set cleanly.
             if ( null !== $ctx['gender'] && null !== $new_gender && $ctx['gender'] !== $new_gender ) {
                 $is_switch = true;
             }
 
             $next_ctx = $is_switch ? self::empty_context() : $ctx;
-            $next_ctx['product_type']  = $new_type;
-            $next_ctx['gender']        = $new_gender ?: ( $is_switch ? null : $ctx['gender'] );
+            $next_ctx['ambiguous_candidates'] = [];
+            $next_ctx['clarification_needed'] = false;
+            $next_ctx['last_reply_hash']      = $ctx['last_reply_hash'];
+            $next_ctx['product_type']         = $new_type;
+            $next_ctx['gender']               = $new_gender ?: ( $is_switch ? null : $ctx['gender'] );
 
             if ( ! $is_switch && null === $new_gender && null !== $next_ctx['gender'] ) {
-                $preserved_term = self::resolve_category( $new_type, $next_ctx['gender'], $norm );
+                $preserved_term = self::resolve_category( $new_type, $next_ctx['gender'], $norm, $ctx );
                 if ( null !== $preserved_term ) {
                     $term = $preserved_term;
                 }
             }
 
-            $next_ctx['category_id']   = $term['term_id'] ?? null;
-            $next_ctx['category_name'] = $term['name'] ?? null;
-            $next_ctx['category_url']  = $term['url'] ?? null;
-            $next_ctx['domain']        = $extracted['domain'] ?: ( $term['domain'] ?? 'general' );
+            $next_ctx = self::apply_term_to_context( $next_ctx, $term );
+            $next_ctx['domain']         = $new_domain;
+            $next_ctx['concept_key']    = $extracted['concept_key'] ?? null;
+            $next_ctx['narrowing_hint'] = $extracted['narrowing_hint'] ?? null;
 
-            if ( $is_switch ) {
-                $next_ctx['filters']           = $extracted['filters'];
+            if ( $is_switch || $is_narrowing ) {
+                $next_ctx['filters']           = $is_narrowing
+                    ? array_merge( array_diff_key( $ctx['filters'], [ 'style' => true ] ), $extracted['filters'] )
+                    : $extracted['filters'];
                 $next_ctx['shown_product_ids'] = [];
                 $next_ctx['last_product_ids']  = [];
             } else {
@@ -304,11 +376,11 @@ class SA_Category_Intent_Service {
             }
 
             if ( ! empty( $extracted['filters'] ) ) {
-                // Specific product specs provided -> PRODUCT_SEARCH.
+                // Specific product specs or specialized qualifier ("مخدة طبية", "حذاء رياضي", "حذاء رجالي أسود") -> PRODUCT_SEARCH scoped to best term.
                 return self::execute_product_search_turn( self::INTENT_PRODUCT_SEARCH, $raw_message, $next_ctx, $config, true );
             }
 
-            // General category request -> CATEGORY_BROWSE (category link + spec question, NO product list!).
+            // General category or sub-category request -> CATEGORY_BROWSE (real sub-category link + tailored narrowing question, NO product list!).
             return self::build_category_browse_result( self::INTENT_CATEGORY_BROWSE, $next_ctx );
         }
 
@@ -319,18 +391,15 @@ class SA_Category_Intent_Service {
             if ( null !== $extracted['gender'] ) {
                 $next_ctx['gender'] = $extracted['gender'];
                 // Re-resolve gender-specific WooCommerce subcategory if available.
-                $re_term = self::resolve_category( $next_ctx['product_type'] ?? ( $next_ctx['category_name'] ?? '' ), $next_ctx['gender'] );
+                $re_term = self::resolve_category( $next_ctx['product_type'] ?? ( $next_ctx['category_name'] ?? '' ), $next_ctx['gender'], null, $next_ctx );
                 if ( null !== $re_term ) {
-                    $next_ctx['category_id']   = $re_term['term_id'];
-                    $next_ctx['category_name'] = $re_term['name'];
-                    $next_ctx['category_url']  = $re_term['url'];
+                    $next_ctx = self::apply_term_to_context( $next_ctx, $re_term );
                 }
             }
             $next_ctx['filters']           = array_merge( $ctx['filters'], $extracted['filters'] );
             $next_ctx['shown_product_ids'] = []; // Filters changed: start fresh product pagination.
 
             if ( empty( $next_ctx['filters'] ) && $gender_changed && empty( $ctx['last_product_ids'] ) ) {
-                // Only gender was added to a category browse with no product filters yet -> updated category link + ask specs.
                 return self::build_category_browse_result( self::INTENT_CATEGORY_BROWSE, $next_ctx );
             }
 
@@ -348,13 +417,16 @@ class SA_Category_Intent_Service {
             );
         }
 
-        // 8) Non-existent / unverified category or shopping request -> NEVER guess a link; ask 1 clarifying question.
+        // 8) Priority 4: Direct product search fallback when no category fits, otherwise honest clarification (NEVER invent URLs!).
         $shopping_candidate = self::extract_unknown_shopping_candidate( $norm );
-        if ( null !== $shopping_candidate ) {
-            // Before declaring non-existent, check if WooCommerce has published products matching by exact keyword.
-            if ( self::has_direct_product_matches( $shopping_candidate ) ) {
-                return null; // Let legacy/SmartSearch name_contains search handle exact product title queries!
+        $direct_needle = $shopping_candidate ?: self::strip_shopping_lead_words( $norm );
+        if ( '' !== $direct_needle ) {
+            $direct_products = self::find_direct_products_for_unmatched_query( $direct_needle, $raw_message );
+            if ( ! empty( $direct_products ) ) {
+                return self::build_direct_product_fallback_result( $direct_needle, $direct_products, $ctx, $config );
             }
+        }
+        if ( null !== $shopping_candidate ) {
             return self::build_unknown_category_result( $shopping_candidate, $ctx, self::INTENT_CATEGORY_BROWSE );
         }
 
@@ -434,13 +506,44 @@ class SA_Category_Intent_Service {
     // -------------------------------------------------------------------------
 
     public static function extract_signals( $raw_message, $norm = null, $ctx = [] ) {
+        self::ensure_tree_resolver_loaded();
         $norm = null === $norm ? self::normalize_ar( $raw_message ) : $norm;
         $candidate_norm = self::strip_leading_conjunction_if_needed( $norm );
 
         $gender  = self::extract_gender( $candidate_norm );
         $filters = self::extract_filters( $raw_message, $candidate_norm );
 
-        // 1) Try matching canonical category synonyms first.
+        if ( class_exists( 'SA_Taxonomy_Tree_Resolver' ) ) {
+            $res = SA_Taxonomy_Tree_Resolver::resolve_hierarchical( $candidate_norm, $ctx, $gender, $filters );
+            $analysis = $res['analysis'] ?? [];
+            $primary  = $analysis['primary_concept'] ?? null;
+            $term     = $res['term'] ?? null;
+
+            $matched_type   = $primary['product_type'] ?? ( $term['name'] ?? null );
+            $matched_domain = $primary['domain'] ?? ( $term['domain'] ?? null );
+
+            // Fall back cleanly if text matches a term directly without hitting concept lexicon
+            if ( null === $matched_type && null !== $term ) {
+                $matched_type   = $term['name'];
+                $matched_domain = self::infer_domain_from_text( $term['name'] );
+            }
+
+            return [
+                'product_type'               => $matched_type,
+                'domain'                     => $matched_domain,
+                'gender'                     => $gender,
+                'filters'                    => $filters,
+                'resolved_term'              => $term,
+                'resolution_status'          => $res['status'] ?? ( null !== $term ? 'resolved' : 'none' ),
+                'candidates'                 => $res['candidates'] ?? [],
+                'concept_key'                => $primary['concept_key'] ?? null,
+                'narrowing_hint'             => $primary['narrowing_hint'] ?? null,
+                'matched_qualifier_category' => ! empty( $res['matched_qualifier_category'] ),
+                'fallback_to_parent'         => ! empty( $res['fallback_to_parent'] ),
+            ];
+        }
+
+        // Legacy fallback when resolver class is unavailable
         $matched_type   = null;
         $matched_domain = null;
         $best_len       = 0;
@@ -460,21 +563,24 @@ class SA_Category_Intent_Service {
             }
         }
 
-        // 2) Resolve matching WooCommerce product_cat term (even for non-synonym store categories).
-        $resolved_term = self::resolve_category( $matched_type ?: $candidate_norm, $gender, $candidate_norm );
-
-        // If no canonical synonym hit, but an actual WooCommerce product_cat term matched directly in text:
+        $resolved_term = self::resolve_category( $matched_type ?: $candidate_norm, $gender, $candidate_norm, $ctx );
         if ( null === $matched_type && null !== $resolved_term ) {
             $matched_type   = $resolved_term['name'];
             $matched_domain = self::infer_domain_from_text( $resolved_term['name'] );
         }
 
         return [
-            'product_type'  => $matched_type,
-            'domain'        => $matched_domain,
-            'gender'        => $gender,
-            'filters'       => $filters,
-            'resolved_term' => $resolved_term,
+            'product_type'               => $matched_type,
+            'domain'                     => $matched_domain,
+            'gender'                     => $gender,
+            'filters'                    => $filters,
+            'resolved_term'              => $resolved_term,
+            'resolution_status'          => null !== $resolved_term ? 'resolved' : 'none',
+            'candidates'                 => $resolved_term ? [ $resolved_term ] : [],
+            'concept_key'                => null,
+            'narrowing_hint'             => null,
+            'matched_qualifier_category' => false,
+            'fallback_to_parent'         => false,
         ];
     }
 
@@ -595,7 +701,20 @@ class SA_Category_Intent_Service {
      * @param string|null $full_norm
      * @return array|null
      */
-    public static function resolve_category( $query_or_type, $gender = null, $full_norm = null ) {
+    public static function resolve_category( $query_or_type, $gender = null, $full_norm = null, $active_context = [] ) {
+        self::ensure_tree_resolver_loaded();
+        if ( class_exists( 'SA_Taxonomy_Tree_Resolver' ) ) {
+            $hierarchical = SA_Taxonomy_Tree_Resolver::resolve_hierarchical(
+                null !== $full_norm && '' !== trim( (string) $full_norm ) ? $full_norm : $query_or_type,
+                $active_context,
+                $gender,
+                []
+            );
+            if ( ! empty( $hierarchical['term'] ) ) {
+                return $hierarchical['term'];
+            }
+        }
+
         $terms = self::get_all_product_categories();
         if ( empty( $terms ) ) {
             return null;
@@ -819,13 +938,13 @@ class SA_Category_Intent_Service {
                 return self::build_unknown_category_result( $cleaned, $ctx, self::INTENT_CATEGORY_LINK );
             }
 
-            $next_ctx = self::empty_context();
-            $next_ctx['product_type']  = $new_type;
-            $next_ctx['gender']        = $extracted['gender'];
-            $next_ctx['category_id']   = $term['term_id'];
-            $next_ctx['category_name'] = $term['name'];
-            $next_ctx['category_url']  = $term['url'];
-            $next_ctx['domain']        = $extracted['domain'] ?: $term['domain'];
+            $next_ctx = self::apply_term_to_context( self::empty_context(), $term );
+            $next_ctx['product_type']   = $new_type;
+            $next_ctx['gender']         = $extracted['gender'];
+            $next_ctx['domain']         = $extracted['domain'] ?: $term['domain'];
+            $next_ctx['concept_key']    = $extracted['concept_key'] ?? null;
+            $next_ctx['narrowing_hint'] = $extracted['narrowing_hint'] ?? null;
+            $next_ctx['last_reply_hash'] = $ctx['last_reply_hash'] ?? null;
 
             return self::build_category_browse_result( self::INTENT_CATEGORY_LINK, $next_ctx );
         }
@@ -844,18 +963,42 @@ class SA_Category_Intent_Service {
         }
 
         $reply = self::compose_category_reply( $intent, $ctx );
-        $ctx['last_intent'] = $intent;
+        $reply = self::ensure_non_duplicate_reply( $reply, $ctx );
+        $ctx['last_intent']     = $intent;
+        $ctx['last_reply_hash'] = md5( $reply );
 
         return self::make_result( $intent, $reply, $ctx, true );
     }
 
     private static function compose_category_reply( $intent, $ctx ) {
-        $cat_name = (string) ( $ctx['category_name'] ?? 'القسم المطلوب' );
-        $cat_url  = (string) ( $ctx['category_url'] ?? '' );
-        $domain   = (string) ( $ctx['domain'] ?? 'general' );
-        $gender   = (string) ( $ctx['gender'] ?? '' );
+        $cat_name    = (string) ( $ctx['category_name'] ?? 'القسم المطلوب' );
+        $parent_name = (string) ( $ctx['parent_category_name'] ?? '' );
+        $cat_id      = (int) ( $ctx['category_id'] ?? 0 );
+        $cat_url     = (string) ( $ctx['category_url'] ?? '' );
+        $domain      = (string) ( $ctx['domain'] ?? 'general' );
+        $gender      = (string) ( $ctx['gender'] ?? '' );
 
-        $copy = self::domain_copy_profile( $domain, $gender, $cat_name );
+        $display_name = $cat_name;
+        if ( '' !== $parent_name && false === mb_stripos( $cat_name, $parent_name, 0, 'UTF-8' ) ) {
+            $display_name = $cat_name . ' (ضمن ' . $parent_name . ')';
+        }
+
+        $copy = self::domain_copy_profile( $domain, $gender, $display_name );
+
+        // Prefer real child sub-categories question if this category has sub-branches;
+        // otherwise use sub-concept tailored narrowing question (e.g. "هل تفضل مخدة طبية أم فندقية أم للاستخدام اليومي؟").
+        $spec_question = $copy['spec_question'];
+        if ( $cat_id > 0 && class_exists( 'SA_Taxonomy_Tree_Resolver' ) ) {
+            $children = SA_Taxonomy_Tree_Resolver::get_child_categories( $cat_id, true );
+            if ( count( $children ) >= 2 ) {
+                $child_names = array_slice( array_map( function( $c ) { return $c['name']; }, $children ), 0, 3 );
+                $spec_question = 'هل تفضل ' . implode( ' أم ', $child_names ) . '؟';
+            } elseif ( ! empty( $ctx['narrowing_hint'] ) ) {
+                $spec_question = (string) $ctx['narrowing_hint'];
+            }
+        } elseif ( ! empty( $ctx['narrowing_hint'] ) ) {
+            $spec_question = (string) $ctx['narrowing_hint'];
+        }
 
         if ( self::INTENT_CATEGORY_LINK === $intent ) {
             return implode( "\n\n", [
@@ -868,7 +1011,7 @@ class SA_Category_Intent_Service {
         return implode( "\n\n", [
             $copy['greeting'],
             $copy['browse_intro'] . "\n🔗 " . $cat_url,
-            $copy['helper_offer'] . "\n\n" . $copy['spec_question'],
+            $copy['helper_offer'] . "\n\n" . $spec_question,
         ] );
     }
 
@@ -1016,10 +1159,12 @@ class SA_Category_Intent_Service {
             $link_line      = ! empty( $ctx['category_url'] ) ? "\n\n🔗 تصفح كامل قسم {$cat_label}: " . $ctx['category_url'] : '';
             $reply = 'لم أجد حالياً منتجات متوفرة في ' . $cat_label
                 . ( '' !== $filter_summary ? ' مطابقة لـ (' . $filter_summary . ')' : '' )
-                . '. هل ترغب في تجربة لون أو مقاس آخر؟'
+                . '. هل ترغب في تجربة مواصفات أخرى؟'
                 . $link_line;
+            $reply = self::ensure_non_duplicate_reply( $reply, $ctx );
             $ctx['last_product_ids'] = [];
             $ctx['last_intent']      = $intent;
+            $ctx['last_reply_hash']  = md5( $reply );
             return self::make_result( $intent, $reply, $ctx, $context_updated, [] );
         }
 
@@ -1038,6 +1183,8 @@ class SA_Category_Intent_Service {
         $ctx['last_intent']      = $intent;
 
         $reply = self::format_product_list_reply( $listed, $ctx, $config, $exact, count( $products ) > count( $listed ) );
+        $reply = self::ensure_non_duplicate_reply( $reply, $ctx );
+        $ctx['last_reply_hash']  = md5( $reply );
         return self::make_result( $intent, $reply, $ctx, $context_updated, $listed );
     }
 
@@ -1286,28 +1433,232 @@ class SA_Category_Intent_Service {
             $lines[] = 'هل ترغب في تفاصيل أكثر أو تعديل شروط البحث؟';
         }
 
+        if ( ! $is_more_page && ! empty( $ctx['category_url'] ) && ! empty( $ctx['category_name'] ) ) {
+            $lines[] = '🔗 رابط تصنيف ' . $ctx['category_name'] . ': ' . $ctx['category_url'];
+        }
+
         return implode( "\n\n", $lines );
     }
 
     // -------------------------------------------------------------------------
-    // Helpers
+    // Hierarchical & Anti-Duplication Helpers
     // -------------------------------------------------------------------------
 
     private static function make_result( $intent, $reply, $ctx, $context_updated, $products = [] ) {
         return [
-            'handled'         => true,
-            'intent'          => $intent,
-            'reply'           => $reply,
-            'category_id'     => $ctx['category_id'] ?? null,
-            'category_name'   => $ctx['category_name'] ?? null,
-            'category_url'    => $ctx['category_url'] ?? null,
-            'product_type'    => $ctx['product_type'] ?? null,
-            'gender'          => $ctx['gender'] ?? null,
-            'filters'         => $ctx['filters'] ?? [],
-            'context_updated' => (bool) $context_updated,
-            'active_context'  => $ctx,
-            'products'        => $products,
+            'handled'              => true,
+            'intent'               => $intent,
+            'reply'                => $reply,
+            'category_id'          => $ctx['category_id'] ?? null,
+            'category_name'        => $ctx['category_name'] ?? null,
+            'category_url'         => $ctx['category_url'] ?? null,
+            'parent_category_id'   => $ctx['parent_category_id'] ?? null,
+            'parent_category_name' => $ctx['parent_category_name'] ?? null,
+            'category_path'        => $ctx['category_path'] ?? null,
+            'category_level'       => (int) ( $ctx['category_level'] ?? 0 ),
+            'clarification_needed' => ! empty( $ctx['clarification_needed'] ),
+            'candidates'           => $ctx['ambiguous_candidates'] ?? [],
+            'product_type'         => $ctx['product_type'] ?? null,
+            'gender'               => $ctx['gender'] ?? null,
+            'filters'              => $ctx['filters'] ?? [],
+            'context_updated'      => (bool) $context_updated,
+            'active_context'       => $ctx,
+            'products'             => $products,
         ];
+    }
+
+    private static function apply_term_to_context( $ctx, $term ) {
+        if ( ! is_array( $term ) ) {
+            $ctx['category_id']          = null;
+            $ctx['category_name']        = null;
+            $ctx['category_url']         = null;
+            $ctx['parent_category_id']   = null;
+            $ctx['parent_category_name'] = null;
+            $ctx['category_path']        = null;
+            $ctx['category_level']       = 0;
+            return $ctx;
+        }
+        $ctx['category_id']          = isset( $term['term_id'] ) ? (int) $term['term_id'] : null;
+        $ctx['category_name']        = $term['name'] ?? null;
+        $ctx['category_url']         = $term['url'] ?? null;
+        $pid                         = isset( $term['parent_id'] ) ? (int) $term['parent_id'] : 0;
+        $ctx['parent_category_id']   = $pid > 0 ? $pid : null;
+        $ctx['parent_category_name'] = ! empty( $term['parent_name'] ) ? (string) $term['parent_name'] : null;
+        $ctx['category_path']        = ! empty( $term['category_path'] ) ? (string) $term['category_path'] : ( $term['name'] ?? null );
+        $ctx['category_level']       = (int) ( $term['category_level'] ?? ( $pid > 0 ? 1 : 0 ) );
+        return $ctx;
+    }
+
+    private static function build_ambiguous_category_result( $candidates, $ctx ) {
+        $labels = [];
+        foreach ( array_slice( $candidates, 0, 4 ) as $c ) {
+            $lbl = (string) ( $c['name'] ?? '' );
+            if ( ! empty( $c['parent_name'] ) ) {
+                $lbl .= ' (ضمن ' . $c['parent_name'] . ')';
+            }
+            if ( '' !== $lbl ) {
+                $labels[] = $lbl;
+            }
+        }
+        $next_ctx = $ctx;
+        $next_ctx['ambiguous_candidates'] = array_slice( $candidates, 0, 4 );
+        $next_ctx['clarification_needed'] = true;
+        $next_ctx['category_id']          = null;
+        $next_ctx['category_name']        = null;
+        $next_ctx['category_url']         = null;
+        $next_ctx['last_intent']          = self::INTENT_CATEGORY_BROWSE;
+
+        $reply = 'تتوفر عدة تصنيفات قريبة من طلبك: ' . implode( '، ', $labels ) . '. أيّاً منها تقصد تحديداً لأرسل لك الرابط المناسب؟';
+        $reply = self::ensure_non_duplicate_reply( $reply, $ctx );
+        $next_ctx['last_reply_hash'] = md5( $reply );
+
+        return self::make_result( self::INTENT_CATEGORY_BROWSE, $reply, $next_ctx, true );
+    }
+
+    private static function match_ambiguous_candidate( $norm, $candidates ) {
+        if ( preg_match( '/^(?:1|الاول|الأول)$/iu', $norm ) && isset( $candidates[0] ) ) {
+            return $candidates[0];
+        }
+        if ( preg_match( '/^(?:2|الثاني)$/iu', $norm ) && isset( $candidates[1] ) ) {
+            return $candidates[1];
+        }
+        if ( preg_match( '/^(?:3|الثالث)$/iu', $norm ) && isset( $candidates[2] ) ) {
+            return $candidates[2];
+        }
+        if ( preg_match( '/^(?:4|الرابع)$/iu', $norm ) && isset( $candidates[3] ) ) {
+            return $candidates[3];
+        }
+
+        $best = null;
+        $best_score = 0;
+        foreach ( $candidates as $cand ) {
+            $cn = self::normalize_ar( (string) ( $cand['name'] ?? '' ) );
+            $pn = self::normalize_ar( (string) ( $cand['parent_name'] ?? '' ) );
+            if ( '' === $cn ) continue;
+            $s = 0;
+            if ( $cn === $norm ) {
+                $s += 100;
+            } elseif ( self::contains_term( $norm, $cn ) || self::contains_term( $cn, $norm ) ) {
+                $s += 70;
+            } elseif ( '' !== $pn && self::contains_term( $norm, $pn ) ) {
+                $s += 50;
+            } else {
+                foreach ( preg_split( '/\s+/u', $norm ) as $tok ) {
+                    if ( self::str_len( $tok ) >= 3 && false !== strpos( $cn . ' ' . $pn, $tok ) ) {
+                        $s += 40;
+                    }
+                }
+            }
+            if ( $s > $best_score ) {
+                $best_score = $s;
+                $best = $cand;
+            }
+        }
+        return $best_score >= 40 ? $best : null;
+    }
+
+    private static function strip_shopping_lead_words( $norm ) {
+        $stripped = preg_replace( '/^(?:و\s*)?(?:اشتي|ابغى|ابي|اريد|ابحث عن|عندكم|هل يوجد|تبيعون|متوفر عندكم|ارسل لي|ارسل)\s+/iu', '', $norm );
+        return trim( (string) $stripped );
+    }
+
+    private static function find_direct_products_for_unmatched_query( $needle, $raw_message ) {
+        if ( class_exists( 'Service_Smart_Search' ) && method_exists( 'Service_Smart_Search', 'find_by_name_contains' ) ) {
+            $found = Service_Smart_Search::find_by_name_contains( $needle, 5, [] );
+            if ( ! empty( $found ) ) {
+                return $found;
+            }
+        }
+        if ( ! function_exists( 'wc_get_products' ) || ! function_exists( 'get_permalink' ) ) {
+            return [];
+        }
+        $variants = [ $needle ];
+        if ( class_exists( 'SA_Taxonomy_Tree_Resolver' ) ) {
+            foreach ( preg_split( '/\s+/u', self::normalize_ar( $needle ) ) as $tk ) {
+                $variants = array_merge( $variants, SA_Taxonomy_Tree_Resolver::stem_variants( $tk ) );
+            }
+        }
+        $variants = array_values( array_unique( array_filter( $variants ) ) );
+        $all = wc_get_products( [
+            'status'       => 'publish',
+            'limit'        => 30,
+            'return'       => 'objects',
+            'stock_status' => 'instock',
+        ] );
+        if ( ! is_array( $all ) ) {
+            return [];
+        }
+        $matched = [];
+        foreach ( $all as $p ) {
+            if ( ! is_object( $p ) ) continue;
+            if ( method_exists( $p, 'is_visible' ) && ! $p->is_visible() ) continue;
+            if ( method_exists( $p, 'is_in_stock' ) && ! $p->is_in_stock() ) continue;
+            $pname = self::normalize_ar( (string) $p->get_name() );
+            $pdesc = self::normalize_ar( method_exists( $p, 'get_short_description' ) ? (string) $p->get_short_description() : '' );
+            $hit = false;
+            foreach ( $variants as $v ) {
+                if ( '' !== $v && self::str_len( $v ) >= 3 && ( false !== strpos( $pname, $v ) || false !== strpos( $pdesc, $v ) ) ) {
+                    $hit = true;
+                    break;
+                }
+            }
+            if ( $hit ) {
+                $pid = (int) $p->get_id();
+                $price = wp_strip_all_tags( (string) $p->get_price_html() );
+                $matched[] = [
+                    'id'                => $pid,
+                    'name'              => (string) $p->get_name(),
+                    'price'             => $price,
+                    'price_numeric'     => (float) $p->get_price(),
+                    'currency'          => function_exists( 'get_woocommerce_currency' ) ? get_woocommerce_currency() : '',
+                    'short_description' => trim( wp_strip_all_tags( (string) $p->get_short_description() ) ),
+                    'image'             => '',
+                    'url'               => esc_url_raw( (string) get_permalink( $pid ) ),
+                ];
+            }
+        }
+        return array_slice( $matched, 0, 5 );
+    }
+
+    private static function build_direct_product_fallback_result( $needle, $products, $ctx, $config ) {
+        $next_ctx = self::empty_context();
+        $next_ctx['product_type']    = $needle;
+        $next_ctx['last_reply_hash'] = $ctx['last_reply_hash'] ?? null;
+
+        $listed = array_slice( $products, 0, 3 );
+        $ids = [];
+        foreach ( $listed as $p ) {
+            $pid = (int) ( $p['id'] ?? 0 );
+            if ( $pid > 0 ) {
+                $ids[] = $pid;
+                $next_ctx['shown_product_ids'][] = $pid;
+            }
+        }
+        $next_ctx['last_product_ids'] = $ids;
+        $next_ctx['last_intent']      = self::INTENT_PRODUCT_SEARCH;
+
+        $reply = self::format_product_list_reply( $listed, $next_ctx, $config, true, count( $products ) > count( $listed ) );
+        $reply = self::ensure_non_duplicate_reply( $reply, $ctx );
+        $next_ctx['last_reply_hash'] = md5( $reply );
+
+        return self::make_result( self::INTENT_PRODUCT_SEARCH, $reply, $next_ctx, true, $listed );
+    }
+
+    private static function ensure_non_duplicate_reply( $reply, $ctx ) {
+        $prev_hash = (string) ( $ctx['last_reply_hash'] ?? '' );
+        if ( '' !== $prev_hash && md5( $reply ) === $prev_hash ) {
+            return "إليك تفاصيل أوضح لطلبك:\n\n" . $reply;
+        }
+        return $reply;
+    }
+
+    private static function ensure_tree_resolver_loaded() {
+        if ( ! class_exists( 'SA_Taxonomy_Tree_Resolver' ) ) {
+            $path = __DIR__ . '/class-taxonomy-tree-resolver.php';
+            if ( is_readable( $path ) ) {
+                require_once $path;
+            }
+        }
     }
 
     private static function has_active_context( $ctx ) {
