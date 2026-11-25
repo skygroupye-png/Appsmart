@@ -1136,6 +1136,13 @@ class Service_Smart_Search {
         return self::enrich_product( $wc_product );
     }
 
+    public static function enrich_product_card( $wc_product ) {
+        if ( ! $wc_product || ! is_object( $wc_product ) ) {
+            return null;
+        }
+        return self::enrich_product( $wc_product );
+    }
+
     private static function enrich_product( $wc_product ) {
         $id = (int) $wc_product->get_id();
 

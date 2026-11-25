@@ -109,7 +109,7 @@ class SA_Mock_Product_658 {
     public function get_regular_price() { return (string) ( $this->d['regular_price'] ?? $this->d['price'] ); }
     public function get_price_html() { return $this->d['price'] . ' ريال'; }
     public function get_short_description() { return (string) ( $this->d['short_description'] ?? '' ); }
-    public function get_image_id() { return 0; }
+    public function get_image_id() { return (int) ( $this->d['image_id'] ?? 0 ); }
     public function get_date_created() { return new SA_Mock_DateTime_658( $this->d['date_ts'] ?? 1700000000 ); }
     public function get_sku() { return (string) ( $this->d['sku'] ?? 'SKU-' . $this->d['id'] ); }
     public function get_average_rating() { return (float) ( $this->d['rating'] ?? 4.7 ); }
@@ -149,6 +149,8 @@ $sa_test_terms      = [];
 $sa_test_products   = [];
 $sa_test_post_meta  = [];
 
+$sa_test_term_meta  = [];
+
 function is_wp_error( $thing ) { return $thing instanceof WP_Error || $thing instanceof SA_Test_WP_Error_658; }
 function absint( $v ) { return abs( (int) $v ); }
 function wp_salt( $scheme = 'auth' ) { return AUTH_KEY . '_' . $scheme; }
@@ -177,12 +179,20 @@ function get_option( $name, $default = false ) { global $sa_test_options; return
 function update_option( $name, $val ) { global $sa_test_options; $sa_test_options[ $name ] = $val; return true; }
 function get_transient( $key ) { global $sa_test_transients; return $sa_test_transients[ $key ] ?? false; }
 function set_transient( $key, $val, $exp = 0 ) { global $sa_test_transients; $sa_test_transients[ $key ] = $val; return true; }
-function wp_get_attachment_image_url( $id, $size = 'thumbnail' ) { return ''; }
+function wp_get_attachment_image_url( $id, $size = 'thumbnail' ) {
+    $id = (int) $id;
+    return $id > 0 ? "https://shop.example.test/wp-content/uploads/img-{$id}.jpg" : '';
+}
 function wc_placeholder_img_src() { return 'https://shop.example.test/placeholder.png'; }
 function get_woocommerce_currency() { return 'ر.س'; }
 function wc_attribute_label( $name ) {
     $map = [ 'pa_color' => 'اللون', 'pa_size' => 'المقاس', 'pa_brand' => 'العلامة التجارية', 'color' => 'اللون', 'size' => 'المقاس' ];
     return $map[ $name ] ?? $name;
+}
+function get_term_meta( $id, $key, $single = false ) {
+    global $sa_test_term_meta;
+    $v = $sa_test_term_meta[ (int) $id ][ $key ] ?? '';
+    return $single ? $v : [ $v ];
 }
 function get_post_meta( $id, $key, $single = false ) {
     global $sa_test_post_meta;
@@ -682,6 +692,78 @@ sa_assert_658(
     && false !== strpos( $r_sun2['reply'], 'https://shop.example.test/product/daily-sun-care/' )
     && false !== strpos( $r_sun2['reply'], 'https://shop.example.test/product/fluid-sunblock-50/' )
     && false !== strpos( $r_sun2['reply'], 'https://shop.example.test/product/sensitive-sunscreen/' )
+);
+
+// 11a. Specific product search FOUND: "اشتي عطر فهرنهايت" -> single product card with image & URL
+seed_hierarchical_catalog( false );
+global $sa_test_term_meta;
+$sa_test_terms[100] = (object) [ 'term_id' => 100, 'name' => 'العطور',       'slug' => 'perfumes',     'parent' => 0,   'count' => 5 ];
+$sa_test_terms[101] = (object) [ 'term_id' => 101, 'name' => 'عطور رجالية', 'slug' => 'mens-perfumes','parent' => 100, 'count' => 4 ];
+$sa_test_term_meta[100] = [ 'thumbnail_id' => 5000 ];
+$sa_test_term_meta[101] = [ 'thumbnail_id' => 5001 ];
+$sa_test_products[1001] = new SA_Mock_Product_658( [
+    'id' => 1001, 'name' => 'عطر ديور فهرنهايت او دو تواليت 100مل', 'slug' => 'dior-fahrenheit-edt',
+    'price' => 420, 'cat_ids' => [ 100, 101 ], 'in_stock' => true, 'image_id' => 5101,
+    'short_description' => 'عطر رجالي كلاسيكي فاخر برائحة الجلد والبنفسج',
+] );
+$sa_test_products[1002] = new SA_Mock_Product_658( [
+    'id' => 1002, 'name' => 'عطر ديور سوفاج او دو بارفان', 'slug' => 'dior-sauvage-edp',
+    'price' => 460, 'cat_ids' => [ 100, 101 ], 'in_stock' => true, 'image_id' => 5102,
+] );
+$sa_test_products[1003] = new SA_Mock_Product_658( [
+    'id' => 1003, 'name' => 'عطر شانيل بلو دي شانيل', 'slug' => 'bleu-de-chanel',
+    'price' => 510, 'cat_ids' => [ 100, 101 ], 'in_stock' => true, 'image_id' => 5103,
+] );
+$sa_test_products[1004] = new SA_Mock_Product_658( [
+    'id' => 1004, 'name' => 'عطر توم فورد عود وود', 'slug' => 'tom-ford-oud-wood',
+    'price' => 790, 'cat_ids' => [ 100, 101 ], 'in_stock' => true, 'image_id' => 5104,
+] );
+$sa_test_products[1005] = new SA_Mock_Product_658( [
+    'id' => 1005, 'name' => 'عطر كريد أفينتوس 100مل', 'slug' => 'creed-aventus-100ml',
+    'price' => 980, 'cat_ids' => [ 100, 101 ], 'in_stock' => false, 'image_id' => 5105,
+] );
+SA_Taxonomy_Tree_Resolver::reset_cache();
+
+$r_spec_found = send_wa_658( '967777200016', 'اشتي عطر فهرنهايت', 'h-11a' )->get_data();
+$wc_spec_found = Core_Chat_Controller::handle( new WP_REST_Request( [
+    'message' => 'اشتي عطر فهرنهايت',
+    'history' => [],
+] ) )->get_data();
+sa_assert_658(
+    '11a. Specific product "اشتي عطر فهرنهايت" returns single exact product card with image and suppresses category_card in web chat',
+    SA_Category_Intent_Service::INTENT_PRODUCT_SEARCH === ( $r_spec_found['intent'] ?? '' )
+    && ! empty( $r_spec_found['exact_product_matched'] )
+    && empty( $r_spec_found['product_not_found'] )
+    && 1001 === (int) ( $r_spec_found['selected_product_id'] ?? 0 )
+    && 1 === count( $r_spec_found['products'] ?? [] )
+    && 'https://shop.example.test/wp-content/uploads/img-5101.jpg' === ( $r_spec_found['products'][0]['image'] ?? '' )
+    && empty( $wc_spec_found['category_card'] )
+    && 1001 === (int) ( $wc_spec_found['selected_product_id'] ?? 0 )
+);
+
+// 11b. Specific product NOT FOUND (missing + out-of-stock) -> category card + up to 3 in-stock alternatives
+$r_spec_miss = send_wa_658( '967777200017', 'اشتي عطر جيفنشي جنتلمان', 'h-11b-miss' )->get_data();
+$r_spec_oos  = send_wa_658( '967777200018', 'اشتي عطر كريد أفينتوس', 'h-11b-oos' )->get_data();
+$wc_spec_miss = Core_Chat_Controller::handle( new WP_REST_Request( [
+    'message' => 'اشتي عطر جيفنشي جنتلمان',
+    'history' => [],
+] ) )->get_data();
+sa_assert_658(
+    '11b. Unfound/OOS specific product sends unavailable notice + category card + up to 3 in-stock alternatives across WhatsApp and Web Chat',
+    ! empty( $r_spec_miss['product_not_found'] )
+    && empty( $r_spec_miss['exact_product_matched'] )
+    && ! empty( $r_spec_miss['category_card'] )
+    && 'https://shop.example.test/product-category/mens-perfumes/' === ( $r_spec_miss['category_card']['url'] ?? '' )
+    && 'https://shop.example.test/wp-content/uploads/img-5001.jpg' === ( $r_spec_miss['category_card']['image'] ?? '' )
+    && 3 === count( $r_spec_miss['products'] ?? [] )
+    && ! empty( $r_spec_miss['products'][0]['is_alternative'] )
+    && false !== strpos( $r_spec_miss['reply'], 'غير متوفر' )
+    && false !== strpos( $r_spec_miss['reply'], 'https://shop.example.test/product-category/mens-perfumes/' )
+    && ! empty( $r_spec_oos['product_not_found'] )
+    && ! empty( $wc_spec_miss['product_not_found'] )
+    && ! empty( $wc_spec_miss['category_card'] )
+    && 3 === count( $wc_spec_miss['products'] ?? [] )
+    && ! empty( $wc_spec_miss['products'][0]['is_alternative'] )
 );
 
 $failed = 0;

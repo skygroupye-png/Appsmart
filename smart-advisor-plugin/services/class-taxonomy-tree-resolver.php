@@ -1170,6 +1170,16 @@ class SA_Taxonomy_Tree_Resolver {
                 ];
             }
         }
+        $image = '';
+        if ( function_exists( 'get_term_meta' ) && function_exists( 'wp_get_attachment_image_url' ) ) {
+            $thumb_id = (int) get_term_meta( (int) $node['term_id'], 'thumbnail_id', true );
+            if ( $thumb_id > 0 ) {
+                $thumb_url = wp_get_attachment_image_url( $thumb_id, 'medium' );
+                if ( is_string( $thumb_url ) && '' !== trim( $thumb_url ) ) {
+                    $image = esc_url_raw( $thumb_url );
+                }
+            }
+        }
         return [
             'term_id'            => (int) $node['term_id'],
             'name'               => (string) $node['name'],
@@ -1180,6 +1190,7 @@ class SA_Taxonomy_Tree_Resolver {
             'category_level'     => (int) $node['depth'],
             'is_subcategory'     => $node['parent_id'] > 0,
             'url'                => (string) $node['url'],
+            'image'              => $image,
             'product_count'      => $avail,
             'domain'             => (string) $node['domain'],
             'child_categories'   => $children,

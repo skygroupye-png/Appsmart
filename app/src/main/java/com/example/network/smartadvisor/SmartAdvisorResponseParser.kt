@@ -34,7 +34,10 @@ object SmartAdvisorResponseParser {
         val parentCategoryName: String = "",
         val categoryPath: String = "",
         val categoryLevel: Int = 0,
-        val clarificationNeeded: Boolean = false
+        val clarificationNeeded: Boolean = false,
+        val productNotFound: Boolean = false,
+        val exactProductMatched: Boolean = false,
+        val requestedProductName: String = ""
     )
 
     private val json = Json { ignoreUnknownKeys = true }
@@ -83,6 +86,16 @@ object SmartAdvisorResponseParser {
         val categoryLevel = (root["category_level"] ?: dataObj["category_level"])?.jsonPrimitive?.intOrNull ?: 0
         val clarificationNeeded = (root["clarification_needed"] ?: dataObj["clarification_needed"])
             ?.jsonPrimitive?.booleanOrNull == true
+        val resolvedSelectedProductId = selectedProductId
+            ?: (root["selected_product_id"] ?: dataObj["selected_product_id"])?.jsonPrimitive?.longOrNull
+        val productNotFound = (root["product_not_found"] ?: dataObj["product_not_found"])
+            ?.jsonPrimitive?.booleanOrNull == true
+        val exactProductMatched = (root["exact_product_matched"] ?: dataObj["exact_product_matched"])
+            ?.jsonPrimitive?.booleanOrNull == true
+        val requestedProductName = firstNonBlank(
+            str(root["requested_product_name"]),
+            str(dataObj["requested_product_name"])
+        )
 
         val rawProducts = extractProducts(root, dataObj, storeName)
 
@@ -115,7 +128,10 @@ object SmartAdvisorResponseParser {
             categoryPath = categoryPath,
             categoryLevel = categoryLevel,
             clarificationNeeded = clarificationNeeded,
-            selectedProductId = selectedProductId
+            selectedProductId = resolvedSelectedProductId,
+            productNotFound = productNotFound,
+            exactProductMatched = exactProductMatched,
+            requestedProductName = requestedProductName
         )
     }
 
@@ -132,7 +148,10 @@ object SmartAdvisorResponseParser {
         parentCategoryName: String = "",
         categoryPath: String = "",
         categoryLevel: Int = 0,
-        clarificationNeeded: Boolean = false
+        clarificationNeeded: Boolean = false,
+        productNotFound: Boolean = false,
+        exactProductMatched: Boolean = false,
+        requestedProductName: String = ""
     ): ParsedPayload {
         val arr = runCatching {
             if (itemsJson.isBlank()) null else json.parseToJsonElement(itemsJson) as? JsonArray
@@ -156,7 +175,10 @@ object SmartAdvisorResponseParser {
             categoryPath = categoryPath,
             categoryLevel = categoryLevel,
             clarificationNeeded = clarificationNeeded,
-            selectedProductId = selectedProductId
+            selectedProductId = selectedProductId,
+            productNotFound = productNotFound,
+            exactProductMatched = exactProductMatched,
+            requestedProductName = requestedProductName
         )
     }
 
@@ -174,7 +196,10 @@ object SmartAdvisorResponseParser {
         categoryPath: String = "",
         categoryLevel: Int = 0,
         clarificationNeeded: Boolean = false,
-        selectedProductId: Long? = null
+        selectedProductId: Long? = null,
+        productNotFound: Boolean = false,
+        exactProductMatched: Boolean = false,
+        requestedProductName: String = ""
     ): ParsedPayload {
         val normalizedIntent = intent.trim().uppercase()
 
@@ -201,7 +226,10 @@ object SmartAdvisorResponseParser {
                 parentCategoryName = parentCategoryName,
                 categoryPath = categoryPath,
                 categoryLevel = categoryLevel,
-                clarificationNeeded = clarificationNeeded
+                clarificationNeeded = clarificationNeeded,
+                productNotFound = productNotFound,
+                exactProductMatched = exactProductMatched,
+                requestedProductName = requestedProductName
             )
         }
 
@@ -222,12 +250,15 @@ object SmartAdvisorResponseParser {
                 parentCategoryName = parentCategoryName,
                 categoryPath = categoryPath,
                 categoryLevel = categoryLevel,
-                clarificationNeeded = clarificationNeeded
+                clarificationNeeded = clarificationNeeded,
+                productNotFound = productNotFound,
+                exactProductMatched = exactProductMatched,
+                requestedProductName = requestedProductName
             )
         }
 
-        // 3. Explicit selected product (from AI Orchestrator) if verified with valid image
-        if (selectedProductId != null) {
+        // 3. Explicit selected product (from AI Orchestrator or backend exact match) if verified with valid image
+        if (!productNotFound && selectedProductId != null) {
             val picked = products.firstOrNull { it.productId == selectedProductId }
             if (picked != null && picked.canSendAsImage()) {
                 val caption = picked.buildCaption()
@@ -246,13 +277,16 @@ object SmartAdvisorResponseParser {
                     parentCategoryName = parentCategoryName,
                     categoryPath = categoryPath,
                     categoryLevel = categoryLevel,
-                    clarificationNeeded = clarificationNeeded
+                    clarificationNeeded = clarificationNeeded,
+                    productNotFound = false,
+                    exactProductMatched = exactProductMatched,
+                    requestedProductName = requestedProductName
                 )
             }
         }
 
-        // 4. Single product -> PRODUCT_IMAGE only if image URL is valid & non-placeholder
-        if (products.size == 1) {
+        // 4. Single product -> PRODUCT_IMAGE only if image URL is valid & non-placeholder (and not an alternative fallback for missing item)
+        if (!productNotFound && products.size == 1) {
             val single = products.first()
             if (single.canSendAsImage()) {
                 val caption = single.buildCaption()
@@ -271,7 +305,10 @@ object SmartAdvisorResponseParser {
                     parentCategoryName = parentCategoryName,
                     categoryPath = categoryPath,
                     categoryLevel = categoryLevel,
-                    clarificationNeeded = clarificationNeeded
+                    clarificationNeeded = clarificationNeeded,
+                    productNotFound = false,
+                    exactProductMatched = exactProductMatched,
+                    requestedProductName = requestedProductName
                 )
             }
             val textFallback = replyText.ifBlank { single.buildTextFallbackReply() }
@@ -290,12 +327,15 @@ object SmartAdvisorResponseParser {
                 parentCategoryName = parentCategoryName,
                 categoryPath = categoryPath,
                 categoryLevel = categoryLevel,
-                clarificationNeeded = clarificationNeeded
+                clarificationNeeded = clarificationNeeded,
+                productNotFound = false,
+                exactProductMatched = exactProductMatched,
+                requestedProductName = requestedProductName
             )
         }
 
-        // 5. Multiple products -> structured PRODUCT_LIST text message
-        if (products.size > 1) {
+        // 5. Multiple products (or 1+ alternative products when requested product was not found) -> PRODUCT_LIST text message
+        if (products.size > 1 || (productNotFound && products.isNotEmpty())) {
             val effectiveText = replyText.ifBlank { formatProductListFallback(products) }
             return ParsedPayload(
                 responseType = ResponseType.PRODUCT_LIST,
@@ -312,7 +352,10 @@ object SmartAdvisorResponseParser {
                 parentCategoryName = parentCategoryName,
                 categoryPath = categoryPath,
                 categoryLevel = categoryLevel,
-                clarificationNeeded = clarificationNeeded
+                clarificationNeeded = clarificationNeeded,
+                productNotFound = productNotFound,
+                exactProductMatched = exactProductMatched,
+                requestedProductName = requestedProductName
             )
         }
 
@@ -332,7 +375,10 @@ object SmartAdvisorResponseParser {
             parentCategoryName = parentCategoryName,
             categoryPath = categoryPath,
             categoryLevel = categoryLevel,
-            clarificationNeeded = clarificationNeeded
+            clarificationNeeded = clarificationNeeded,
+            productNotFound = productNotFound,
+            exactProductMatched = exactProductMatched,
+            requestedProductName = requestedProductName
         )
     }
 

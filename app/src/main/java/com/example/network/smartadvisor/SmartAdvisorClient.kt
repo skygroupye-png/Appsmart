@@ -149,7 +149,11 @@ class SmartAdvisorClient internal constructor(
         val categoryPath: String = "",
         val categoryLevel: Int = 0,
         val clarificationNeeded: Boolean = false,
-        val candidateCategories: List<String> = emptyList()
+        val candidateCategories: List<String> = emptyList(),
+        val selectedProductId: Long? = null,
+        val productNotFound: Boolean = false,
+        val exactProductMatched: Boolean = false,
+        val requestedProductName: String = ""
     ) {
         fun toParsedPayload(selectedProductId: Long? = null): SmartAdvisorResponseParser.ParsedPayload =
             SmartAdvisorResponseParser.parseKnowledgeItems(
@@ -158,14 +162,17 @@ class SmartAdvisorClient internal constructor(
                 intent = intent,
                 summary = suggestedReply.ifBlank { summary },
                 categoryUrl = categoryUrl,
-                selectedProductId = selectedProductId,
+                selectedProductId = selectedProductId ?: this.selectedProductId,
                 categoryId = categoryId ?: activeContext?.categoryId,
                 categoryName = categoryName.ifBlank { activeContext?.categoryName.orEmpty() },
                 parentCategoryId = parentCategoryId ?: activeContext?.parentCategoryId,
                 parentCategoryName = parentCategoryName.ifBlank { activeContext?.parentCategoryName.orEmpty() },
                 categoryPath = categoryPath.ifBlank { activeContext?.categoryPath.orEmpty() },
                 categoryLevel = if (categoryLevel > 0) categoryLevel else (activeContext?.categoryLevel ?: 0),
-                clarificationNeeded = clarificationNeeded || (activeContext?.clarificationNeeded == true)
+                clarificationNeeded = clarificationNeeded || (activeContext?.clarificationNeeded == true),
+                productNotFound = productNotFound,
+                exactProductMatched = exactProductMatched,
+                requestedProductName = requestedProductName
             )
     }
 
@@ -937,6 +944,14 @@ class SmartAdvisorClient internal constructor(
                         ?.takeIf { it.isNotEmpty() }
                 }
                 .orEmpty()
+            val selectedProductId = (obj["selected_product_id"] ?: dataObj["selected_product_id"])
+                ?.jsonPrimitive?.longOrNull
+            val productNotFound = (obj["product_not_found"] ?: dataObj["product_not_found"])
+                ?.jsonPrimitive?.booleanOrNull == true
+            val exactProductMatched = (obj["exact_product_matched"] ?: dataObj["exact_product_matched"])
+                ?.jsonPrimitive?.booleanOrNull == true
+            val requestedProductName = (obj["requested_product_name"] ?: dataObj["requested_product_name"])
+                ?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
             val ctxObj = (obj["active_context"] as? JsonObject) ?: (dataObj["active_context"] as? JsonObject)
             val parsedActiveContext = parseActiveContext(
                 ctxObj = ctxObj,
@@ -971,7 +986,11 @@ class SmartAdvisorClient internal constructor(
                 categoryPath = catPath,
                 categoryLevel = catLevel,
                 clarificationNeeded = clarificationNeeded,
-                candidateCategories = candidateCats
+                candidateCategories = candidateCats,
+                selectedProductId = selectedProductId,
+                productNotFound = productNotFound,
+                exactProductMatched = exactProductMatched,
+                requestedProductName = requestedProductName
             )
         }.getOrElse {
             SaKnowledgeResponse(

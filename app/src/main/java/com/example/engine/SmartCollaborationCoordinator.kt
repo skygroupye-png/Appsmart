@@ -1143,7 +1143,7 @@ class SmartCollaborationCoordinator(
             }
         }
         val parsedKnowledge = effectiveVerified?.toParsedPayload(
-            selectedProductId = currentDecision.selectedProductId
+            selectedProductId = currentDecision.selectedProductId ?: effectiveVerified.selectedProductId
         )
         val resolvedResponseType = parsedKnowledge?.responseType ?: ResponseType.TEXT_MESSAGE
         val resolvedProductMessage = if (resolvedResponseType == ResponseType.PRODUCT_IMAGE) {
@@ -1364,7 +1364,7 @@ class SmartCollaborationCoordinator(
         if ((userAsksShipping && !replyTalksShipping && (replyTalksReturn || replyTalksLocation)) ||
             (userAsksReturn && !replyTalksReturn && replyTalksShipping) ||
             (userAsksLocation && !replyTalksLocation && replyTalksShipping) ||
-            (verifiedKnowledge?.ok == true && verifiedKnowledge.hasVerifiedData && saIntent == "product_search" &&
+            (verifiedKnowledge?.ok == true && verifiedKnowledge.hasVerifiedData && !verifiedKnowledge.productNotFound && saIntent == "product_search" &&
                 (lowerReply.contains("لا تتوفر لدي") || lowerReply.contains("غير متوفرة حالياً") || lowerReply.contains("تواصل مع خدمة")))
         ) {
             anomalies += DiagnosticAnomaly.REPLY_QUESTION_MISMATCH
@@ -1531,6 +1531,13 @@ class SmartCollaborationCoordinator(
                     .append(k.candidateCategories.joinToString("، "))
                     .append('\n')
             }
+            if (k.productNotFound) {
+                val req = k.requestedProductName.ifBlank { "المنتج المطلوب" }
+                append("تنبيه مهم: المنتج المحدد (").append(req).append(") غير متوفر حالياً في المتجر.\n")
+            } else if (k.exactProductMatched) {
+                val req = k.requestedProductName.ifBlank { "المنتج المطلوب" }
+                append("تم العثور على المنتج المحدد (").append(req).append(") ومتوفر في المتجر:\n")
+            }
             if (k.summary.isNotBlank()) append(k.summary).append('\n')
             if (k.facts.isNotEmpty()) {
                 k.facts.forEach { append("- ").append(it).append('\n') }
@@ -1539,7 +1546,7 @@ class SmartCollaborationCoordinator(
                 append("رابط التصنيف الموثوق: ").append(url).append('\n')
             }
             if (parsedProducts.isNotEmpty()) {
-                append("ملخص المنتجات المؤكدة:\n")
+                append(if (k.productNotFound) "ملخص المنتجات البديلة المتوفرة في القسم:\n" else "ملخص المنتجات المؤكدة:\n")
                 parsedProducts.take(5).forEachIndexed { idx, p ->
                     append("${idx + 1}. ").append(p.productName)
                     ProductMessage.formatPriceLine(p.price, p.currency)?.let {
@@ -1652,6 +1659,7 @@ class SmartCollaborationCoordinator(
             append("- ميّز بوضوح بين بيانات Smart Advisor المؤكدة من المتجر وبيانات Webhook الخارجي (لا تنسب بيانات Webhook الخارجي كسياسة متجر مؤكدة إذا لم تُؤكد).\n")
             append("- عند عودة تصنيف أو تصنيف فرعي مؤكد، أرسل رابط التصنيف الموثوق المحدد نفسه واسأل سؤالاً واحداً مناسباً عند الحاجة، ولا تبتكر روابط من عندك أو تكرر صياغة رد سابق.\n")
             append("- إذا عادت منتجات مؤكدة (خاصة عند البحث بالمرادفات مثل الحماية من الشمس لطلب واقي شمس)، أدرج أسماء وروابط جميع المنتجات المعروضة (حتى 3 روابط منتجات) مع رابط التصنيف الموثوق إن وُجد دون حذف أي رابط.\n")
+            append("- إذا ورد تنبيه بأن المنتج المحدد غير متوفر حالياً (product_not_found)، فاعتذر بلباقة واذكر عدم توفره، ثم أرسل رابط التصنيف الموثوق في سطر مستقل ليظهر كبطاقة، واقترح المنتجات البديلة المتوفرة (حتى 3 منتجات بأسمائها وروابطها) دون حذف أي رابط.\n")
             append("- إذا تعذر استرجاع معلومة مطلوبة أو لم يوجد التصنيف أو فشلت أداة، أخبر العميل بوضوح ولباقة دون اختلاق أي رابط أو رقم أو حالة أو سعر.\n")
             if (allowMoreTools && (saAvailable || webhookToolAvailable)) {
                 append("- إذا كنت تحتاج لاستدعاء أداة أخرى مختلفة لم تُستدعَ بعد، يمكنك طلبها، وإلا اكتب الرد النهائي مباشرة.\n")

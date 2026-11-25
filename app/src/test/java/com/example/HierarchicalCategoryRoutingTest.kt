@@ -724,4 +724,200 @@ class HierarchicalCategoryRoutingTest {
         assertTrue("Product 2 URL missing: $reply", reply.contains("https://store.example.test/product/fluid-sunblock-50/"))
         assertTrue("Product 3 URL missing: $reply", reply.contains("https://store.example.test/product/sensitive-sunscreen/"))
     }
+
+    @Test
+    fun `specific product found via knowledge automatically selects PRODUCT_IMAGE card even without LLM selected_product_id`() = runBlocking {
+        var geminiTurn = 0
+        transport.handler = { url, _, _ ->
+            when {
+                url.endsWith("/capabilities") -> HttpTransport.Result.Success(
+                    """{"ok":true,"store_name":"متجر العطور","knowledge":true,"active_context_sync":true}""",
+                    200,
+                    5L
+                )
+                url.endsWith("/knowledge") -> HttpTransport.Result.Success(
+                    """
+                    {
+                      "ok": true,
+                      "store_name": "متجر العطور",
+                      "intent": "PRODUCT_SEARCH",
+                      "selected_product_id": 1001,
+                      "exact_product_matched": true,
+                      "product_not_found": false,
+                      "requested_product_name": "عطر فهرنهايت",
+                      "category_id": 101,
+                      "category_name": "عطور رجالية",
+                      "category_url": "https://store.example.test/product-category/mens-perfumes/",
+                      "items": [
+                        {
+                          "id": 1001,
+                          "name": "عطر ديور فهرنهايت او دو تواليت 100مل",
+                          "price": "420 ر.س",
+                          "image": "https://store.example.test/wp-content/uploads/fahrenheit.jpg",
+                          "url": "https://store.example.test/product/dior-fahrenheit-edt/",
+                          "short_description": "عطر رجالي كلاسيكي فاخر",
+                          "in_stock": true
+                        }
+                      ],
+                      "has_verified_data": true,
+                      "suggested_reply": "عطر ديور فهرنهايت متوفر بسعر 420 ر.س"
+                    }
+                    """.trimIndent(),
+                    200,
+                    12L
+                )
+                else -> {
+                    geminiTurn++
+                    if (geminiTurn == 1) {
+                        geminiDecisionJson(
+                            """{"intent":"product_search","confidence":0.95,"needs_store_data":true,"store_query":"اشتي عطر فهرنهايت","store_intent":"product_search","reply":""}"""
+                        )
+                    } else {
+                        // LLM omits selected_product_id intentionally to verify backend selected_product_id propagation
+                        geminiDecisionJson(
+                            """{"intent":"PRODUCT_SEARCH","confidence":0.97,"reply":"تفضل بطاقة عطر ديور فهرنهايت المتوفر لدينا."}"""
+                        )
+                    }
+                }
+            }
+        }
+
+        val outcome = coordinator.collaborate(
+            SmartCollaborationCoordinator.CollaborationInput(
+                packageName = "com.whatsapp",
+                senderName = "فهد",
+                phone = "967777300020",
+                messageText = "اشتي عطر فهرنهايت",
+                messageId = "msg-perfume-found"
+            )
+        )
+
+        assertEquals(ResponseType.PRODUCT_IMAGE, outcome.responseType)
+        assertNotNull(outcome.productMessage)
+        assertEquals(1001L, outcome.productMessage!!.productId)
+        assertEquals("https://store.example.test/wp-content/uploads/fahrenheit.jpg", outcome.productMessage!!.imageUrl)
+        assertEquals("https://store.example.test/product/dior-fahrenheit-edt/", outcome.productMessage!!.productUrl)
+        assertTrue(outcome.replyText.orEmpty().contains("عطر ديور فهرنهايت"))
+        assertEquals(ReplyQualityGrade.EXCELLENT, outcome.qualityReport?.grade)
+    }
+
+    @Test
+    fun `unfound specific product preserves unavailable notice, category URL card, and 3 alternative product links`() = runBlocking {
+        aiSettingsPrefs.save(
+            aiSettingsPrefs.current().copy(
+                responseLength = ResponseLength.SHORT,
+                maxReplyLengthChars = 160
+            )
+        )
+        var geminiTurn = 0
+        transport.handler = { url, _, _ ->
+            when {
+                url.endsWith("/capabilities") -> HttpTransport.Result.Success(
+                    """{"ok":true,"store_name":"متجر العطور","knowledge":true,"active_context_sync":true}""",
+                    200,
+                    5L
+                )
+                url.endsWith("/knowledge") -> HttpTransport.Result.Success(
+                    """
+                    {
+                      "ok": true,
+                      "store_name": "متجر العطور",
+                      "intent": "PRODUCT_SEARCH",
+                      "selected_product_id": null,
+                      "exact_product_matched": false,
+                      "product_not_found": true,
+                      "requested_product_name": "عطر جيفنشي جنتلمان",
+                      "category_id": 101,
+                      "category_name": "عطور رجالية",
+                      "category_url": "https://store.example.test/product-category/mens-perfumes/",
+                      "category_card": {
+                        "type": "category_card",
+                        "category_id": 101,
+                        "title": "عطور رجالية",
+                        "url": "https://store.example.test/product-category/mens-perfumes/",
+                        "image": "https://store.example.test/wp-content/uploads/mens-perfumes.jpg"
+                      },
+                      "items": [
+                        {
+                          "id": 1002,
+                          "name": "عطر ديور سوفاج او دو بارفان",
+                          "price": "460 ر.س",
+                          "url": "https://store.example.test/product/dior-sauvage-edp/",
+                          "is_alternative": true,
+                          "in_stock": true
+                        },
+                        {
+                          "id": 1003,
+                          "name": "عطر شانيل بلو دي شانيل",
+                          "price": "510 ر.س",
+                          "url": "https://store.example.test/product/bleu-de-chanel/",
+                          "is_alternative": true,
+                          "in_stock": true
+                        },
+                        {
+                          "id": 1004,
+                          "name": "عطر توم فورد عود وود",
+                          "price": "790 ر.س",
+                          "url": "https://store.example.test/product/tom-ford-oud-wood/",
+                          "is_alternative": true,
+                          "in_stock": true
+                        }
+                      ],
+                      "has_verified_data": true,
+                      "suggested_reply": "عذراً، «عطر جيفنشي جنتلمان» غير متوفر لدينا حالياً.\n\nhttps://store.example.test/product-category/mens-perfumes/\n\nبدائل متوفرة:\n• عطر ديور سوفاج — https://store.example.test/product/dior-sauvage-edp/\n• عطر شانيل بلو دي شانيل — https://store.example.test/product/bleu-de-chanel/\n• عطر توم فورد عود وود — https://store.example.test/product/tom-ford-oud-wood/"
+                    }
+                    """.trimIndent(),
+                    200,
+                    12L
+                )
+                else -> {
+                    geminiTurn++
+                    if (geminiTurn == 1) {
+                        geminiDecisionJson(
+                            """{"intent":"product_search","confidence":0.95,"needs_store_data":true,"store_query":"اشتي عطر جيفنشي جنتلمان","store_intent":"product_search","reply":""}"""
+                        )
+                    } else {
+                        // Simulate synthesis model dropping category link, unavailability notice, and alternative #2/#3
+                        geminiDecisionJson(
+                            """{"intent":"PRODUCT_SEARCH","confidence":0.95,"reply":"يمكنك تجربة عطر ديور سوفاج:\nhttps://store.example.test/product/dior-sauvage-edp/"}"""
+                        )
+                    }
+                }
+            }
+        }
+
+        val outcome = coordinator.collaborate(
+            SmartCollaborationCoordinator.CollaborationInput(
+                packageName = "com.whatsapp",
+                senderName = "وليد",
+                phone = "967777300021",
+                messageText = "اشتي عطر جيفنشي جنتلمان",
+                messageId = "msg-perfume-missing"
+            )
+        )
+
+        val reply = outcome.replyText.orEmpty()
+        assertEquals(ResponseType.PRODUCT_LIST, outcome.responseType)
+        assertNull(outcome.productMessage)
+        assertEquals(3, outcome.products.size)
+        assertTrue("Unavailability notice missing: $reply", reply.contains("غير متوفر"))
+        assertTrue("Category card URL missing: $reply", reply.contains("https://store.example.test/product-category/mens-perfumes/"))
+        assertTrue("Alt 1 URL missing: $reply", reply.contains("https://store.example.test/product/dior-sauvage-edp/"))
+        assertTrue("Alt 2 URL missing: $reply", reply.contains("https://store.example.test/product/bleu-de-chanel/"))
+        assertTrue("Alt 3 URL missing: $reply", reply.contains("https://store.example.test/product/tom-ford-oud-wood/"))
+        assertEquals(ReplyQualityGrade.EXCELLENT, outcome.qualityReport?.grade)
+
+        // Also ensure single-alternative product_not_found remains PRODUCT_LIST rather than collapsing to PRODUCT_IMAGE
+        val singleAltPayload = SmartAdvisorResponseParser.parseKnowledgeItems(
+            itemsJson = """[{"id":1002,"name":"عطر ديور سوفاج","price":"460 ر.س","image":"https://store.example.test/wp-content/uploads/sauvage.jpg","url":"https://store.example.test/product/dior-sauvage-edp/"}]""",
+            intent = "PRODUCT_SEARCH",
+            summary = "غير متوفر حالياً",
+            categoryUrl = "https://store.example.test/product-category/mens-perfumes/",
+            productNotFound = true,
+            requestedProductName = "عطر جيفنشي جنتلمان"
+        )
+        assertEquals(ResponseType.PRODUCT_LIST, singleAltPayload.responseType)
+        assertNull(singleAltPayload.selectedProduct)
+        assertTrue(singleAltPayload.productNotFound)
+    }
 }

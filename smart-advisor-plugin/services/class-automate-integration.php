@@ -513,45 +513,62 @@ class SA_AutoMate_Integration {
 
                 // For CATEGORY_BROWSE / CATEGORY_LINK: NEVER dump unsolicited product lists!
                 $items = $is_cat_only ? [] : array_slice( (array) ( $cat_res['products'] ?? [] ), 0, $limit );
+                $is_product_not_found = ! empty( $cat_res['product_not_found'] );
+                $is_exact_product = ! empty( $cat_res['exact_product_matched'] );
+                $requested_prod_name = (string) ( $cat_res['requested_product_name'] ?? '' );
+                if ( $is_product_not_found && '' !== $requested_prod_name ) {
+                    array_unshift( $cat_facts, 'المنتج المطلوب غير متوفر حالياً: ' . $requested_prod_name );
+                }
                 $summary = ! empty( $cat_facts )
                     ? implode( ' | ', $cat_facts )
                     : (string) ( $cat_res['reply'] ?? '' );
 
+                $instruction = $is_cat_only
+                    ? ( ! empty( $cat_res['clarification_needed'] )
+                        ? 'توجد عدة تصنيفات محتملة. اسأل العميل سؤالاً توضيحياً واحداً بالخيارات المؤكدة فقط دون اختراع روابط.'
+                        : 'طلب العميل تصنيفاً أو تصنيفاً فرعياً. أرسل رابط التصنيف الموثوق المحدد مع سؤال واحد مناسب دون سرد قائمة منتجات، وصغ الرد النهائي في AutoMate AI.' )
+                    : ( $is_product_not_found
+                        ? ( 'لم يتوفر المنتج المحدد (' . ( '' !== $requested_prod_name ? $requested_prod_name : 'المنتج المطلوب' ) . ') في المتجر حالياً. اعتذر بلباقة واذكر عدم توفره، ثم أرسل رابط التصنيف الموثوق في سطر مستقل و' . ( ! empty( $items ) ? 'اقترح المنتجات البديلة المتوفرة (حتى 3 منتجات بروابطها)' : 'ادعُ العميل لتصفح القسم' ) . ' دون حذف أو اختراع أي رابط.' )
+                        : ( $is_exact_product && ! empty( $items )
+                            ? 'تم العثور على المنتج المحدد المطلوب ومتوفر في المتجر. اعرض بطاقة المنتج المؤكد بسعره وتفاصيله ورابطه الموثوق، وصغ الرد النهائي في AutoMate AI.'
+                            : ( ! empty( $items )
+                                ? 'هذه بيانات منتجات موثوقة (حتى 3 منتجات بروابطها). أرسل أسماء وروابط جميع المنتجات المؤكدة المعروضة (حتى 3 روابط منتجات) مع رابط التصنيف الموثوق إن وُجد دون اختصار أو اختراع روابط، وصغ الرد النهائي في AutoMate AI.'
+                                : 'هذه بيانات متجر موثوقة. لا تخترع حقائق أو أسعاراً أو روابط غير موجودة، وصغ الرد النهائي في AutoMate AI.' ) ) );
+
                 return self::respond( [
-                    'ok'                   => true,
-                    'source'               => 'smart_advisor_woocommerce',
-                    'store_name'           => $store_name,
-                    'intent'               => $cat_intent,
-                    'summary'              => $summary,
-                    'facts'                => $cat_facts,
-                    'categories'           => $categories,
-                    'candidate_categories' => (array) ( $cat_res['candidates'] ?? [] ),
-                    'clarification_needed' => ! empty( $cat_res['clarification_needed'] ),
-                    'matched_via_synonym'  => ! empty( $cat_res['matched_via_synonym'] ),
-                    'fallback_to_parent'   => ! empty( $cat_res['fallback_to_parent'] ),
-                    'category_id'          => $cat_res['category_id'],
-                    'category_name'        => $cat_res['category_name'],
-                    'category_url'         => $cat_res['category_url'],
-                    'parent_category_id'   => $cat_res['parent_category_id'] ?? null,
-                    'parent_category_name' => $cat_res['parent_category_name'] ?? null,
-                    'category_path'        => $cat_res['category_path'] ?? null,
-                    'category_level'       => (int) ( $cat_res['category_level'] ?? 0 ),
-                    'product_type'         => $cat_res['product_type'],
-                    'gender'               => $cat_res['gender'],
-                    'filters'              => $cat_res['filters'],
-                    'context_updated'      => (bool) $cat_res['context_updated'],
-                    'active_context'       => $cat_res['active_context'] ?? null,
-                    'items'                => $items,
-                    'products'             => $items,
-                    'has_verified_data'    => ! empty( $categories ) || ! empty( $items ) || ! empty( $cat_res['clarification_needed'] ),
-                    'suggested_reply'      => (string) ( $cat_res['reply'] ?? '' ),
-                    'instruction'          => $is_cat_only
-                        ? ( ! empty( $cat_res['clarification_needed'] )
-                            ? 'توجد عدة تصنيفات محتملة. اسأل العميل سؤالاً توضيحياً واحداً بالخيارات المؤكدة فقط دون اختراع روابط.'
-                            : 'طلب العميل تصنيفاً أو تصنيفاً فرعياً. أرسل رابط التصنيف الموثوق المحدد مع سؤال واحد مناسب دون سرد قائمة منتجات، وصغ الرد النهائي في AutoMate AI.' )
-                        : ( ! empty( $items )
-                            ? 'هذه بيانات منتجات موثوقة (حتى 3 منتجات بروابطها). أرسل أسماء وروابط جميع المنتجات المؤكدة المعروضة (حتى 3 روابط منتجات) مع رابط التصنيف الموثوق إن وُجد دون اختصار أو اختراع روابط، وصغ الرد النهائي في AutoMate AI.'
-                            : 'هذه بيانات متجر موثوقة. لا تخترع حقائق أو أسعاراً أو روابط غير موجودة، وصغ الرد النهائي في AutoMate AI.' ),
+                    'ok'                     => true,
+                    'source'                 => 'smart_advisor_woocommerce',
+                    'store_name'             => $store_name,
+                    'intent'                 => $cat_intent,
+                    'summary'                => $summary,
+                    'facts'                  => $cat_facts,
+                    'categories'             => $categories,
+                    'candidate_categories'   => (array) ( $cat_res['candidates'] ?? [] ),
+                    'clarification_needed'   => ! empty( $cat_res['clarification_needed'] ),
+                    'matched_via_synonym'    => ! empty( $cat_res['matched_via_synonym'] ),
+                    'fallback_to_parent'     => ! empty( $cat_res['fallback_to_parent'] ),
+                    'product_not_found'      => $is_product_not_found,
+                    'exact_product_matched'  => $is_exact_product,
+                    'requested_product_name' => $requested_prod_name,
+                    'selected_product_id'    => $cat_res['selected_product_id'] ?? null,
+                    'category_card'          => $cat_res['category_card'] ?? null,
+                    'category_id'            => $cat_res['category_id'],
+                    'category_name'          => $cat_res['category_name'],
+                    'category_url'           => $cat_res['category_url'],
+                    'parent_category_id'     => $cat_res['parent_category_id'] ?? null,
+                    'parent_category_name'   => $cat_res['parent_category_name'] ?? null,
+                    'category_path'          => $cat_res['category_path'] ?? null,
+                    'category_level'         => (int) ( $cat_res['category_level'] ?? 0 ),
+                    'product_type'           => $cat_res['product_type'],
+                    'gender'                 => $cat_res['gender'],
+                    'filters'                => $cat_res['filters'],
+                    'context_updated'        => (bool) $cat_res['context_updated'],
+                    'active_context'         => $cat_res['active_context'] ?? null,
+                    'items'                  => $items,
+                    'products'               => $items,
+                    'has_verified_data'      => ! empty( $categories ) || ! empty( $items ) || ! empty( $cat_res['clarification_needed'] ),
+                    'suggested_reply'        => (string) ( $cat_res['reply'] ?? '' ),
+                    'instruction'            => $instruction,
                 ], 200 );
             }
         }

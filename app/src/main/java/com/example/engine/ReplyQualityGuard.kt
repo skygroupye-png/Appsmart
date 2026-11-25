@@ -222,7 +222,21 @@ object ReplyQualityGuard {
                 }
             }
 
-            // Ensure resolved category browse / category link responses never drop the verified WooCommerce category link.
+            if (verifiedKnowledge.productNotFound) {
+                val lowerWorking = working.lowercase()
+                val mentionsUnavailability = lowerWorking.contains("غير متوفر") ||
+                    lowerWorking.contains("غير متاح") ||
+                    lowerWorking.contains("لم يتوفر") ||
+                    lowerWorking.contains("نفد") ||
+                    lowerWorking.contains("نفذ")
+                if (!mentionsUnavailability) {
+                    val reqName = verifiedKnowledge.requestedProductName.ifBlank { "المنتج المطلوب" }
+                    working = "عذراً، «$reqName» غير متوفر لدينا حالياً.\n\n$working".trim()
+                    repairs += "توضيح عدم توفر المنتج المطلوب"
+                }
+            }
+
+            // Ensure resolved category browse / category link / unfound-product category card responses never drop the verified WooCommerce category link.
             // Skip appending if the turn is asking a clarifying disambiguation question with no chosen category yet.
             val catUrl = if (verifiedKnowledge.clarificationNeeded) {
                 null
@@ -230,11 +244,12 @@ object ReplyQualityGuard {
                 verifiedKnowledge.categoryUrl?.trim()?.takeIf { it.isNotEmpty() }
                     ?: parsedPayload?.categoryUrl?.trim()?.takeIf { it.isNotEmpty() }
             }
-            if ((upperIntent == "CATEGORY_BROWSE" || upperIntent == "CATEGORY_LINK") &&
+            if ((upperIntent == "CATEGORY_BROWSE" || upperIntent == "CATEGORY_LINK" || verifiedKnowledge.productNotFound) &&
                 catUrl != null &&
                 !working.contains(catUrl)
             ) {
-                working = "$working\n\nرابط التصنيف الموثوق:\n$catUrl".trim()
+                val catLabel = if (verifiedKnowledge.productNotFound) "تصفح التصنيف البديل:" else "رابط التصنيف الموثوق:"
+                working = "$working\n\n$catLabel\n$catUrl".trim()
                 repairs += "إرفاق رابط التصنيف الموثوق"
             }
 
@@ -244,7 +259,7 @@ object ReplyQualityGuard {
                 val expectedProducts = parsedPayload.products
                     .filter { !it.productUrl.isNullOrBlank() }
                     .take(3)
-                if (expectedProducts.size >= 2) {
+                if (expectedProducts.size >= 2 || (verifiedKnowledge.productNotFound && expectedProducts.isNotEmpty())) {
                     val missingProducts = expectedProducts.filter { prod ->
                         val normProdUrl = normalizeUrlForComparison(prod.productUrl.orEmpty())
                         val presentUrls = URL_TOKEN_REGEX.findAll(working)

@@ -186,6 +186,67 @@
         return saveWishlist(list);
     }
 
+    function addCategoryCard(cardData) {
+        if (!cardData || !cardData.title) return;
+        var cardURL = safeURL(cardData.url);
+        if (!cardURL) return;
+
+        var card = document.createElement('div');
+        card.className = 'sa-category-card';
+
+        var link = document.createElement('a');
+        link.className = 'sa-category-card-link';
+        link.href = cardURL;
+
+        var imageURL = safeURL(cardData.image);
+        if (imageURL) {
+            var img = document.createElement('img');
+            img.className = 'sa-category-card-img';
+            img.src = imageURL;
+            img.loading = 'lazy';
+            img.decoding = 'async';
+            img.alt = String(cardData.title);
+            link.appendChild(img);
+        }
+
+        var body = document.createElement('div');
+        body.className = 'sa-category-card-body';
+
+        var badge = document.createElement('span');
+        badge.className = 'sa-category-card-badge';
+        badge.textContent = 'تصفح القسم';
+        body.appendChild(badge);
+
+        var title = document.createElement('div');
+        title.className = 'sa-category-card-title';
+        title.textContent = String(cardData.title);
+        body.appendChild(title);
+
+        if (cardData.subtitle && String(cardData.subtitle) !== String(cardData.title)) {
+            var sub = document.createElement('div');
+            sub.className = 'sa-category-card-sub';
+            sub.textContent = String(cardData.subtitle);
+            body.appendChild(sub);
+        }
+
+        if (typeof cardData.product_count === 'number' && cardData.product_count > 0) {
+            var count = document.createElement('div');
+            count.className = 'sa-category-card-count';
+            count.textContent = cardData.product_count + ' منتج متوفر';
+            body.appendChild(count);
+        }
+
+        var cta = document.createElement('span');
+        cta.className = 'sa-category-card-cta';
+        cta.textContent = String(cardData.cta_label || 'تصفح التصنيف');
+        body.appendChild(cta);
+
+        link.appendChild(body);
+        card.appendChild(link);
+        msgs.appendChild(card);
+        msgs.scrollTop = msgs.scrollHeight;
+    }
+
     function addProducts(products) {
         if (!Array.isArray(products) || !products.length) return;
         var wrap = document.createElement('div'); wrap.className = 'sa-products-wrapper';
@@ -382,6 +443,7 @@
             }
             var reply = String(data.reply || 'لا يوجد رد');
             addText('bot', reply);
+            if (data.category_card && typeof data.category_card === 'object') addCategoryCard(data.category_card);
             if (Array.isArray(data.products) && data.products.length) addProducts(data.products);
             addHistory(message, reply);
         })

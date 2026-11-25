@@ -109,7 +109,7 @@ object ReplyQualityAuditor {
                 verifiedKnowledge.categoryUrl?.trim()?.takeIf { it.isNotEmpty() }
                     ?: parsedPayload?.categoryUrl?.trim()?.takeIf { it.isNotEmpty() }
             }
-            if ((upperIntent == "CATEGORY_BROWSE" || upperIntent == "CATEGORY_LINK") &&
+            if ((upperIntent == "CATEGORY_BROWSE" || upperIntent == "CATEGORY_LINK" || verifiedKnowledge.productNotFound) &&
                 expectedCatUrl != null &&
                 !clean.contains(expectedCatUrl)
             ) {

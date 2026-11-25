@@ -531,21 +531,31 @@ class Core_Chat_Controller {
                 $formatted_web_products = ! empty( $cat_res['products'] )
                     ? self::format_products( array_slice( (array) $cat_res['products'], 0, 3 ) )
                     : [];
+                $web_intent = (string) ( $cat_res['intent'] ?? '' );
+                $include_cat_card = ! empty( $cat_res['category_card'] ) && (
+                    ! empty( $cat_res['product_not_found'] )
+                    || in_array( $web_intent, [ SA_Category_Intent_Service::INTENT_CATEGORY_BROWSE, SA_Category_Intent_Service::INTENT_CATEGORY_LINK ], true )
+                );
                 return self::chat_response(
                     (string) ( $cat_res['reply'] ?? '' ),
                     $formatted_web_products,
                     $web_ctx_out,
                     $web_state_out,
                     [
-                        'intent'               => $cat_res['intent'] ?? null,
-                        'category_id'          => $cat_res['category_id'] ?? null,
-                        'category_name'        => $cat_res['category_name'] ?? null,
-                        'category_url'         => $cat_res['category_url'] ?? null,
-                        'parent_category_id'   => $cat_res['parent_category_id'] ?? null,
-                        'parent_category_name' => $cat_res['parent_category_name'] ?? null,
-                        'category_path'        => $cat_res['category_path'] ?? null,
-                        'category_level'       => (int) ( $cat_res['category_level'] ?? 0 ),
-                        'clarification_needed' => ! empty( $cat_res['clarification_needed'] ),
+                        'intent'                 => $cat_res['intent'] ?? null,
+                        'category_id'            => $cat_res['category_id'] ?? null,
+                        'category_name'          => $cat_res['category_name'] ?? null,
+                        'category_url'           => $cat_res['category_url'] ?? null,
+                        'parent_category_id'     => $cat_res['parent_category_id'] ?? null,
+                        'parent_category_name'   => $cat_res['parent_category_name'] ?? null,
+                        'category_path'          => $cat_res['category_path'] ?? null,
+                        'category_level'         => (int) ( $cat_res['category_level'] ?? 0 ),
+                        'clarification_needed'   => ! empty( $cat_res['clarification_needed'] ),
+                        'product_not_found'      => ! empty( $cat_res['product_not_found'] ),
+                        'exact_product_matched'  => ! empty( $cat_res['exact_product_matched'] ),
+                        'requested_product_name' => (string) ( $cat_res['requested_product_name'] ?? '' ),
+                        'selected_product_id'    => $cat_res['selected_product_id'] ?? null,
+                        'category_card'          => $include_cat_card ? $cat_res['category_card'] : null,
                     ]
                 );
             }
@@ -732,7 +742,7 @@ class Core_Chat_Controller {
                 'rating_count' => isset( $p['rating_count'] ) ? absint( $p['rating_count'] ) : null,
                 'cart_url'          => $cart_url,
                 'cart_label'        => $cart_label,
-                'is_alternative'    => ! empty( $p['alternative_for'] ),
+                'is_alternative'    => ! empty( $p['is_alternative'] ) || ! empty( $p['alternative_for'] ),
                 'alternative_reasons' => array_map( 'sanitize_text_field', array_filter( (array) ( $p['alternative_reasons'] ?? [] ), 'is_scalar' ) ),
             ];
         }
