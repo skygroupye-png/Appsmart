@@ -8,12 +8,19 @@ import com.example.data.preferences.AiSettingsPrefs
 import com.example.data.preferences.AiSettingsState
 import com.example.data.preferences.ResponseLength
 import com.example.data.security.SmartAdvisorPrefs
+import android.app.PendingIntent
+import android.content.Intent
+import com.example.engine.CategoryCardPayload
 import com.example.engine.ConversationMemoryManager
+import com.example.engine.IdempotencyGuard
+import com.example.engine.PendingReplyCoordinator
+import com.example.engine.ReplyDispatcher
 import com.example.engine.ReplyQualityAuditor
 import com.example.engine.ReplyQualityGrade
 import com.example.engine.ReplyQualityGuard
 import com.example.engine.ResponseType
 import com.example.engine.SmartCollaborationCoordinator
+import com.example.media.ProductImageCacheManager
 import com.example.network.HttpTransport
 import com.example.network.ai.AIReplyEngine
 import com.example.network.security.SecretVault
@@ -938,5 +945,96 @@ class HierarchicalCategoryRoutingTest {
         assertTrue(singleAltPayload.productNotFound)
         assertNotNull(singleAltPayload.categoryCard)
         assertEquals("عطور رجالية", singleAltPayload.categoryCard!!.title)
+    }
+
+    @Test
+    fun `category_image populates categoryCard imageUrl, rejects placeholders, and dispatches WhatsApp image card`() = runBlocking {
+        val catJson = """
+            {
+              "ok": true,
+              "store_name": "متجر النخبة",
+              "intent": "CATEGORY_LINK",
+              "category_id": 101,
+              "category_name": "عطور رجالية",
+              "category_url": "https://store.example.test/product-category/mens-perfumes/",
+              "category_image": "https://store.example.test/wp-content/uploads/mens-perfumes-banner.jpg",
+              "category_path": "العطور ← عطور رجالية",
+              "reply": "تفضل رابط قسم عطور رجالية:\nhttps://store.example.test/product-category/mens-perfumes/"
+            }
+        """.trimIndent()
+
+        val parsed = SmartAdvisorResponseParser.parseReplyEndpoint(catJson)!!
+        assertEquals(ResponseType.CATEGORY_LINK, parsed.responseType)
+        assertNull(parsed.selectedProduct)
+        assertNotNull(parsed.categoryCard)
+        assertEquals(
+            "https://store.example.test/wp-content/uploads/mens-perfumes-banner.jpg",
+            parsed.categoryCard!!.imageUrl
+        )
+        assertTrue(parsed.categoryCard!!.canSendAsImage())
+        assertTrue(parsed.categoryCard!!.buildCaption("متجر النخبة").contains("عطور رجالية"))
+
+        val placeholderJson = catJson.replace(
+            "https://store.example.test/wp-content/uploads/mens-perfumes-banner.jpg",
+            "https://store.example.test/wp-content/uploads/woocommerce-placeholder.png"
+        )
+        val parsedPlaceholder = SmartAdvisorResponseParser.parseReplyEndpoint(placeholderJson)!!
+        assertEquals(ResponseType.CATEGORY_LINK, parsedPlaceholder.responseType)
+        assertNull(parsedPlaceholder.categoryCard?.imageUrl)
+        assertFalse(parsedPlaceholder.categoryCard!!.canSendAsImage())
+
+        // Verify ReplyDispatcher sends custom category image via Accessibility handoff when valid
+        val validPngBytes = byteArrayOf(
+            0x89.toByte(), 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A,
+            0x00, 0x00, 0x00, 0x0D, 0x49, 0x48, 0x44, 0x52,
+            0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01,
+            0x08, 0x02, 0x00, 0x00, 0x00, 0x90.toByte(), 0x77, 0x53, 0xDE.toByte(),
+            0x00, 0x00, 0x00, 0x0C, 0x49, 0x44, 0x41, 0x54,
+            0x08, 0xD7.toByte(), 0x63, 0xF8.toByte(), 0xFF.toByte(), 0xFF.toByte(), 0x3F, 0x00,
+            0x05, 0xFE.toByte(), 0x02, 0xFE.toByte(), 0xDC.toByte(), 0xCC.toByte(), 0x59, 0xE7.toByte(),
+            0x00, 0x00, 0x00, 0x00, 0x49, 0x45, 0x4E, 0x44, 0xAE.toByte(), 0x42, 0x60, 0x82.toByte()
+        )
+        val imgTransport = object : HttpTransport() {
+            override suspend fun downloadBinary(url: String, timeoutSeconds: Int): BinaryResult {
+                return BinaryResult.Success(validPngBytes, "image/png", 200)
+            }
+        }
+        val cacheManager = ProductImageCacheManager(context, imgTransport)
+        val pendingCoord = PendingReplyCoordinator()
+        val idempotency = IdempotencyGuard(db.dedupKeyDao())
+        val dispatcher = ReplyDispatcher(context, pendingCoord, idempotency, cacheManager)
+
+        val msgKey = IdempotencyGuard.deriveMsgKey("com.whatsapp", "cat-sender-1", "رابط العطور")
+        assertTrue(idempotency.tryAcquireReservation(msgKey))
+        val pendingIntent = PendingIntent.getActivity(
+            context,
+            901,
+            Intent("com.example.TEST_CAT_CHAT"),
+            PendingIntent.FLAG_IMMUTABLE
+        )
+        var handoffCalls = 0
+        val sendOutcome = dispatcher.dispatchCategoryCardReply(
+            msgKey = msgKey,
+            targetPackage = "com.whatsapp",
+            senderName = "فهد",
+            categoryCard = parsed.categoryCard,
+            captionText = parsed.replyText,
+            fallbackTextReply = parsed.replyText,
+            storeName = "متجر النخبة",
+            replyAction = null,
+            contentIntent = pendingIntent,
+            useAccessibilityFallback = true,
+            contentSendInvoker = { handoffCalls++ }
+        )
+        assertTrue(sendOutcome is ReplyDispatcher.SendOutcome.Sent)
+        assertTrue((sendOutcome as ReplyDispatcher.SendOutcome.Sent).isHandoff)
+        assertEquals("Accessibility-CategoryImage", sendOutcome.deliveryMethod)
+        assertEquals(1, handoffCalls)
+        val queued = pendingCoord.peekValidForPackage("com.whatsapp")
+        assertNotNull(queued)
+        assertEquals(ResponseType.CATEGORY_LINK, queued!!.responseType)
+        assertTrue(queued.requireCaptionBeforeSend)
+        assertFalse(queued.imageUri.isNullOrBlank())
+        assertTrue(queued.replyText.contains("https://store.example.test/product-category/mens-perfumes/"))
     }
 }

@@ -653,6 +653,34 @@ sa_assert_659(
     && 'instock' === ( $wc_nf['products'][0]['stock_status'] ?? '' )
 );
 
+// 7. Category link & browse emit visual category_card driven by custom WooCommerce category image (+ ancestor fallback, never placeholder)
+$r_cat_link = send_wa_659( '967777300006', 'أرسل رابط تصنيف عطور رجالية', 'u-7a' )->get_data();
+$wc_cat_browse = Core_Chat_Controller::handle( new WP_REST_Request( [
+    'message' => 'أبي أتصفح العطور',
+    'history' => [],
+] ) )->get_data();
+// Remove child thumbnail and assign custom meta key on another branch to test ancestor inheritance + custom meta resolution
+global $sa_test_term_meta;
+$sa_test_term_meta[101] = [];
+SA_Taxonomy_Tree_Resolver::reset_cache();
+$inherited_img = SA_Taxonomy_Tree_Resolver::resolve_term_image( 101, [ 100 ] );
+$sa_test_term_meta[200] = [ 'category_image' => 'https://shop.example.test/wp-content/uploads/custom-shoes-banner.jpg' ];
+$custom_meta_img = SA_Taxonomy_Tree_Resolver::resolve_term_image( 200, [] );
+$sa_test_term_meta[300] = [ 'category_image' => 'https://shop.example.test/placeholder.png' ];
+$placeholder_rejected = SA_Taxonomy_Tree_Resolver::resolve_term_image( 300, [] );
+
+sa_assert_659(
+    '7. Category link/browse cards emit custom category image, inherit parent image when child lacks one, and reject placeholders',
+    SA_Category_Intent_Service::INTENT_CATEGORY_LINK === ( $r_cat_link['intent'] ?? '' )
+    && 'https://shop.example.test/wp-content/uploads/img-7001.jpg' === ( $r_cat_link['category_card']['image'] ?? '' )
+    && 'https://shop.example.test/wp-content/uploads/img-7001.jpg' === ( $r_cat_link['category_image'] ?? '' )
+    && ! empty( $wc_cat_browse['category_card'] )
+    && 'https://shop.example.test/wp-content/uploads/img-7000.jpg' === ( $wc_cat_browse['category_card']['image'] ?? '' )
+    && 'https://shop.example.test/wp-content/uploads/img-7000.jpg' === $inherited_img
+    && 'https://shop.example.test/wp-content/uploads/custom-shoes-banner.jpg' === $custom_meta_img
+    && '' === $placeholder_rejected
+);
+
 $failed = 0;
 foreach ( $results as $r ) {
     echo ( $r['ok'] ? "[PASS] " : "[FAIL] " ) . $r['name'] . "\n";

@@ -346,6 +346,10 @@ class AutoReplyEngine internal constructor(
         val textContent = replyToSend.orEmpty()
         var finalOutcome: ReplyDispatcher.SendOutcome? = null
 
+        val isCategoryImageCard = decision.categoryCard?.canSendAsImage() == true &&
+            (decision.responseType == ResponseType.CATEGORY_LINK ||
+                (decision.productNotFound && decision.products.isEmpty()))
+
         if (decision.responseType == ResponseType.PRODUCT_IMAGE &&
             decision.productMessage?.canSendAsImage() == true
         ) {
@@ -362,6 +366,26 @@ class AutoReplyEngine internal constructor(
                 directMethodLabel = "DirectReply",
                 accessibilityTextMethodLabel = "Accessibility",
                 accessibilityImageMethodLabel = "Accessibility-ProductImage",
+                directSendInvoker = incoming.directSendInvoker,
+                contentSendInvoker = incoming.contentSendInvoker
+            )
+        } else if (isCategoryImageCard) {
+            val catCard = decision.categoryCard!!
+            val caption = textContent.ifBlank { catCard.buildCaption(decision.storeName) }
+            finalOutcome = replyDispatcher.dispatchCategoryCardReply(
+                msgKey = incoming.msgKey,
+                targetPackage = incoming.packageName,
+                senderName = incoming.senderName,
+                categoryCard = catCard,
+                captionText = caption,
+                fallbackTextReply = decision.fallbackTextReply.ifBlank { caption },
+                storeName = decision.storeName,
+                replyAction = incoming.replyAction,
+                contentIntent = incoming.contentIntent,
+                useAccessibilityFallback = settings.useAccessibilityFallback,
+                directMethodLabel = "DirectReply",
+                accessibilityTextMethodLabel = "Accessibility",
+                accessibilityImageMethodLabel = "Accessibility-CategoryImage",
                 directSendInvoker = incoming.directSendInvoker,
                 contentSendInvoker = incoming.contentSendInvoker
             )
@@ -424,6 +448,8 @@ class AutoReplyEngine internal constructor(
                 val rawReply = when {
                     decision.responseType == ResponseType.PRODUCT_IMAGE ->
                         decision.displayReplyText.ifBlank { "[صورة منتج]\n$textContent".trim() }
+                    isCategoryImageCard ->
+                        decision.displayReplyText.ifBlank { "[صورة تصنيف]\n$textContent".trim() }
                     ruleReplyType == ReplyRuleEntity.REPLY_TYPE_IMAGE ->
                         "[صورة] $textContent".trim()
                     else -> textContent

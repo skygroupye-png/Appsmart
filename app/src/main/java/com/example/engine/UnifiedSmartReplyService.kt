@@ -422,15 +422,21 @@ class UnifiedSmartReplyService internal constructor(
                     }
                     val isProductImage = collab.responseType == ResponseType.PRODUCT_IMAGE &&
                         collab.productMessage?.canSendAsImage() == true
-                    val finalReplyText = if (isProductImage) {
-                        collab.productMessage!!.buildCaption().ifBlank { collab.replyText }
-                    } else {
-                        collab.replyText
+                    val isCategoryImageCard = !isProductImage &&
+                        collab.categoryCard?.canSendAsImage() == true &&
+                        (collab.responseType == ResponseType.CATEGORY_LINK ||
+                            (collab.productNotFound && collab.products.isEmpty()))
+                    val finalReplyText = when {
+                        isProductImage -> collab.productMessage!!.buildCaption().ifBlank { collab.replyText }
+                        isCategoryImageCard -> collab.replyText.ifBlank {
+                            collab.categoryCard!!.buildCaption(collab.storeName)
+                        }
+                        else -> collab.replyText
                     }
-                    val displayText = if (isProductImage) {
-                        "[صورة منتج]\n$finalReplyText"
-                    } else {
-                        finalReplyText
+                    val displayText = when {
+                        isProductImage -> "[صورة منتج]\n$finalReplyText"
+                        isCategoryImageCard -> "[صورة تصنيف]\n$finalReplyText"
+                        else -> finalReplyText
                     }
                     return Decision(
                         matched = true,
@@ -438,8 +444,12 @@ class UnifiedSmartReplyService internal constructor(
                         displayReplyText = displayText,
                         sourceLabel = label,
                         sourceCategory = category,
-                        replyType = if (isProductImage) ReplyRuleEntity.REPLY_TYPE_BOTH else ReplyRuleEntity.REPLY_TYPE_TEXT,
-                        imageUri = if (isProductImage) collab.productMessage?.imageUrl else null,
+                        replyType = if (isProductImage || isCategoryImageCard) ReplyRuleEntity.REPLY_TYPE_BOTH else ReplyRuleEntity.REPLY_TYPE_TEXT,
+                        imageUri = when {
+                            isProductImage -> collab.productMessage?.imageUrl
+                            isCategoryImageCard -> collab.categoryCard?.imageUrl
+                            else -> null
+                        },
                         evaluatedPath = evaluated,
                         latencyMs = elapsed(startMs),
                         conversationKey = collab.conversationKey,
@@ -842,14 +852,22 @@ class UnifiedSmartReplyService internal constructor(
                                 requestedProductName = parsed.requestedProductName
                             )
                         }
-                        if (parsed.replyText.isNotBlank()) {
-                            val scrubbed = SensitiveDataRedactor.scrub(parsed.replyText, secretVault)
+                        val isCatImageCard = parsed.categoryCard?.canSendAsImage() == true &&
+                            (parsed.responseType == ResponseType.CATEGORY_LINK ||
+                                (parsed.productNotFound && parsed.products.isEmpty()))
+                        val resolvedSkillText = parsed.replyText.ifBlank {
+                            if (isCatImageCard) parsed.categoryCard?.buildCaption(parsed.storeName).orEmpty() else ""
+                        }
+                        if (resolvedSkillText.isNotBlank()) {
+                            val scrubbed = SensitiveDataRedactor.scrub(resolvedSkillText, secretVault)
                             return Decision(
                                 matched = true,
                                 replyText = scrubbed,
-                                displayReplyText = scrubbed,
+                                displayReplyText = if (isCatImageCard) "[صورة تصنيف]\n$scrubbed" else scrubbed,
                                 sourceLabel = successLabel,
                                 sourceCategory = successCategory,
+                                replyType = if (isCatImageCard) ReplyRuleEntity.REPLY_TYPE_BOTH else ReplyRuleEntity.REPLY_TYPE_TEXT,
+                                imageUri = if (isCatImageCard) parsed.categoryCard?.imageUrl else null,
                                 evaluatedPath = evaluated,
                                 latencyMs = elapsedMs,
                                 conversationKey = conversationKey,

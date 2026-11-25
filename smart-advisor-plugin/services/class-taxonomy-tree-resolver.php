@@ -1211,6 +1211,104 @@ class SA_Taxonomy_Tree_Resolver {
     }
 
     /**
+     * Check whether a resolved category image URL is genuine (non-empty and non-placeholder).
+     */
+    public static function is_valid_custom_term_image_url( $url ) {
+        if ( ! is_string( $url ) ) {
+            return false;
+        }
+        $clean = trim( $url );
+        if ( '' === $clean || ! filter_var( $clean, FILTER_VALIDATE_URL ) ) {
+            return false;
+        }
+        $lower = strtolower( $clean );
+        $blocked = [
+            'woocommerce-placeholder',
+            '/placeholder.',
+            'placeholder.png',
+            'placeholder.jpg',
+            'placeholder.jpeg',
+            'placeholder.webp',
+            'no-image',
+            'no_image',
+            'default-product',
+        ];
+        foreach ( $blocked as $marker ) {
+            if ( false !== strpos( $lower, $marker ) ) {
+                return false;
+            }
+        }
+        if ( function_exists( 'wc_placeholder_img_src' ) ) {
+            $wc_ph = trim( (string) wc_placeholder_img_src() );
+            if ( '' !== $wc_ph && 0 === strcasecmp( $clean, $wc_ph ) ) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    /**
+     * Resolve custom WooCommerce category image (thumbnail_id or custom category meta keys).
+     * Checks the category itself first, then walks ancestor_ids closest-to-root if child has no custom image.
+     * Never fabricates or returns placeholder URLs.
+     */
+    public static function resolve_term_image( $term_id, array $ancestor_ids = [], $preferred_size = 'large' ) {
+        $term_id = (int) $term_id;
+        if ( $term_id <= 0 || ! function_exists( 'get_term_meta' ) ) {
+            return '';
+        }
+
+        $candidate_ids = [ $term_id ];
+        if ( ! empty( $ancestor_ids ) ) {
+            foreach ( array_reverse( array_map( 'intval', $ancestor_ids ) ) as $aid ) {
+                if ( $aid > 0 && ! in_array( $aid, $candidate_ids, true ) ) {
+                    $candidate_ids[] = $aid;
+                }
+            }
+        }
+
+        $meta_keys = [
+            'thumbnail_id',
+            'category_image',
+            'cat_image',
+            'banner_id',
+            'image_id',
+            'header_image',
+            'sa_category_image',
+        ];
+
+        foreach ( $candidate_ids as $cid ) {
+            foreach ( $meta_keys as $mkey ) {
+                $raw = get_term_meta( $cid, $mkey, true );
+                if ( is_array( $raw ) ) {
+                    $raw = $raw['id'] ?? $raw['url'] ?? '';
+                }
+                if ( is_numeric( $raw ) && (int) $raw > 0 ) {
+                    $att_id = (int) $raw;
+                    $url = '';
+                    if ( function_exists( 'wp_get_attachment_image_url' ) ) {
+                        $url = (string) (
+                            wp_get_attachment_image_url( $att_id, $preferred_size )
+                            ?: wp_get_attachment_image_url( $att_id, 'medium' )
+                            ?: wp_get_attachment_image_url( $att_id, 'full' )
+                        );
+                    }
+                    if ( '' === $url && function_exists( 'wp_get_attachment_url' ) ) {
+                        $url = (string) wp_get_attachment_url( $att_id );
+                    }
+                    if ( self::is_valid_custom_term_image_url( $url ) ) {
+                        return esc_url_raw( $url );
+                    }
+                } elseif ( is_string( $raw ) && self::is_valid_custom_term_image_url( $raw ) ) {
+                    return esc_url_raw( trim( $raw ) );
+                }
+            }
+        }
+
+        return '';
+    }
+
+    /**
      * Format a tree node into the unified public term metadata array.
      */
     public static function format_public_term( $node, $tree = null ) {
@@ -1226,16 +1324,11 @@ class SA_Taxonomy_Tree_Resolver {
                 ];
             }
         }
-        $image = '';
-        if ( function_exists( 'get_term_meta' ) && function_exists( 'wp_get_attachment_image_url' ) ) {
-            $thumb_id = (int) get_term_meta( (int) $node['term_id'], 'thumbnail_id', true );
-            if ( $thumb_id > 0 ) {
-                $thumb_url = wp_get_attachment_image_url( $thumb_id, 'medium' );
-                if ( is_string( $thumb_url ) && '' !== trim( $thumb_url ) ) {
-                    $image = esc_url_raw( $thumb_url );
-                }
-            }
-        }
+        $image = self::resolve_term_image(
+            (int) $node['term_id'],
+            (array) ( $node['ancestor_ids'] ?? [] ),
+            'large'
+        );
         return [
             'term_id'            => (int) $node['term_id'],
             'name'               => (string) $node['name'],

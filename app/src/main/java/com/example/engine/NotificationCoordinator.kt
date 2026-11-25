@@ -457,31 +457,42 @@ class NotificationCoordinator internal constructor(
                 val isProductImage = parsedSa?.responseType == ResponseType.PRODUCT_IMAGE &&
                     parsedSa.selectedProduct?.canSendAsImage() == true
                 val selectedProduct = if (isProductImage) parsedSa?.selectedProduct else null
-                val reply = if (isProductImage && selectedProduct != null) {
-                    selectedProduct.buildCaption()
+                val categoryCard = if (!isProductImage &&
+                    parsedSa?.categoryCard?.canSendAsImage() == true &&
+                    (parsedSa.responseType == ResponseType.CATEGORY_LINK ||
+                        (parsedSa.productNotFound && parsedSa.products.isEmpty()))
+                ) {
+                    parsedSa.categoryCard
                 } else {
-                    parsedSa?.replyText?.takeIf { it.isNotBlank() }
+                    null
+                }
+                val reply = when {
+                    isProductImage && selectedProduct != null -> selectedProduct.buildCaption()
+                    categoryCard != null -> parsedSa?.replyText?.takeIf { it.isNotBlank() }
+                        ?: categoryCard.buildCaption(parsedSa?.storeName.orEmpty())
+                    else -> parsedSa?.replyText?.takeIf { it.isNotBlank() }
                         ?: VariableEngine.extractReply(result.body, replyKey)
                 }
 
-                if (reply.isNullOrBlank() && selectedProduct == null) {
+                if (reply.isNullOrBlank() && selectedProduct == null && categoryCard == null) {
                     idempotencyGuard.markCompleted(msgKey)
                     CoordinatorResult(msgKey, "WEBHOOK_NO_REPLY")
                 } else {
-                    val textFallback = if (selectedProduct != null) {
-                        parsedSa?.replyText?.takeIf { it.isNotBlank() }
+                    val textFallback = when {
+                        selectedProduct != null -> parsedSa?.replyText?.takeIf { it.isNotBlank() }
                             ?: selectedProduct.buildTextFallbackReply()
-                    } else {
-                        reply.orEmpty()
+                        categoryCard != null -> parsedSa?.replyText?.takeIf { it.isNotBlank() }
+                            ?: categoryCard.buildTextFallbackReply(parsedSa?.storeName.orEmpty())
+                        else -> reply.orEmpty()
                     }
-                    val loggedReply = if (selectedProduct != null) {
-                        "[صورة منتج]\n${selectedProduct.buildCaption()}"
-                    } else {
-                        reply.orEmpty()
+                    val loggedReply = when {
+                        selectedProduct != null -> "[صورة منتج]\n${selectedProduct.buildCaption()}"
+                        categoryCard != null -> "[صورة تصنيف]\n${reply.orEmpty()}"
+                        else -> reply.orEmpty()
                     }
 
-                    val sendOutcome = if (selectedProduct != null) {
-                        replyDispatcher.dispatchProductReply(
+                    val sendOutcome = when {
+                        selectedProduct != null -> replyDispatcher.dispatchProductReply(
                             msgKey = msgKey,
                             targetPackage = payload.packageName,
                             senderName = payload.senderName,
@@ -497,8 +508,24 @@ class NotificationCoordinator internal constructor(
                             directSendInvoker = payload.directSendInvoker,
                             contentSendInvoker = payload.contentSendInvoker
                         )
-                    } else {
-                        replyDispatcher.dispatchReply(
+                        categoryCard != null -> replyDispatcher.dispatchCategoryCardReply(
+                            msgKey = msgKey,
+                            targetPackage = payload.packageName,
+                            senderName = payload.senderName,
+                            categoryCard = categoryCard,
+                            captionText = reply.orEmpty(),
+                            fallbackTextReply = textFallback,
+                            storeName = parsedSa?.storeName.orEmpty(),
+                            replyAction = payload.replyAction,
+                            contentIntent = payload.contentIntent,
+                            useAccessibilityFallback = useAccessibilityFallback,
+                            directMethodLabel = "SmartAdvisor-DirectReply",
+                            accessibilityTextMethodLabel = "SmartAdvisor-Accessibility",
+                            accessibilityImageMethodLabel = "SmartAdvisor-CategoryImage",
+                            directSendInvoker = payload.directSendInvoker,
+                            contentSendInvoker = payload.contentSendInvoker
+                        )
+                        else -> replyDispatcher.dispatchReply(
                             msgKey = msgKey,
                             targetPackage = payload.packageName,
                             senderName = payload.senderName,

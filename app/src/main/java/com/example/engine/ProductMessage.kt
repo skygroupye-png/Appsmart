@@ -16,6 +16,35 @@ data class CategoryCardPayload(
     val ctaLabel: String = "تصفح التصنيف"
 ) {
     fun isValid(): Boolean = title.isNotBlank() && ProductMessage.isValidWebUrl(url)
+
+    fun hasValidImageUrl(): Boolean = ProductMessage.isValidProductImageUrl(imageUrl)
+
+    fun canSendAsImage(): Boolean = isValid() && hasValidImageUrl()
+
+    fun buildCaption(storeName: String = ""): String {
+        val cleanStore = ProductMessage.normalizeInlineText(storeName)
+        val cleanTitle = ProductMessage.normalizeInlineText(title)
+        val cleanSub = ProductMessage.normalizeInlineText(subtitle)
+        val header = when {
+            cleanStore.isNotEmpty() && cleanTitle.isNotEmpty() -> "📂 *$cleanTitle* — $cleanStore"
+            cleanTitle.isNotEmpty() -> "📂 *$cleanTitle*"
+            else -> ""
+        }
+        val subLine = cleanSub.takeIf { it.isNotEmpty() && it != cleanTitle }
+        val countLine = productCount.takeIf { it > 0 }?.let { "عدد المنتجات المتوفرة: $it" }
+        val cleanCta = ProductMessage.normalizeInlineText(ctaLabel).ifBlank { "تصفح التصنيف" }
+        val urlBlock = url.trim().takeIf { ProductMessage.isValidWebUrl(it) }?.let {
+            "$cleanCta:\n$it"
+        }
+        return listOfNotNull(
+            header.takeIf { it.isNotEmpty() },
+            subLine,
+            countLine,
+            urlBlock
+        ).joinToString("\n\n")
+    }
+
+    fun buildTextFallbackReply(storeName: String = ""): String = buildCaption(storeName)
 }
 
 data class ProductMessage(

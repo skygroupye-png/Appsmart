@@ -191,31 +191,39 @@
         var cardURL = safeURL(cardData.url);
         if (!cardURL) return;
 
+        var imageURL = safeURL(cardData.image);
         var card = document.createElement('div');
-        card.className = 'sa-category-card';
+        card.className = imageURL ? 'sa-category-card has-image' : 'sa-category-card';
 
         var link = document.createElement('a');
         link.className = 'sa-category-card-link';
         link.href = cardURL;
 
-        var imageURL = safeURL(cardData.image);
+        var badge = document.createElement('span');
+        badge.className = 'sa-category-card-badge';
+        badge.textContent = 'تصفح القسم';
+
         if (imageURL) {
+            var media = document.createElement('div');
+            media.className = 'sa-category-card-media';
+
             var img = document.createElement('img');
             img.className = 'sa-category-card-img';
             img.src = imageURL;
             img.loading = 'lazy';
             img.decoding = 'async';
             img.alt = String(cardData.title);
-            link.appendChild(img);
+            media.appendChild(img);
+            media.appendChild(badge);
+            link.appendChild(media);
         }
 
         var body = document.createElement('div');
         body.className = 'sa-category-card-body';
 
-        var badge = document.createElement('span');
-        badge.className = 'sa-category-card-badge';
-        badge.textContent = 'تصفح القسم';
-        body.appendChild(badge);
+        if (!imageURL) {
+            body.appendChild(badge);
+        }
 
         var title = document.createElement('div');
         title.className = 'sa-category-card-title';
@@ -514,7 +522,17 @@
             }
             var reply = String(data.reply || 'لا يوجد رد');
             addText('bot', reply);
-            if (data.category_card && typeof data.category_card === 'object') addCategoryCard(data.category_card);
+            var catCard = (data.category_card && typeof data.category_card === 'object') ? data.category_card : null;
+            if (!catCard && (data.intent === 'CATEGORY_BROWSE' || data.intent === 'CATEGORY_LINK') && data.category_url && data.category_name) {
+                catCard = {
+                    title: data.category_name,
+                    subtitle: data.category_path || data.parent_category_name || '',
+                    url: data.category_url,
+                    image: data.category_image || '',
+                    cta_label: 'تصفح التصنيف'
+                };
+            }
+            if (catCard) addCategoryCard(catCard);
             if (Array.isArray(data.products) && data.products.length) addProducts(data.products);
             addHistory(message, reply);
         })

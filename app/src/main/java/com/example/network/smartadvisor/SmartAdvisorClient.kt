@@ -155,7 +155,8 @@ class SmartAdvisorClient internal constructor(
         val productNotFound: Boolean = false,
         val exactProductMatched: Boolean = false,
         val requestedProductName: String = "",
-        val categoryCard: CategoryCardPayload? = null
+        val categoryCard: CategoryCardPayload? = null,
+        val categoryImage: String? = null
     ) {
         fun toParsedPayload(selectedProductId: Long? = null): SmartAdvisorResponseParser.ParsedPayload =
             SmartAdvisorResponseParser.parseKnowledgeItems(
@@ -175,7 +176,8 @@ class SmartAdvisorClient internal constructor(
                 productNotFound = productNotFound,
                 exactProductMatched = exactProductMatched,
                 requestedProductName = requestedProductName,
-                categoryCard = categoryCard
+                categoryCard = categoryCard,
+                categoryImage = categoryImage
             )
     }
 
@@ -958,6 +960,9 @@ class SmartAdvisorClient internal constructor(
             val categoryCard = SmartAdvisorResponseParser.parseCategoryCardObject(
                 (obj["category_card"] as? JsonObject) ?: (dataObj["category_card"] as? JsonObject)
             )
+            val categoryImage = (obj["category_image"] ?: dataObj["category_image"])?.jsonPrimitive?.contentOrNull?.trim()
+                ?.takeIf { it.isNotEmpty() }
+                ?: categoryCard?.imageUrl
             val ctxObj = (obj["active_context"] as? JsonObject) ?: (dataObj["active_context"] as? JsonObject)
             val parsedActiveContext = parseActiveContext(
                 ctxObj = ctxObj,
@@ -997,7 +1002,8 @@ class SmartAdvisorClient internal constructor(
                 productNotFound = productNotFound,
                 exactProductMatched = exactProductMatched,
                 requestedProductName = requestedProductName,
-                categoryCard = categoryCard
+                categoryCard = categoryCard,
+                categoryImage = categoryImage
             )
         }.getOrElse {
             SaKnowledgeResponse(

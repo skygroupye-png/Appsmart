@@ -1185,8 +1185,11 @@ class SA_Category_Intent_Service {
         $ctx['last_intent']     = $intent;
         $ctx['last_reply_hash'] = md5( $reply );
 
+        $cat_card = self::format_category_card( $term, $ctx );
+
         return self::make_result( $intent, $reply, $ctx, true, [], [
-            'category_card' => self::format_category_card( $term, $ctx ),
+            'category_image' => is_array( $cat_card ) ? (string) ( $cat_card['image'] ?? '' ) : (string) ( $ctx['category_image'] ?? '' ),
+            'category_card'  => $cat_card,
         ] );
     }
 
@@ -2810,24 +2813,54 @@ class SA_Category_Intent_Service {
             return null;
         }
         $cat_id = (int) ( $ctx['category_id'] ?? ( is_array( $term ) ? ( $term['term_id'] ?? 0 ) : 0 ) );
-        $image  = is_array( $term ) ? (string) ( $term['image'] ?? '' ) : (string) ( $ctx['category_image'] ?? '' );
-        if ( '' === $image && $cat_id > 0 && function_exists( 'get_term_meta' ) && function_exists( 'wp_get_attachment_image_url' ) ) {
+        $image  = is_array( $term ) && ! empty( $term['image'] )
+            ? (string) $term['image']
+            : (string) ( $ctx['category_image'] ?? '' );
+
+        self::ensure_tree_resolver_loaded();
+        if ( class_exists( 'SA_Taxonomy_Tree_Resolver' ) ) {
+            if ( '' !== $image && ! SA_Taxonomy_Tree_Resolver::is_valid_custom_term_image_url( $image ) ) {
+                $image = '';
+            }
+            if ( '' === $image && $cat_id > 0 ) {
+                $ancestor_ids = [];
+                if ( is_array( $term ) && ! empty( $term['ancestor_ids'] ) ) {
+                    $ancestor_ids = (array) $term['ancestor_ids'];
+                } else {
+                    $tree = SA_Taxonomy_Tree_Resolver::build_tree();
+                    if ( isset( $tree[ $cat_id ]['ancestor_ids'] ) ) {
+                        $ancestor_ids = (array) $tree[ $cat_id ]['ancestor_ids'];
+                    }
+                }
+                $image = SA_Taxonomy_Tree_Resolver::resolve_term_image( $cat_id, $ancestor_ids, 'large' );
+            }
+        } elseif ( '' === $image && $cat_id > 0 && function_exists( 'get_term_meta' ) && function_exists( 'wp_get_attachment_image_url' ) ) {
             $thumb_id = (int) get_term_meta( $cat_id, 'thumbnail_id', true );
             if ( $thumb_id > 0 ) {
-                $thumb_url = wp_get_attachment_image_url( $thumb_id, 'medium' );
+                $thumb_url = wp_get_attachment_image_url( $thumb_id, 'large' );
                 if ( is_string( $thumb_url ) && '' !== trim( $thumb_url ) ) {
                     $image = esc_url_raw( $thumb_url );
                 }
             }
         }
+
+        $prod_count = is_array( $term ) ? (int) ( $term['product_count'] ?? 0 ) : 0;
+        if ( $prod_count <= 0 && $cat_id > 0 && class_exists( 'SA_Taxonomy_Tree_Resolver' ) ) {
+            $tree = SA_Taxonomy_Tree_Resolver::build_tree();
+            if ( isset( $tree[ $cat_id ] ) ) {
+                $prod_count = (int) SA_Taxonomy_Tree_Resolver::get_node_available_count( $tree[ $cat_id ], $tree );
+            }
+        }
+
         return [
             'id'            => $cat_id,
+            'category_id'   => $cat_id,
             'title'         => $title,
             'subtitle'      => (string) ( $ctx['category_path'] ?? $title ),
             'parent_name'   => (string) ( $ctx['parent_category_name'] ?? '' ),
             'url'           => $url,
             'image'         => $image,
-            'product_count' => is_array( $term ) ? (int) ( $term['product_count'] ?? 0 ) : 0,
+            'product_count' => $prod_count,
             'cta_label'     => 'تصفح التصنيف',
         ];
     }

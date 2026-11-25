@@ -101,6 +101,11 @@ object SmartAdvisorResponseParser {
         val parsedCategoryCard = parseCategoryCardObject(
             (root["category_card"] as? JsonObject) ?: (dataObj["category_card"] as? JsonObject)
         )
+        val categoryImage = firstNonBlank(
+            str(root["category_image"]),
+            str(dataObj["category_image"]),
+            parsedCategoryCard?.imageUrl.orEmpty()
+        ).takeIf { ProductMessage.isValidProductImageUrl(it) }
 
         val rawProducts = extractProducts(root, dataObj, storeName)
 
@@ -137,7 +142,8 @@ object SmartAdvisorResponseParser {
             productNotFound = productNotFound,
             exactProductMatched = exactProductMatched,
             requestedProductName = requestedProductName,
-            categoryCard = parsedCategoryCard
+            categoryCard = parsedCategoryCard,
+            categoryImage = categoryImage
         )
     }
 
@@ -158,7 +164,8 @@ object SmartAdvisorResponseParser {
         productNotFound: Boolean = false,
         exactProductMatched: Boolean = false,
         requestedProductName: String = "",
-        categoryCard: CategoryCardPayload? = null
+        categoryCard: CategoryCardPayload? = null,
+        categoryImage: String? = null
     ): ParsedPayload {
         val arr = runCatching {
             if (itemsJson.isBlank()) null else json.parseToJsonElement(itemsJson) as? JsonArray
@@ -186,7 +193,8 @@ object SmartAdvisorResponseParser {
             productNotFound = productNotFound,
             exactProductMatched = exactProductMatched,
             requestedProductName = requestedProductName,
-            categoryCard = categoryCard
+            categoryCard = categoryCard,
+            categoryImage = categoryImage
         )
     }
 
@@ -208,13 +216,22 @@ object SmartAdvisorResponseParser {
         productNotFound: Boolean = false,
         exactProductMatched: Boolean = false,
         requestedProductName: String = "",
-        categoryCard: CategoryCardPayload? = null
+        categoryCard: CategoryCardPayload? = null,
+        categoryImage: String? = null
     ): ParsedPayload {
         val normalizedIntent = intent.trim().uppercase()
+        val resolvedCardImage = categoryCard?.imageUrl?.takeIf { ProductMessage.isValidProductImageUrl(it) }
+            ?: categoryImage?.takeIf { ProductMessage.isValidProductImageUrl(it) }
         val effectiveCategoryCard = when {
             clarificationNeeded -> null
             exactProductMatched && !productNotFound -> null
-            categoryCard != null && categoryCard.isValid() -> categoryCard
+            categoryCard != null && categoryCard.isValid() -> {
+                if (categoryCard.imageUrl.isNullOrBlank() && resolvedCardImage != null) {
+                    categoryCard.copy(imageUrl = resolvedCardImage)
+                } else {
+                    categoryCard
+                }
+            }
             (productNotFound || normalizedIntent in CATEGORY_INTENTS) &&
                 categoryUrl != null &&
                 ProductMessage.isValidWebUrl(categoryUrl) &&
@@ -223,7 +240,7 @@ object SmartAdvisorResponseParser {
                 title = categoryName,
                 subtitle = categoryPath.ifBlank { parentCategoryName },
                 url = categoryUrl,
-                imageUrl = null,
+                imageUrl = resolvedCardImage,
                 productCount = 0,
                 ctaLabel = "تصفح $categoryName"
             )
@@ -477,9 +494,13 @@ object SmartAdvisorResponseParser {
         val title = firstNonBlank(str(obj["title"]), str(obj["name"]))
         val url = str(obj["url"])
         if (title.isBlank() || !ProductMessage.isValidWebUrl(url)) return null
-        val catId = obj["category_id"]?.jsonPrimitive?.longOrNull
+        val catId = (obj["category_id"] ?: obj["id"])?.jsonPrimitive?.longOrNull
         val subtitle = str(obj["subtitle"])
-        val image = str(obj["image"]).takeIf { ProductMessage.isValidWebUrl(it) }
+        val image = firstNonBlank(
+            str(obj["image"]),
+            str(obj["image_url"]),
+            str(obj["thumbnail"])
+        ).takeIf { ProductMessage.isValidProductImageUrl(it) }
         val count = obj["product_count"]?.jsonPrimitive?.intOrNull ?: 0
         val ctaLabel = firstNonBlank(str(obj["cta_label"]), "تصفح $title")
         return CategoryCardPayload(
