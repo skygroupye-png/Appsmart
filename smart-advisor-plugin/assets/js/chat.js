@@ -247,84 +247,155 @@
         msgs.scrollTop = msgs.scrollHeight;
     }
 
+    function parseNumericPrice(p) {
+        if (typeof p.price_numeric === 'number' && isFinite(p.price_numeric) && p.price_numeric > 0) {
+            return p.price_numeric;
+        }
+        var m = String(p.price || '').replace(/,/g, '').match(/\d+(?:\.\d+)?/);
+        return m ? parseFloat(m[0]) : Number.MAX_VALUE;
+    }
+
     function addProducts(products) {
         if (!Array.isArray(products) || !products.length) return;
-        var wrap = document.createElement('div'); wrap.className = 'sa-products-wrapper';
+        var baseProducts = products.slice(0, 6).filter(function(p){ return p && p.id && p.name; });
+        if (!baseProducts.length) return;
 
-        products.slice(0, 6).forEach(function(p){
-            if (!p || !p.id || !p.name) return;
-            var card = document.createElement('div'); card.className = 'sa-card';
-            var productURL = safeURL(p.url);
-            var mediaTarget = card;
-            if (productURL) {
-                var link = document.createElement('a');
-                link.href = productURL;
-                link.style.cssText = 'display:block;color:inherit;text-decoration:none;';
-                card.appendChild(link);
-                mediaTarget = link;
-            }
-            var imageURL = safeURL(p.image);
-            if (imageURL) {
-                var img = document.createElement('img'); img.src = imageURL; img.loading = 'lazy'; img.alt = String(p.name); img.decoding = 'async';
-                mediaTarget.appendChild(img);
-            }
-            var info = document.createElement('div'); info.className = 'sa-card-info';
-            var name = document.createElement('div'); name.className = 'sa-card-name'; name.textContent = String(p.name);
-            info.appendChild(name);
-            if (p.is_alternative) {
-                var alternative = document.createElement('div'); alternative.className = 'sa-card-alternative';
-                alternative.textContent = 'بديل متاح' + (Array.isArray(p.alternative_reasons) && p.alternative_reasons.length ? ' · ' + p.alternative_reasons.join(' · ') : '');
-                info.appendChild(alternative);
-            }
-            if (p.brand) { var brand = document.createElement('div'); brand.className = 'sa-card-brand'; brand.textContent = 'العلامة التجارية: ' + String(p.brand); info.appendChild(brand); }
-            if (Array.isArray(p.attributes) && p.attributes.length) { var attrs = document.createElement('div'); attrs.className = 'sa-card-attributes'; attrs.textContent = p.attributes.join(' · '); info.appendChild(attrs); }
-            if (typeof p.in_stock === 'boolean') { var stock = document.createElement('div'); stock.className = 'sa-card-stock'; stock.textContent = p.in_stock ? 'متوفر' : 'غير متوفر'; info.appendChild(stock); }
-            if (typeof p.average_rating === 'number' && p.average_rating > 0) { var rating = document.createElement('div'); rating.className = 'sa-card-rating'; rating.textContent = 'التقييم: ' + p.average_rating.toFixed(1) + (p.rating_count ? ' (' + p.rating_count + ')' : ''); info.appendChild(rating); }
-            if (p.price) {
-                var price = document.createElement('div'); price.className = 'sa-card-price'; price.textContent = String(p.price);
-                info.appendChild(price);
-            }
-            mediaTarget.appendChild(info);
+        var container = document.createElement('div');
+        container.className = 'sa-products-container';
 
-            var actions = document.createElement('div'); actions.className = 'sa-card-actions';
-            var cartURL = safeURL(p.cart_url);
-            if (cartURL) {
-                var cart = document.createElement('a'); cart.className = 'sa-btn sa-btn-cart'; cart.href = cartURL; cart.textContent = String(p.cart_label || 'أضف للسلة');
-                actions.appendChild(cart);
-            } else {
-                var unavailable = document.createElement('span'); unavailable.className = 'sa-btn sa-btn-cart'; unavailable.textContent = String(p.cart_label || 'الإضافة بعد التأكيد');
-                unavailable.style.background = '#eee'; unavailable.style.color = '#888';
-                actions.appendChild(unavailable);
+        var viewMode = 'cards';
+        var sortByPrice = false;
+        var wrap = document.createElement('div');
+        wrap.className = 'sa-products-wrapper';
+
+        function renderList() {
+            while (wrap.firstChild) wrap.removeChild(wrap.firstChild);
+            wrap.className = viewMode === 'list' ? 'sa-products-wrapper sa-view-list' : 'sa-products-wrapper';
+            var items = baseProducts.slice();
+            if (sortByPrice) {
+                items.sort(function(a, b){ return parseNumericPrice(a) - parseNumericPrice(b); });
             }
 
-            var wish = document.createElement('button'); wish.className = 'sa-btn sa-btn-wish'; wish.type = 'button';
-            wish.dataset.productId = String(p.id);
-
-            var list = getWishlist();
-            var saved = list.some(function(item){ return String(item.id) === String(p.id); });
-            wish.classList.toggle('is-saved', saved);
-            wish.textContent = saved ? 'في رغباتي' : 'رغباتي';
-            wish.setAttribute('aria-pressed', saved ? 'true' : 'false');
-
-            wish.addEventListener('click', function(){
-                var current = getWishlist();
-                var exists = current.some(function(item){ return String(item.id) === String(p.id); });
-                if (exists) {
-                    removeFromWishlist(p.id); wish.classList.remove('is-saved'); wish.textContent = 'رغباتي'; wish.setAttribute('aria-pressed', 'false');
-                } else {
-                    var success = addToWishlist(p);
-                    if (!success) { addText('bot', 'تعذر إضافة المنتج. قد تكون قائمة الرغبات ممتلئة.'); return; }
-                    wish.classList.add('is-saved'); wish.textContent = 'في رغباتي'; wish.setAttribute('aria-pressed', 'true');
+            items.forEach(function(p){
+                var card = document.createElement('div');
+                card.className = viewMode === 'list' ? 'sa-card sa-card-compact' : 'sa-card';
+                var productURL = safeURL(p.url);
+                var mediaTarget = card;
+                if (productURL) {
+                    var link = document.createElement('a');
+                    link.href = productURL;
+                    link.style.cssText = 'display:block;color:inherit;text-decoration:none;';
+                    card.appendChild(link);
+                    mediaTarget = link;
                 }
+                var imageURL = safeURL(p.image);
+                if (imageURL) {
+                    var img = document.createElement('img'); img.src = imageURL; img.loading = 'lazy'; img.alt = String(p.name); img.decoding = 'async';
+                    mediaTarget.appendChild(img);
+                }
+                var info = document.createElement('div'); info.className = 'sa-card-info';
+                var name = document.createElement('div'); name.className = 'sa-card-name'; name.textContent = String(p.name);
+                info.appendChild(name);
+                if (p.is_alternative) {
+                    var alternative = document.createElement('div'); alternative.className = 'sa-card-alternative';
+                    alternative.textContent = 'بديل متاح' + (Array.isArray(p.alternative_reasons) && p.alternative_reasons.length ? ' · ' + p.alternative_reasons.join(' · ') : '');
+                    info.appendChild(alternative);
+                }
+                if (p.brand && viewMode !== 'list') { var brand = document.createElement('div'); brand.className = 'sa-card-brand'; brand.textContent = 'العلامة التجارية: ' + String(p.brand); info.appendChild(brand); }
+                if (Array.isArray(p.attributes) && p.attributes.length && viewMode !== 'list') { var attrs = document.createElement('div'); attrs.className = 'sa-card-attributes'; attrs.textContent = p.attributes.join(' · '); info.appendChild(attrs); }
+                if (typeof p.in_stock === 'boolean') { var stock = document.createElement('div'); stock.className = 'sa-card-stock'; stock.textContent = p.in_stock ? 'متوفر' : 'غير متوفر'; info.appendChild(stock); }
+                if (typeof p.average_rating === 'number' && p.average_rating > 0 && viewMode !== 'list') { var rating = document.createElement('div'); rating.className = 'sa-card-rating'; rating.textContent = 'التقييم: ' + p.average_rating.toFixed(1) + (p.rating_count ? ' (' + p.rating_count + ')' : ''); info.appendChild(rating); }
+                if (p.price) {
+                    var price = document.createElement('div'); price.className = 'sa-card-price'; price.textContent = String(p.price);
+                    info.appendChild(price);
+                }
+                mediaTarget.appendChild(info);
+
+                var actions = document.createElement('div'); actions.className = 'sa-card-actions';
+                var cartURL = safeURL(p.cart_url);
+                if (cartURL) {
+                    var cart = document.createElement('a'); cart.className = 'sa-btn sa-btn-cart'; cart.href = cartURL; cart.textContent = String(p.cart_label || 'أضف للسلة');
+                    actions.appendChild(cart);
+                } else {
+                    var unavailable = document.createElement('span'); unavailable.className = 'sa-btn sa-btn-cart'; unavailable.textContent = String(p.cart_label || 'الإضافة بعد التأكيد');
+                    unavailable.style.background = '#eee'; unavailable.style.color = '#888';
+                    actions.appendChild(unavailable);
+                }
+
+                var wish = document.createElement('button'); wish.className = 'sa-btn sa-btn-wish'; wish.type = 'button';
+                wish.dataset.productId = String(p.id);
+
+                var list = getWishlist();
+                var saved = list.some(function(item){ return String(item.id) === String(p.id); });
+                wish.classList.toggle('is-saved', saved);
+                wish.textContent = saved ? 'في رغباتي' : 'رغباتي';
+                wish.setAttribute('aria-pressed', saved ? 'true' : 'false');
+
+                wish.addEventListener('click', function(){
+                    var current = getWishlist();
+                    var exists = current.some(function(item){ return String(item.id) === String(p.id); });
+                    if (exists) {
+                        removeFromWishlist(p.id); wish.classList.remove('is-saved'); wish.textContent = 'رغباتي'; wish.setAttribute('aria-pressed', 'false');
+                    } else {
+                        var success = addToWishlist(p);
+                        if (!success) { addText('bot', 'تعذر إضافة المنتج. قد تكون قائمة الرغبات ممتلئة.'); return; }
+                        wish.classList.add('is-saved'); wish.textContent = 'في رغباتي'; wish.setAttribute('aria-pressed', 'true');
+                    }
+                });
+
+                actions.appendChild(wish);
+                card.appendChild(actions);
+                wrap.appendChild(card);
+            });
+        }
+
+        if (baseProducts.length > 1 || baseProducts.some(function(p){ return !!p.is_alternative; })) {
+            var toolbar = document.createElement('div');
+            toolbar.className = 'sa-alt-view-bar';
+
+            var btnCards = document.createElement('button');
+            btnCards.type = 'button';
+            btnCards.className = 'sa-alt-view-btn is-active';
+            btnCards.textContent = 'بطاقات';
+
+            var btnList = document.createElement('button');
+            btnList.type = 'button';
+            btnList.className = 'sa-alt-view-btn';
+            btnList.textContent = 'قائمة';
+
+            var btnSort = document.createElement('button');
+            btnSort.type = 'button';
+            btnSort.className = 'sa-alt-view-btn';
+            btnSort.textContent = 'الأقل سعراً';
+
+            btnCards.addEventListener('click', function(){
+                viewMode = 'cards';
+                btnCards.classList.add('is-active');
+                btnList.classList.remove('is-active');
+                renderList();
+            });
+            btnList.addEventListener('click', function(){
+                viewMode = 'list';
+                btnList.classList.add('is-active');
+                btnCards.classList.remove('is-active');
+                renderList();
+            });
+            btnSort.addEventListener('click', function(){
+                sortByPrice = !sortByPrice;
+                btnSort.classList.toggle('is-active', sortByPrice);
+                renderList();
             });
 
-            actions.appendChild(wish);
-            card.appendChild(actions);
-            wrap.appendChild(card);
-        });
+            toolbar.appendChild(btnCards);
+            toolbar.appendChild(btnList);
+            toolbar.appendChild(btnSort);
+            container.appendChild(toolbar);
+        }
 
+        renderList();
         if (wrap.children.length) {
-            msgs.appendChild(wrap);
+            container.appendChild(wrap);
+            msgs.appendChild(container);
             msgs.scrollTop = msgs.scrollHeight;
         }
     }

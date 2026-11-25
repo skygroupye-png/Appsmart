@@ -6,6 +6,7 @@ import com.example.data.preferences.AiSettingsPrefs
 import com.example.data.repository.AutoMateRepository
 import com.example.data.repository.ServerConfigRepository
 import com.example.data.security.SmartAdvisorPrefs
+import com.example.engine.CategoryCardPayload
 import com.example.engine.KeywordRulesAiSimulationResult
 import com.example.engine.MessageProcessingClassification
 import com.example.engine.ProductMessage
@@ -58,7 +59,14 @@ data class TestChatMessage(
     val productMessage: ProductMessage? = null,
     val suppressedByUnknownIntent: Boolean = false,
     val processingClassification: MessageProcessingClassification? = null,
-    val qualityReport: com.example.engine.ReplyQualityReport? = null
+    val qualityReport: com.example.engine.ReplyQualityReport? = null,
+    val products: List<ProductMessage> = emptyList(),
+    val categoryUrl: String? = null,
+    val categoryName: String = "",
+    val categoryPath: String = "",
+    val categoryCard: CategoryCardPayload? = null,
+    val productNotFound: Boolean = false,
+    val requestedProductName: String = ""
 )
 
 data class TestReplyUiState(
@@ -315,7 +323,14 @@ class TestReplyViewModel internal constructor(
                 productMessage = result.productMessage,
                 suppressedByUnknownIntent = result.suppressedByUnknownIntent,
                 processingClassification = result.processingClassification,
-                qualityReport = result.qualityReport
+                qualityReport = result.qualityReport,
+                products = result.products,
+                categoryUrl = result.categoryUrl,
+                categoryName = result.categoryName,
+                categoryPath = result.categoryPath,
+                categoryCard = result.categoryCard,
+                productNotFound = result.productNotFound,
+                requestedProductName = result.requestedProductName
             )
 
             _uiState.update { current ->

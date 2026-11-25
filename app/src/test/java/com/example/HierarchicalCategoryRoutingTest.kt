@@ -793,6 +793,8 @@ class HierarchicalCategoryRoutingTest {
         )
 
         assertEquals(ResponseType.PRODUCT_IMAGE, outcome.responseType)
+        assertFalse(outcome.productNotFound)
+        assertNull(outcome.categoryCard)
         assertNotNull(outcome.productMessage)
         assertEquals(1001L, outcome.productMessage!!.productId)
         assertEquals("https://store.example.test/wp-content/uploads/fahrenheit.jpg", outcome.productMessage!!.imageUrl)
@@ -842,14 +844,18 @@ class HierarchicalCategoryRoutingTest {
                           "id": 1002,
                           "name": "عطر ديور سوفاج او دو بارفان",
                           "price": "460 ر.س",
+                          "price_numeric": 460.0,
                           "url": "https://store.example.test/product/dior-sauvage-edp/",
                           "is_alternative": true,
+                          "alternative_for": "عطر جيفنشي جنتلمان",
+                          "alternative_reasons": ["نفس الفئة", "متوفر بالمخزون"],
                           "in_stock": true
                         },
                         {
                           "id": 1003,
                           "name": "عطر شانيل بلو دي شانيل",
                           "price": "510 ر.س",
+                          "price_numeric": 510.0,
                           "url": "https://store.example.test/product/bleu-de-chanel/",
                           "is_alternative": true,
                           "in_stock": true
@@ -858,6 +864,7 @@ class HierarchicalCategoryRoutingTest {
                           "id": 1004,
                           "name": "عطر توم فورد عود وود",
                           "price": "790 ر.س",
+                          "price_numeric": 790.0,
                           "url": "https://store.example.test/product/tom-ford-oud-wood/",
                           "is_alternative": true,
                           "in_stock": true
@@ -899,7 +906,16 @@ class HierarchicalCategoryRoutingTest {
         val reply = outcome.replyText.orEmpty()
         assertEquals(ResponseType.PRODUCT_LIST, outcome.responseType)
         assertNull(outcome.productMessage)
+        assertTrue(outcome.productNotFound)
+        assertEquals("عطر جيفنشي جنتلمان", outcome.requestedProductName)
+        assertNotNull(outcome.categoryCard)
+        assertEquals("عطور رجالية", outcome.categoryCard!!.title)
+        assertEquals("https://store.example.test/product-category/mens-perfumes/", outcome.categoryCard!!.url)
+        assertEquals("https://store.example.test/wp-content/uploads/mens-perfumes.jpg", outcome.categoryCard!!.imageUrl)
         assertEquals(3, outcome.products.size)
+        assertTrue(outcome.products.all { it.isAlternative })
+        assertEquals(460.0, outcome.products.first().priceNumeric ?: 0.0, 0.01)
+        assertTrue(outcome.products.first().alternativeReasons.contains("نفس الفئة"))
         assertTrue("Unavailability notice missing: $reply", reply.contains("غير متوفر"))
         assertTrue("Category card URL missing: $reply", reply.contains("https://store.example.test/product-category/mens-perfumes/"))
         assertTrue("Alt 1 URL missing: $reply", reply.contains("https://store.example.test/product/dior-sauvage-edp/"))
@@ -912,6 +928,7 @@ class HierarchicalCategoryRoutingTest {
             itemsJson = """[{"id":1002,"name":"عطر ديور سوفاج","price":"460 ر.س","image":"https://store.example.test/wp-content/uploads/sauvage.jpg","url":"https://store.example.test/product/dior-sauvage-edp/"}]""",
             intent = "PRODUCT_SEARCH",
             summary = "غير متوفر حالياً",
+            categoryName = "عطور رجالية",
             categoryUrl = "https://store.example.test/product-category/mens-perfumes/",
             productNotFound = true,
             requestedProductName = "عطر جيفنشي جنتلمان"
@@ -919,5 +936,7 @@ class HierarchicalCategoryRoutingTest {
         assertEquals(ResponseType.PRODUCT_LIST, singleAltPayload.responseType)
         assertNull(singleAltPayload.selectedProduct)
         assertTrue(singleAltPayload.productNotFound)
+        assertNotNull(singleAltPayload.categoryCard)
+        assertEquals("عطور رجالية", singleAltPayload.categoryCard!!.title)
     }
 }

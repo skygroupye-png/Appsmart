@@ -6,6 +6,18 @@ import java.net.URI
  * Grounded WooCommerce / Smart Advisor product payload used for single-message
  * WhatsApp image + caption rendering and clean text fallback.
  */
+data class CategoryCardPayload(
+    val categoryId: Long? = null,
+    val title: String = "",
+    val subtitle: String = "",
+    val url: String = "",
+    val imageUrl: String? = null,
+    val productCount: Int = 0,
+    val ctaLabel: String = "تصفح التصنيف"
+) {
+    fun isValid(): Boolean = title.isNotBlank() && ProductMessage.isValidWebUrl(url)
+}
+
 data class ProductMessage(
     val productId: Long? = null,
     val storeName: String = "",
@@ -14,7 +26,11 @@ data class ProductMessage(
     val price: String? = null,
     val currency: String? = null,
     val shortDescription: String? = null,
-    val productUrl: String? = null
+    val productUrl: String? = null,
+    val isAlternative: Boolean = false,
+    val alternativeFor: String? = null,
+    val alternativeReasons: List<String> = emptyList(),
+    val priceNumeric: Double? = null
 ) {
     fun hasValidImageUrl(): Boolean = isValidProductImageUrl(imageUrl)
 

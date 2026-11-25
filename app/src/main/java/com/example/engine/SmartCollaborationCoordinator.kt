@@ -137,7 +137,10 @@ class SmartCollaborationCoordinator(
         val categoryUrl: String? = null,
         val parentCategoryName: String = "",
         val categoryPath: String = "",
-        val clarificationNeeded: Boolean = false
+        val clarificationNeeded: Boolean = false,
+        val categoryCard: CategoryCardPayload? = null,
+        val productNotFound: Boolean = false,
+        val requestedProductName: String = ""
     )
 
     private data class CollectedToolNote(
@@ -1325,7 +1328,10 @@ class SmartCollaborationCoordinator(
             categoryUrl = effectiveVerified?.categoryUrl ?: parsedKnowledge?.categoryUrl,
             parentCategoryName = (effectiveVerified?.parentCategoryName?.ifBlank { parsedKnowledge?.parentCategoryName.orEmpty() }).orEmpty(),
             categoryPath = (effectiveVerified?.categoryPath?.ifBlank { parsedKnowledge?.categoryPath.orEmpty() }).orEmpty(),
-            clarificationNeeded = effectiveVerified?.clarificationNeeded ?: (parsedKnowledge?.clarificationNeeded == true)
+            clarificationNeeded = effectiveVerified?.clarificationNeeded ?: (parsedKnowledge?.clarificationNeeded == true),
+            categoryCard = parsedKnowledge?.categoryCard ?: effectiveVerified?.categoryCard,
+            productNotFound = effectiveVerified?.productNotFound ?: (parsedKnowledge?.productNotFound == true),
+            requestedProductName = (effectiveVerified?.requestedProductName?.ifBlank { parsedKnowledge?.requestedProductName.orEmpty() }).orEmpty()
         )
     }
 

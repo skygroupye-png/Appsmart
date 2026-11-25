@@ -127,7 +127,13 @@ class UnifiedSmartReplyService internal constructor(
         val suppressedByUnknownIntent: Boolean = false,
         val processingClassification: MessageProcessingClassification? = null,
         val traceId: String = "",
-        val qualityReport: ReplyQualityReport? = null
+        val qualityReport: ReplyQualityReport? = null,
+        val categoryUrl: String? = null,
+        val categoryName: String = "",
+        val categoryPath: String = "",
+        val categoryCard: CategoryCardPayload? = null,
+        val productNotFound: Boolean = false,
+        val requestedProductName: String = ""
     )
 
     suspend fun resolve(request: Request): Decision {
@@ -464,7 +470,13 @@ class UnifiedSmartReplyService internal constructor(
                         storeName = collab.storeName,
                         processingClassification = collab.processingClassification,
                         traceId = collab.traceId,
-                        qualityReport = collab.qualityReport
+                        qualityReport = collab.qualityReport,
+                        categoryUrl = collab.categoryUrl,
+                        categoryName = collab.categoryName,
+                        categoryPath = collab.categoryPath,
+                        categoryCard = collab.categoryCard,
+                        productNotFound = collab.productNotFound,
+                        requestedProductName = collab.requestedProductName
                     )
                 }
             } else {
@@ -821,7 +833,13 @@ class UnifiedSmartReplyService internal constructor(
                                 products = parsed.products,
                                 fallbackTextReply = fallbackText,
                                 storeName = parsed.storeName,
-                                traceId = traceId
+                                traceId = traceId,
+                                categoryUrl = parsed.categoryUrl,
+                                categoryName = parsed.categoryName,
+                                categoryPath = parsed.categoryPath,
+                                categoryCard = parsed.categoryCard,
+                                productNotFound = parsed.productNotFound,
+                                requestedProductName = parsed.requestedProductName
                             )
                         }
                         if (parsed.replyText.isNotBlank()) {
@@ -841,7 +859,13 @@ class UnifiedSmartReplyService internal constructor(
                                 products = parsed.products,
                                 fallbackTextReply = scrubbed,
                                 storeName = parsed.storeName,
-                                traceId = traceId
+                                traceId = traceId,
+                                categoryUrl = parsed.categoryUrl,
+                                categoryName = parsed.categoryName,
+                                categoryPath = parsed.categoryPath,
+                                categoryCard = parsed.categoryCard,
+                                productNotFound = parsed.productNotFound,
+                                requestedProductName = parsed.requestedProductName
                             )
                         }
                     }

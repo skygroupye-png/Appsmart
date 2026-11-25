@@ -96,6 +96,10 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.ui.platform.LocalContext
+import android.widget.Toast
 import com.example.R
 import com.example.engine.AiPreviewStatus
 import com.example.engine.KeywordRulesAiSimulationResult
@@ -104,6 +108,9 @@ import com.example.engine.ReplyQualityReport
 import com.example.engine.ReplySourceCategory
 import com.example.engine.ResponseType
 import com.example.engine.RuleMatchInspection
+import com.example.ui.components.AlternativeProductsSection
+import com.example.ui.components.CategoryIntroCard
+import com.example.ui.components.MatchedProductCard
 import com.example.ui.viewmodel.TestChatMessage
 import com.example.ui.viewmodel.TestReplyUiState
 import com.example.ui.viewmodel.TestReplyViewModel
@@ -284,12 +291,18 @@ fun TestReplyContent(
         },
         bottomBar = {
             if (uiState.activeTab == 0) {
-                ChatComposerBar(
-                    inputText = inputText,
-                    isEvaluating = uiState.isEvaluating,
-                    onInputChange = { inputText = it },
-                    onSend = submitCurrentInput
-                )
+                Column(modifier = Modifier.fillMaxWidth()) {
+                    QuickScenarioPromptsBar(
+                        isEvaluating = uiState.isEvaluating,
+                        onSelectPrompt = onSendMessage
+                    )
+                    ChatComposerBar(
+                        inputText = inputText,
+                        isEvaluating = uiState.isEvaluating,
+                        onInputChange = { inputText = it },
+                        onSend = submitCurrentInput
+                    )
+                }
             }
         }
     ) { innerPadding ->
@@ -381,7 +394,10 @@ fun TestReplyContent(
                         }
 
                         items(uiState.messages, key = { it.id }) { msg ->
-                            ChatMessageBubble(message = msg)
+                            ChatMessageBubble(
+                                message = msg,
+                                onQuickSend = onSendMessage
+                            )
                         }
 
                         item(key = "evaluating_indicator") {
@@ -1009,7 +1025,16 @@ private fun AiGeneratedReplyPreviewCard(
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun ChatMessageBubble(message: TestChatMessage) {
+private fun ChatMessageBubble(
+    message: TestChatMessage,
+    onQuickSend: (String) -> Unit = {}
+) {
+    val clipboard = LocalClipboardManager.current
+    val context = LocalContext.current
+    val copyWithToast: (String) -> Unit = { value ->
+        clipboard.setText(AnnotatedString(value))
+        Toast.makeText(context, "تم نسخ الرابط", Toast.LENGTH_SHORT).show()
+    }
     val alignment = if (message.isFromUser) Alignment.CenterEnd else Alignment.CenterStart
     val bubbleShape = if (message.isFromUser) {
         RoundedCornerShape(topStart = 18.dp, topEnd = 4.dp, bottomStart = 18.dp, bottomEnd = 18.dp)
@@ -1078,44 +1103,69 @@ private fun ChatMessageBubble(message: TestChatMessage) {
                     color = textColor
                 )
 
-                if (!message.imageUri.isNullOrBlank()) {
-                    Surface(
-                        color = MaterialTheme.colorScheme.surface.copy(alpha = 0.55f),
-                        shape = RoundedCornerShape(8.dp)
-                    ) {
-                        Row(
-                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                if (!message.isFromUser && !message.isWelcome) {
+                    if (message.productMessage != null) {
+                        MatchedProductCard(
+                            product = message.productMessage,
+                            onCopyUrl = copyWithToast
+                        )
+                    } else if (!message.imageUri.isNullOrBlank()) {
+                        Surface(
+                            color = MaterialTheme.colorScheme.surface.copy(alpha = 0.55f),
+                            shape = RoundedCornerShape(8.dp)
                         ) {
-                            Icon(
-                                imageVector = Icons.Filled.Image,
-                                contentDescription = "صورة مرفقة",
-                                tint = MaterialTheme.colorScheme.primary,
-                                modifier = Modifier.size(16.dp)
-                            )
-                            Text(
-                                text = message.productMessage?.productName?.takeIf { it.isNotBlank() }
-                                    ?.let { "صورة المنتج: $it" }
-                                    ?: message.imageUri,
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
+                            Row(
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Filled.Image,
+                                    contentDescription = "صورة مرفقة",
+                                    tint = MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                                Text(
+                                    text = message.imageUri,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
                         }
+                    }
+
+                    if (message.categoryCard != null) {
+                        CategoryIntroCard(
+                            card = message.categoryCard,
+                            productNotFound = message.productNotFound,
+                            requestedProductName = message.requestedProductName,
+                            onCopyUrl = copyWithToast
+                        )
+                    }
+
+                    if (message.products.isNotEmpty() && message.productMessage == null) {
+                        AlternativeProductsSection(
+                            products = message.products,
+                            categoryName = message.categoryName,
+                            productNotFound = message.productNotFound,
+                            onCopyUrl = copyWithToast,
+                            onQuickFollowUp = onQuickSend
+                        )
                     }
                 }
 
-                if (hasCollaborationTrace || message.responseType != ResponseType.TEXT_MESSAGE) {
+                if (hasCollaborationTrace || message.responseType != ResponseType.TEXT_MESSAGE || message.productNotFound) {
                     FlowRow(
                         horizontalArrangement = Arrangement.spacedBy(6.dp),
                         verticalArrangement = Arrangement.spacedBy(4.dp)
                     ) {
+                        if (message.productNotFound) TraceMiniChip("المنتج غير متوفر")
                         when (message.responseType) {
                             ResponseType.PRODUCT_IMAGE -> TraceMiniChip("رسالة صورة + وصف", icon = Icons.Filled.Image)
-                            ResponseType.CATEGORY_LINK -> TraceMiniChip("رابط تصنيف")
-                            ResponseType.PRODUCT_LIST -> TraceMiniChip("قائمة منتجات")
+                            ResponseType.CATEGORY_LINK -> TraceMiniChip("بطاقة تصنيف")
+                            ResponseType.PRODUCT_LIST -> TraceMiniChip(if (message.productNotFound) "بدائل مقترحة" else "قائمة منتجات")
                             ResponseType.PRODUCT_COMPARISON -> TraceMiniChip("مقارنة منتجات")
                             ResponseType.TEXT_MESSAGE -> Unit
                         }
@@ -1390,6 +1440,43 @@ private fun EvaluatingReplyBubble() {
                     text = "جاري فحص القواعد والرد الموحد...",
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun QuickScenarioPromptsBar(
+    isEvaluating: Boolean,
+    onSelectPrompt: (String) -> Unit
+) {
+    val samples = remember {
+        listOf(
+            "اشتي عطر فهرنهايت",
+            "اشتي عطر غير متوفر",
+            "أريد مخدة",
+            "أريد واقي شمس"
+        )
+    }
+    Surface(
+        color = MaterialTheme.colorScheme.surface.copy(alpha = 0.94f),
+        tonalElevation = 1.dp
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .horizontalScroll(rememberScrollState())
+                .padding(horizontal = 12.dp, vertical = 6.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            samples.forEachIndexed { idx, prompt ->
+                AssistChip(
+                    onClick = { if (!isEvaluating) onSelectPrompt(prompt) },
+                    enabled = !isEvaluating,
+                    label = { Text(prompt, style = MaterialTheme.typography.labelMedium) },
+                    modifier = Modifier.testTag("test_reply_quick_prompt_$idx")
                 )
             }
         }

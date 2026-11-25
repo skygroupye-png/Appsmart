@@ -1,6 +1,7 @@
 package com.example.network.smartadvisor
 
 import com.example.data.security.SmartAdvisorPrefs
+import com.example.engine.CategoryCardPayload
 import com.example.engine.DiagnosticAnomaly
 import com.example.engine.DiagnosticAuthState
 import com.example.engine.DiagnosticCategory
@@ -153,7 +154,8 @@ class SmartAdvisorClient internal constructor(
         val selectedProductId: Long? = null,
         val productNotFound: Boolean = false,
         val exactProductMatched: Boolean = false,
-        val requestedProductName: String = ""
+        val requestedProductName: String = "",
+        val categoryCard: CategoryCardPayload? = null
     ) {
         fun toParsedPayload(selectedProductId: Long? = null): SmartAdvisorResponseParser.ParsedPayload =
             SmartAdvisorResponseParser.parseKnowledgeItems(
@@ -172,7 +174,8 @@ class SmartAdvisorClient internal constructor(
                 clarificationNeeded = clarificationNeeded || (activeContext?.clarificationNeeded == true),
                 productNotFound = productNotFound,
                 exactProductMatched = exactProductMatched,
-                requestedProductName = requestedProductName
+                requestedProductName = requestedProductName,
+                categoryCard = categoryCard
             )
     }
 
@@ -952,6 +955,9 @@ class SmartAdvisorClient internal constructor(
                 ?.jsonPrimitive?.booleanOrNull == true
             val requestedProductName = (obj["requested_product_name"] ?: dataObj["requested_product_name"])
                 ?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
+            val categoryCard = SmartAdvisorResponseParser.parseCategoryCardObject(
+                (obj["category_card"] as? JsonObject) ?: (dataObj["category_card"] as? JsonObject)
+            )
             val ctxObj = (obj["active_context"] as? JsonObject) ?: (dataObj["active_context"] as? JsonObject)
             val parsedActiveContext = parseActiveContext(
                 ctxObj = ctxObj,
@@ -990,7 +996,8 @@ class SmartAdvisorClient internal constructor(
                 selectedProductId = selectedProductId,
                 productNotFound = productNotFound,
                 exactProductMatched = exactProductMatched,
-                requestedProductName = requestedProductName
+                requestedProductName = requestedProductName,
+                categoryCard = categoryCard
             )
         }.getOrElse {
             SaKnowledgeResponse(

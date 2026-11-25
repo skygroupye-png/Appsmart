@@ -1,5 +1,6 @@
 package com.example.network.smartadvisor
 
+import com.example.engine.CategoryCardPayload
 import com.example.engine.ProductMessage
 import com.example.engine.ResponseType
 import kotlinx.serialization.json.Json
@@ -37,7 +38,8 @@ object SmartAdvisorResponseParser {
         val clarificationNeeded: Boolean = false,
         val productNotFound: Boolean = false,
         val exactProductMatched: Boolean = false,
-        val requestedProductName: String = ""
+        val requestedProductName: String = "",
+        val categoryCard: CategoryCardPayload? = null
     )
 
     private val json = Json { ignoreUnknownKeys = true }
@@ -96,6 +98,9 @@ object SmartAdvisorResponseParser {
             str(root["requested_product_name"]),
             str(dataObj["requested_product_name"])
         )
+        val parsedCategoryCard = parseCategoryCardObject(
+            (root["category_card"] as? JsonObject) ?: (dataObj["category_card"] as? JsonObject)
+        )
 
         val rawProducts = extractProducts(root, dataObj, storeName)
 
@@ -131,7 +136,8 @@ object SmartAdvisorResponseParser {
             selectedProductId = resolvedSelectedProductId,
             productNotFound = productNotFound,
             exactProductMatched = exactProductMatched,
-            requestedProductName = requestedProductName
+            requestedProductName = requestedProductName,
+            categoryCard = parsedCategoryCard
         )
     }
 
@@ -151,7 +157,8 @@ object SmartAdvisorResponseParser {
         clarificationNeeded: Boolean = false,
         productNotFound: Boolean = false,
         exactProductMatched: Boolean = false,
-        requestedProductName: String = ""
+        requestedProductName: String = "",
+        categoryCard: CategoryCardPayload? = null
     ): ParsedPayload {
         val arr = runCatching {
             if (itemsJson.isBlank()) null else json.parseToJsonElement(itemsJson) as? JsonArray
@@ -178,7 +185,8 @@ object SmartAdvisorResponseParser {
             selectedProductId = selectedProductId,
             productNotFound = productNotFound,
             exactProductMatched = exactProductMatched,
-            requestedProductName = requestedProductName
+            requestedProductName = requestedProductName,
+            categoryCard = categoryCard
         )
     }
 
@@ -199,9 +207,28 @@ object SmartAdvisorResponseParser {
         selectedProductId: Long? = null,
         productNotFound: Boolean = false,
         exactProductMatched: Boolean = false,
-        requestedProductName: String = ""
+        requestedProductName: String = "",
+        categoryCard: CategoryCardPayload? = null
     ): ParsedPayload {
         val normalizedIntent = intent.trim().uppercase()
+        val effectiveCategoryCard = when {
+            clarificationNeeded -> null
+            exactProductMatched && !productNotFound -> null
+            categoryCard != null && categoryCard.isValid() -> categoryCard
+            (productNotFound || normalizedIntent in CATEGORY_INTENTS) &&
+                categoryUrl != null &&
+                ProductMessage.isValidWebUrl(categoryUrl) &&
+                categoryName.isNotBlank() -> CategoryCardPayload(
+                categoryId = categoryId,
+                title = categoryName,
+                subtitle = categoryPath.ifBlank { parentCategoryName },
+                url = categoryUrl,
+                imageUrl = null,
+                productCount = 0,
+                ctaLabel = "تصفح $categoryName"
+            )
+            else -> null
+        }
 
         // 1. Category browse / link MUST never turn into product images.
         // If clarification is needed without a resolved URL, keep as TEXT_MESSAGE so we don't emit empty link payloads.
@@ -229,7 +256,8 @@ object SmartAdvisorResponseParser {
                 clarificationNeeded = clarificationNeeded,
                 productNotFound = productNotFound,
                 exactProductMatched = exactProductMatched,
-                requestedProductName = requestedProductName
+                requestedProductName = requestedProductName,
+                categoryCard = effectiveCategoryCard
             )
         }
 
@@ -253,7 +281,8 @@ object SmartAdvisorResponseParser {
                 clarificationNeeded = clarificationNeeded,
                 productNotFound = productNotFound,
                 exactProductMatched = exactProductMatched,
-                requestedProductName = requestedProductName
+                requestedProductName = requestedProductName,
+                categoryCard = effectiveCategoryCard
             )
         }
 
@@ -355,7 +384,8 @@ object SmartAdvisorResponseParser {
                 clarificationNeeded = clarificationNeeded,
                 productNotFound = productNotFound,
                 exactProductMatched = exactProductMatched,
-                requestedProductName = requestedProductName
+                requestedProductName = requestedProductName,
+                categoryCard = effectiveCategoryCard
             )
         }
 
@@ -378,7 +408,8 @@ object SmartAdvisorResponseParser {
             clarificationNeeded = clarificationNeeded,
             productNotFound = productNotFound,
             exactProductMatched = exactProductMatched,
-            requestedProductName = requestedProductName
+            requestedProductName = requestedProductName,
+            categoryCard = effectiveCategoryCard
         )
     }
 
@@ -416,6 +447,14 @@ object SmartAdvisorResponseParser {
             str(obj["store_name"]),
             defaultStoreName
         )
+        val priceNumeric = obj["price_numeric"]?.jsonPrimitive?.doubleOrNull?.takeIf { it > 0.0 }
+            ?: Regex("""\d+(?:\.\d+)?""").find(rawPrice)?.value?.toDoubleOrNull()
+        val isAlternative = obj["is_alternative"]?.jsonPrimitive?.booleanOrNull == true ||
+            str(obj["alternative_for"]).isNotBlank()
+        val alternativeFor = str(obj["alternative_for"]).takeIf { it.isNotBlank() }
+        val alternativeReasons = (obj["alternative_reasons"] as? JsonArray)
+            ?.mapNotNull { it.jsonPrimitive.contentOrNull?.trim()?.takeIf(String::isNotEmpty) }
+            .orEmpty()
 
         return ProductMessage(
             productId = id,
@@ -425,7 +464,32 @@ object SmartAdvisorResponseParser {
             price = rawPrice.takeIf { it.isNotBlank() },
             currency = currency,
             shortDescription = desc,
-            productUrl = url
+            productUrl = url,
+            isAlternative = isAlternative,
+            alternativeFor = alternativeFor,
+            alternativeReasons = alternativeReasons,
+            priceNumeric = priceNumeric
+        )
+    }
+
+    fun parseCategoryCardObject(obj: JsonObject?): CategoryCardPayload? {
+        if (obj == null) return null
+        val title = firstNonBlank(str(obj["title"]), str(obj["name"]))
+        val url = str(obj["url"])
+        if (title.isBlank() || !ProductMessage.isValidWebUrl(url)) return null
+        val catId = obj["category_id"]?.jsonPrimitive?.longOrNull
+        val subtitle = str(obj["subtitle"])
+        val image = str(obj["image"]).takeIf { ProductMessage.isValidWebUrl(it) }
+        val count = obj["product_count"]?.jsonPrimitive?.intOrNull ?: 0
+        val ctaLabel = firstNonBlank(str(obj["cta_label"]), "تصفح $title")
+        return CategoryCardPayload(
+            categoryId = catId,
+            title = ProductMessage.normalizeInlineText(title),
+            subtitle = ProductMessage.normalizeInlineText(subtitle),
+            url = url,
+            imageUrl = image,
+            productCount = count.coerceAtLeast(0),
+            ctaLabel = ProductMessage.normalizeInlineText(ctaLabel)
         )
     }
 

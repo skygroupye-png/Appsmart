@@ -212,3 +212,52 @@
     font-size: 11px;
     font-weight: 700;
 }
+#sa-panel .sa-products-container {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    flex-shrink: 0;
+}
+#sa-panel .sa-alt-view-bar {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+    align-items: center;
+}
+#sa-panel .sa-alt-view-btn {
+    padding: 4px 10px;
+    border-radius: 999px;
+    border: 1px solid #dcdce4;
+    background: #fff;
+    color: #444;
+    font-size: 11px;
+    font-weight: 600;
+    cursor: pointer;
+}
+#sa-panel .sa-alt-view-btn.is-active {
+    background: var(--sa-color, #e91e63);
+    border-color: var(--sa-color, #e91e63);
+    color: #fff;
+}
+#sa-panel .sa-products-wrapper.sa-view-list {
+    display: flex !important;
+    flex-direction: column !important;
+    overflow-x: visible !important;
+    gap: 8px !important;
+}
+#sa-panel .sa-card.sa-card-compact {
+    flex: 1 1 auto !important;
+    width: 100% !important;
+}
+#sa-panel .sa-card.sa-card-compact > a {
+    display: flex !important;
+    align-items: center !important;
+    gap: 10px !important;
+}
+#sa-panel .sa-card.sa-card-compact img {
+    width: 58px !important;
+    height: 58px !important;
+    border-bottom: 0 !important;
+    border-left: 1px solid #f0f0f0 !important;
+    flex-shrink: 0 !important;
+}

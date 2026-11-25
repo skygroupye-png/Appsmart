@@ -60,7 +60,14 @@ data class UnifiedTestResult(
     val productMessage: ProductMessage? = null,
     val suppressedByUnknownIntent: Boolean = false,
     val processingClassification: MessageProcessingClassification? = null,
-    val qualityReport: ReplyQualityReport? = null
+    val qualityReport: ReplyQualityReport? = null,
+    val products: List<ProductMessage> = emptyList(),
+    val categoryUrl: String? = null,
+    val categoryName: String = "",
+    val categoryPath: String = "",
+    val categoryCard: CategoryCardPayload? = null,
+    val productNotFound: Boolean = false,
+    val requestedProductName: String = ""
 )
 
 enum class AiPreviewStatus {
@@ -344,7 +351,14 @@ class UnifiedReplyTester internal constructor(
             productMessage = decision.productMessage,
             suppressedByUnknownIntent = decision.suppressedByUnknownIntent,
             processingClassification = decision.processingClassification,
-            qualityReport = decision.qualityReport
+            qualityReport = decision.qualityReport,
+            products = decision.products,
+            categoryUrl = decision.categoryUrl,
+            categoryName = decision.categoryName,
+            categoryPath = decision.categoryPath,
+            categoryCard = decision.categoryCard,
+            productNotFound = decision.productNotFound,
+            requestedProductName = decision.requestedProductName
         )
     }
 
