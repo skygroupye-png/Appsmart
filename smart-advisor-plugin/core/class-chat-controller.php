@@ -536,6 +536,9 @@ class Core_Chat_Controller {
                     ! empty( $cat_res['product_not_found'] )
                     || in_array( $web_intent, [ SA_Category_Intent_Service::INTENT_CATEGORY_BROWSE, SA_Category_Intent_Service::INTENT_CATEGORY_LINK ], true )
                 );
+                $formatted_alts = ! empty( $cat_res['alternatives'] )
+                    ? self::format_products( array_slice( (array) $cat_res['alternatives'], 0, 3 ) )
+                    : [];
                 return self::chat_response(
                     (string) ( $cat_res['reply'] ?? '' ),
                     $formatted_web_products,
@@ -546,16 +549,29 @@ class Core_Chat_Controller {
                         'category_id'            => $cat_res['category_id'] ?? null,
                         'category_name'          => $cat_res['category_name'] ?? null,
                         'category_url'           => $cat_res['category_url'] ?? null,
+                        'category_image'         => (string) ( $cat_res['category_image'] ?? '' ),
                         'parent_category_id'     => $cat_res['parent_category_id'] ?? null,
                         'parent_category_name'   => $cat_res['parent_category_name'] ?? null,
                         'category_path'          => $cat_res['category_path'] ?? null,
                         'category_level'         => (int) ( $cat_res['category_level'] ?? 0 ),
                         'clarification_needed'   => ! empty( $cat_res['clarification_needed'] ),
+                        'matched_via_synonym'    => ! empty( $cat_res['matched_via_synonym'] ),
                         'product_not_found'      => ! empty( $cat_res['product_not_found'] ),
+                        'product_found'          => array_key_exists( 'product_found', $cat_res ) ? $cat_res['product_found'] : null,
+                        'product_availability'   => (string) ( $cat_res['product_availability'] ?? '' ),
                         'exact_product_matched'  => ! empty( $cat_res['exact_product_matched'] ),
+                        'requested_product'      => (string) ( $cat_res['requested_product'] ?? $cat_res['requested_product_name'] ?? '' ),
                         'requested_product_name' => (string) ( $cat_res['requested_product_name'] ?? '' ),
+                        'requested_product_id'   => $cat_res['requested_product_id'] ?? null,
                         'selected_product_id'    => $cat_res['selected_product_id'] ?? null,
                         'category_card'          => $include_cat_card ? $cat_res['category_card'] : null,
+                        'alternatives'           => $formatted_alts,
+                        'alternatives_count'     => (int) ( $cat_res['alternatives_count'] ?? count( $formatted_alts ) ),
+                        'recommendation_reason'  => (string) ( $cat_res['recommendation_reason'] ?? '' ),
+                        'sort_options'           => (array) ( $cat_res['sort_options'] ?? [ 'relevance', 'price_asc', 'rating_desc', 'sales_desc', 'newest' ] ),
+                        'display_options'        => (array) ( $cat_res['display_options'] ?? [ 'cards', 'compact_list', 'text' ] ),
+                        'active_sort'            => (string) ( $cat_res['active_sort'] ?? 'relevance' ),
+                        'display_mode'           => (string) ( $cat_res['display_mode'] ?? 'cards' ),
                     ]
                 );
             }
@@ -727,23 +743,33 @@ class Core_Chat_Controller {
                 ? 'يتطلب تحديد الخيارات'
                 : 'الإضافة بعد التأكيد';
 
+            $in_stock = isset( $p['in_stock'] )
+                ? (bool) $p['in_stock']
+                : ( isset( $p['is_in_stock'] ) ? (bool) $p['is_in_stock'] : null );
             $final[] = [
-                'id'                => $product_id,
-                'name'              => sanitize_text_field( (string) ( $p['name'] ?? 'منتج' ) ),
-                'url'               => $safe_url ?: '',
-                'price'             => sanitize_text_field( (string) ( $p['price'] ?? '' ) ),
-                'currency'          => sanitize_text_field( (string) ( $p['currency'] ?? ( function_exists( 'get_woocommerce_currency' ) ? get_woocommerce_currency() : '' ) ) ),
-                'image'             => function_exists( 'esc_url_raw' ) ? esc_url_raw( (string) ( $p['image'] ?? '' ) ) : (string) ( $p['image'] ?? '' ),
-                'short_description' => sanitize_text_field( (string) ( $p['short_description'] ?? '' ) ),
-                'brand' => sanitize_text_field( (string) ( $p['brand'] ?? '' ) ),
-                'attributes' => self::format_product_attributes( $p['attributes'] ?? [] ),
-                'in_stock' => isset( $p['is_in_stock'] ) ? (bool) $p['is_in_stock'] : null,
-                'average_rating' => isset( $p['average_rating'] ) ? (float) $p['average_rating'] : null,
-                'rating_count' => isset( $p['rating_count'] ) ? absint( $p['rating_count'] ) : null,
-                'cart_url'          => $cart_url,
-                'cart_label'        => $cart_label,
-                'is_alternative'    => ! empty( $p['is_alternative'] ) || ! empty( $p['alternative_for'] ),
-                'alternative_reasons' => array_map( 'sanitize_text_field', array_filter( (array) ( $p['alternative_reasons'] ?? [] ), 'is_scalar' ) ),
+                'id'                    => $product_id,
+                'product_id'            => $product_id,
+                'name'                  => sanitize_text_field( (string) ( $p['name'] ?? 'منتج' ) ),
+                'url'                   => $safe_url ?: '',
+                'price'                 => sanitize_text_field( (string) ( $p['price'] ?? '' ) ),
+                'price_numeric'         => isset( $p['price_numeric'] ) ? (float) $p['price_numeric'] : null,
+                'currency'              => sanitize_text_field( (string) ( $p['currency'] ?? ( function_exists( 'get_woocommerce_currency' ) ? get_woocommerce_currency() : '' ) ) ),
+                'image'                 => function_exists( 'esc_url_raw' ) ? esc_url_raw( (string) ( $p['image'] ?? '' ) ) : (string) ( $p['image'] ?? '' ),
+                'short_description'     => sanitize_text_field( (string) ( $p['short_description'] ?? '' ) ),
+                'brand'                 => sanitize_text_field( (string) ( $p['brand'] ?? '' ) ),
+                'attributes'            => self::format_product_attributes( $p['attributes'] ?? [] ),
+                'in_stock'              => $in_stock,
+                'stock_status'          => sanitize_text_field( (string) ( $p['stock_status'] ?? ( null === $in_stock ? '' : ( $in_stock ? 'instock' : 'outofstock' ) ) ) ),
+                'average_rating'        => isset( $p['average_rating'] ) ? (float) $p['average_rating'] : null,
+                'rating_count'          => isset( $p['rating_count'] ) ? absint( $p['rating_count'] ) : null,
+                'total_sales'           => isset( $p['total_sales'] ) ? absint( $p['total_sales'] ) : null,
+                'relevance_score'       => isset( $p['relevance_score'] ) ? (int) $p['relevance_score'] : null,
+                'cart_url'              => $cart_url,
+                'cart_label'            => $cart_label,
+                'is_alternative'        => ! empty( $p['is_alternative'] ) || ! empty( $p['alternative_for'] ),
+                'alternative_for'       => sanitize_text_field( (string) ( $p['alternative_for'] ?? '' ) ),
+                'alternative_reasons'   => array_map( 'sanitize_text_field', array_filter( (array) ( $p['alternative_reasons'] ?? [] ), 'is_scalar' ) ),
+                'recommendation_reasons'=> array_map( 'sanitize_text_field', array_filter( (array) ( $p['recommendation_reasons'] ?? [] ), 'is_scalar' ) ),
             ];
         }
         return $final;

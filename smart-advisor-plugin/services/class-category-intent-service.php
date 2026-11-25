@@ -146,6 +146,7 @@ class SA_Category_Intent_Service {
             'category_id'          => null,
             'category_name'        => null,
             'category_url'         => null,
+            'category_image'       => '',
             'parent_category_id'   => null,
             'parent_category_name' => null,
             'category_path'        => null,
@@ -159,7 +160,17 @@ class SA_Category_Intent_Service {
             'filters'              => [],
             'shown_product_ids'    => [],
             'last_product_ids'     => [],
+            'candidate_product_ids'=> [],
+            'requested_product'    => null,
+            'requested_product_id' => null,
+            'product_found'        => null,
+            'product_availability' => null,
+            'recommendation_reason'=> null,
+            'sort_by'              => 'relevance',
+            'display_mode'         => 'cards',
+            'last_result_mode'     => null,
             'last_intent'          => null,
+            'context_updated_at'   => 0,
         ];
     }
 
@@ -169,19 +180,36 @@ class SA_Category_Intent_Service {
             return $empty;
         }
         $out = $empty;
-        foreach ( [ 'product_type', 'gender', 'category_name', 'category_url', 'parent_category_name', 'category_path', 'concept_key', 'narrowing_hint', 'last_reply_hash', 'domain', 'last_intent' ] as $sk ) {
+        foreach ( [
+            'product_type', 'gender', 'category_name', 'category_url', 'category_image',
+            'parent_category_name', 'category_path', 'concept_key', 'narrowing_hint',
+            'last_reply_hash', 'domain', 'last_intent', 'requested_product',
+            'product_availability', 'recommendation_reason', 'sort_by', 'display_mode', 'last_result_mode',
+        ] as $sk ) {
             if ( isset( $ctx[ $sk ] ) && is_scalar( $ctx[ $sk ] ) ) {
                 $val = trim( (string) $ctx[ $sk ] );
-                $out[ $sk ] = '' !== $val ? $val : null;
+                $out[ $sk ] = '' !== $val ? $val : ( 'category_image' === $sk ? '' : null );
             }
         }
-        foreach ( [ 'category_id', 'parent_category_id' ] as $ik ) {
+        if ( empty( $out['sort_by'] ) || ! in_array( $out['sort_by'], [ 'relevance', 'price_asc', 'price_desc', 'rating_desc', 'sales_desc', 'newest' ], true ) ) {
+            $out['sort_by'] = 'relevance';
+        }
+        if ( empty( $out['display_mode'] ) || ! in_array( $out['display_mode'], [ 'cards', 'compact_list', 'text' ], true ) ) {
+            $out['display_mode'] = 'cards';
+        }
+        if ( array_key_exists( 'product_found', $ctx ) && null !== $ctx['product_found'] ) {
+            $out['product_found'] = (bool) $ctx['product_found'];
+        }
+        foreach ( [ 'category_id', 'parent_category_id', 'requested_product_id' ] as $ik ) {
             if ( isset( $ctx[ $ik ] ) && is_numeric( $ctx[ $ik ] ) && (int) $ctx[ $ik ] > 0 ) {
                 $out[ $ik ] = (int) $ctx[ $ik ];
             }
         }
         if ( isset( $ctx['category_level'] ) && is_numeric( $ctx['category_level'] ) ) {
             $out['category_level'] = max( 0, (int) $ctx['category_level'] );
+        }
+        if ( isset( $ctx['context_updated_at'] ) && is_numeric( $ctx['context_updated_at'] ) ) {
+            $out['context_updated_at'] = max( 0, (int) $ctx['context_updated_at'] );
         }
         $out['clarification_needed'] = ! empty( $ctx['clarification_needed'] );
         if ( is_array( $ctx['ambiguous_candidates'] ?? null ) ) {
@@ -194,6 +222,7 @@ class SA_Category_Intent_Service {
                         'parent_id'   => (int) ( $cand['parent_id'] ?? 0 ),
                         'parent_name' => (string) ( $cand['parent_name'] ?? '' ),
                         'url'         => (string) ( $cand['url'] ?? '' ),
+                        'image'       => (string) ( $cand['image'] ?? '' ),
                         'domain'      => (string) ( $cand['domain'] ?? 'general' ),
                     ];
                 }
@@ -207,7 +236,7 @@ class SA_Category_Intent_Service {
                 }
             }
         }
-        foreach ( [ 'shown_product_ids', 'last_product_ids' ] as $lk ) {
+        foreach ( [ 'shown_product_ids', 'last_product_ids', 'candidate_product_ids' ] as $lk ) {
             if ( is_array( $ctx[ $lk ] ?? null ) ) {
                 $clean_ids = [];
                 foreach ( array_slice( $ctx[ $lk ], 0, 60 ) as $id ) {
@@ -261,6 +290,11 @@ class SA_Category_Intent_Service {
         }
 
         $ctx = self::sanitize_context( $active_context );
+        // Isolate & expire stale session context according to configured memory TTL.
+        $ttl_minutes = ! empty( $config['memory_minutes'] ) ? max( 1, (int) $config['memory_minutes'] ) : 30;
+        if ( ! empty( $ctx['context_updated_at'] ) && ( time() - (int) $ctx['context_updated_at'] ) > ( $ttl_minutes * 60 ) ) {
+            $ctx = self::empty_context();
+        }
         $raw_message = trim( (string) $message );
         $norm = self::normalize_ar( $raw_message );
         if ( '' === $norm ) {
@@ -292,6 +326,15 @@ class SA_Category_Intent_Service {
             return self::handle_product_details_turn( $raw_message, $norm, $ctx );
         }
 
+        // 4.2) Saved-results follow-up sorting / display switching ("أرخص واحد", "الأعلى تقييماً", "الأكثر مبيعاً", "وريني المشابه", "اعرضه كقائمة")
+        // Operates strictly on saved session candidate/shown IDs with LIVE WC price/stock re-hydration and ZERO exclude_ids stripping!
+        if ( self::has_active_results_for_followup( $ctx ) ) {
+            $followup = self::detect_saved_results_followup( $norm );
+            if ( null !== $followup ) {
+                return self::handle_saved_results_followup_turn( $followup, $ctx, $config );
+            }
+        }
+
         // 4.5) Follow-up selection after an ambiguous multi-category clarification prompt
         if ( ! empty( $ctx['ambiguous_candidates'] ) ) {
             $picked_candidate = self::match_ambiguous_candidate( $norm, $ctx['ambiguous_candidates'] );
@@ -317,7 +360,7 @@ class SA_Category_Intent_Service {
             return self::build_ambiguous_category_result( $extracted['candidates'], $ctx );
         }
 
-        // 5) Category mentioned in message -> distinguish CATEGORY_BROWSE vs PRODUCT_SEARCH (supporting parent -> sub-category narrowing).
+        // 5) Category mentioned in message -> distinguish SPECIFIC_PRODUCT vs PRODUCT_SEARCH vs CATEGORY_BROWSE (supporting parent -> sub-category narrowing).
         if ( null !== $extracted['product_type'] || null !== $extracted['resolved_term'] ) {
             $new_type   = $extracted['product_type'] ?: ( $extracted['resolved_term']['name'] ?? null );
             $new_gender = $extracted['gender'];
@@ -365,14 +408,15 @@ class SA_Category_Intent_Service {
             $next_ctx['narrowing_hint'] = $extracted['narrowing_hint'] ?? null;
 
             if ( $is_switch || $is_narrowing ) {
-                $next_ctx['filters']           = $is_narrowing
+                $next_ctx['filters']               = $is_narrowing
                     ? array_merge( array_diff_key( $ctx['filters'], [ 'style' => true ] ), $extracted['filters'] )
                     : $extracted['filters'];
-                $next_ctx['shown_product_ids'] = [];
-                $next_ctx['last_product_ids']  = [];
+                $next_ctx['shown_product_ids']     = [];
+                $next_ctx['last_product_ids']      = [];
+                $next_ctx['candidate_product_ids'] = [];
             } else {
-                $next_ctx['filters']           = array_merge( $ctx['filters'], $extracted['filters'] );
-                $next_ctx['shown_product_ids'] = [];
+                $next_ctx['filters']               = array_merge( $ctx['filters'], $extracted['filters'] );
+                $next_ctx['shown_product_ids']     = [];
             }
 
             $is_synonym_or_parent_product_fallback = ! empty( $extracted['matched_via_synonym'] )
@@ -395,14 +439,28 @@ class SA_Category_Intent_Service {
                         $ctx
                     );
                 }
-                if ( null !== $term && ! empty( $next_ctx['category_url'] ) ) {
+                $oob_id  = (int) ( $spec_matches['oob_id'] ?? 0 );
+                $oob_obj = ! empty( $spec_matches['oob'][0] ) ? $spec_matches['oob'][0] : null;
+                if ( $oob_id > 0 && is_array( $oob_obj ) && empty( $next_ctx['category_url'] ) && ! empty( $oob_obj['category_ids'] ) && class_exists( 'SA_Taxonomy_Tree_Resolver' ) ) {
+                    $inferred_oob_term = SA_Taxonomy_Tree_Resolver::infer_best_category_for_product_ids( $oob_obj['category_ids'], $next_ctx['gender'] );
+                    if ( null !== $inferred_oob_term ) {
+                        $term = $inferred_oob_term;
+                        $next_ctx = self::apply_term_to_context( $next_ctx, $term );
+                    }
+                }
+                if ( $oob_id > 0 || ( null !== $term && ! empty( $next_ctx['category_url'] ) ) ) {
                     return self::build_specific_product_not_found_result(
                         $specific_req['requested_name'],
                         $term,
-                        (int) ( $spec_matches['oob_id'] ?? 0 ),
+                        $oob_id,
                         $next_ctx,
                         $ctx,
-                        $config
+                        $config,
+                        [
+                            'availability'     => $oob_id > 0 ? 'out_of_stock' : 'not_found',
+                            'oob_product'      => $oob_obj,
+                            'specific_tokens'  => $specific_req['tokens'],
+                        ]
                     );
                 }
             }
@@ -462,6 +520,92 @@ class SA_Category_Intent_Service {
                 $ctx,
                 false
             );
+        }
+
+        // 7.5) Specific named product lookup even when customer did NOT state explicit category name (e.g. "اشتي فهرنهايت", "عندكم كريد أفينتوس؟")
+        $unnamed_req = self::extract_specific_product_request( $raw_message, $norm, $extracted );
+        if ( ! empty( $unnamed_req['tokens'] ) ) {
+            $spec_matches = self::find_specific_product_matches(
+                $unnamed_req['tokens'],
+                $unnamed_req['requested_name'],
+                null,
+                $extracted['gender']
+            );
+            if ( ! empty( $spec_matches['in_stock'] ) ) {
+                $matched_prod = $spec_matches['in_stock'][0];
+                $inferred_term = ( ! empty( $matched_prod['category_ids'] ) && class_exists( 'SA_Taxonomy_Tree_Resolver' ) )
+                    ? SA_Taxonomy_Tree_Resolver::infer_best_category_for_product_ids( $matched_prod['category_ids'], $extracted['gender'] )
+                    : null;
+                $next_ctx = self::apply_term_to_context( self::empty_context(), $inferred_term );
+                $next_ctx['product_type']    = $inferred_term['name'] ?? $unnamed_req['requested_name'];
+                $next_ctx['domain']          = $inferred_term['domain'] ?? 'general';
+                $next_ctx['gender']          = $extracted['gender'];
+                $next_ctx['last_reply_hash'] = $ctx['last_reply_hash'];
+                return self::build_specific_product_found_result(
+                    $matched_prod,
+                    $unnamed_req['requested_name'],
+                    $inferred_term,
+                    $next_ctx,
+                    $ctx
+                );
+            }
+
+            $oob_id  = (int) ( $spec_matches['oob_id'] ?? 0 );
+            $oob_obj = ! empty( $spec_matches['oob'][0] ) ? $spec_matches['oob'][0] : null;
+            if ( $oob_id > 0 ) {
+                $inferred_term = ( ! empty( $oob_obj['category_ids'] ) && class_exists( 'SA_Taxonomy_Tree_Resolver' ) )
+                    ? SA_Taxonomy_Tree_Resolver::infer_best_category_for_product_ids( $oob_obj['category_ids'], $extracted['gender'] )
+                    : null;
+                $next_ctx = self::apply_term_to_context( self::empty_context(), $inferred_term );
+                $next_ctx['product_type']    = $inferred_term['name'] ?? ( $oob_obj['category_label'] ?? $unnamed_req['requested_name'] );
+                $next_ctx['domain']          = $inferred_term['domain'] ?? 'general';
+                $next_ctx['gender']          = $extracted['gender'];
+                $next_ctx['last_reply_hash'] = $ctx['last_reply_hash'];
+                return self::build_specific_product_not_found_result(
+                    $unnamed_req['requested_name'],
+                    $inferred_term,
+                    $oob_id,
+                    $next_ctx,
+                    $ctx,
+                    $config,
+                    [
+                        'availability'     => 'out_of_stock',
+                        'oob_product'      => $oob_obj,
+                        'specific_tokens'  => $unnamed_req['tokens'],
+                    ]
+                );
+            }
+
+            // Not found in WC catalog: try inferring real WC category from product name/brand clues/similarity
+            self::ensure_tree_resolver_loaded();
+            if ( class_exists( 'SA_Taxonomy_Tree_Resolver' ) ) {
+                $inferred_info = SA_Taxonomy_Tree_Resolver::infer_category_from_text_signals(
+                    $unnamed_req['requested_name'],
+                    $unnamed_req['tokens'],
+                    $extracted['gender']
+                );
+                if ( is_array( $inferred_info ) && ! empty( $inferred_info['term']['url'] ) ) {
+                    $inferred_term = $inferred_info['term'];
+                    $next_ctx = self::apply_term_to_context( self::empty_context(), $inferred_term );
+                    $next_ctx['product_type']    = $inferred_term['name'] ?? null;
+                    $next_ctx['domain']          = $inferred_info['domain'] ?? ( $inferred_term['domain'] ?? 'general' );
+                    $next_ctx['gender']          = $extracted['gender'];
+                    $next_ctx['last_reply_hash'] = $ctx['last_reply_hash'];
+                    return self::build_specific_product_not_found_result(
+                        $unnamed_req['requested_name'],
+                        $inferred_term,
+                        0,
+                        $next_ctx,
+                        $ctx,
+                        $config,
+                        [
+                            'availability'     => 'not_found',
+                            'specific_tokens'  => $unnamed_req['tokens'],
+                            'inferred_via'     => $inferred_info['inferred_via'] ?? '',
+                        ]
+                    );
+                }
+            }
         }
 
         // 8) Priority 4: Direct product search fallback (including semantic synonyms) when no category fits, otherwise honest clarification (NEVER invent URLs!).
@@ -749,9 +893,18 @@ class SA_Category_Intent_Service {
 
         if ( preg_match( '/(?:الاحدث|احدث موديل|موديل احدث|جديد)/iu', $norm ) ) {
             $filters['recency'] = 'newest';
+            $filters['sort_by'] = 'newest';
         }
-        if ( preg_match( '/(?:ارخص|الارخص|رخيص|اقتصادي)/iu', $norm ) ) {
+        if ( preg_match( '/(?:ارخص|الارخص|رخيص|اقتصادي|اقل سعر)/iu', $norm ) ) {
             $filters['budget_sort'] = 'price_asc';
+            $filters['sort_by']     = 'price_asc';
+        } elseif ( preg_match( '/(?:اغلي|الاغلي|اعلي سعر)/iu', $norm ) ) {
+            $filters['budget_sort'] = 'price_desc';
+            $filters['sort_by']     = 'price_desc';
+        } elseif ( preg_match( '/(?:الاعلي تقييما|اعلي تقييم|افضل تقييم|الافضل تقييما)/iu', $norm ) ) {
+            $filters['sort_by'] = 'rating_desc';
+        } elseif ( preg_match( '/(?:الاكثر مبيعا|اكثر مبيعا|الاكثر طلبا|الاشهر)/iu', $norm ) ) {
+            $filters['sort_by'] = 'sales_desc';
         }
 
         return $filters;
@@ -1247,6 +1400,16 @@ class SA_Category_Intent_Service {
             ] );
         }
 
+        $candidate_ids = [];
+        foreach ( $products as $cp ) {
+            $cid = (int) ( $cp['id'] ?? 0 );
+            if ( $cid > 0 && ! in_array( $cid, $candidate_ids, true ) ) {
+                $candidate_ids[] = $cid;
+            }
+            if ( count( $candidate_ids ) >= 12 ) {
+                break;
+            }
+        }
         $listed = array_slice( $products, 0, 3 );
         $shown_now = [];
         foreach ( $listed as $p ) {
@@ -1258,15 +1421,21 @@ class SA_Category_Intent_Service {
                 }
             }
         }
-        $ctx['last_product_ids'] = $shown_now;
-        $ctx['last_intent']      = $intent;
+        $ctx['last_product_ids']      = $shown_now;
+        $ctx['candidate_product_ids'] = ! empty( $candidate_ids ) ? $candidate_ids : $shown_now;
+        $ctx['last_result_mode']      = 'search';
+        $ctx['sort_by']               = (string) ( $ctx['filters']['sort_by'] ?? $ctx['sort_by'] ?? 'relevance' );
+        $ctx['last_intent']           = $intent;
 
         $reply = self::format_product_list_reply( $listed, $ctx, $config, $exact, count( $products ) > count( $listed ), false, $options );
         $reply = self::ensure_non_duplicate_reply( $reply, $ctx );
         $ctx['last_reply_hash']  = md5( $reply );
         return self::make_result( $intent, $reply, $ctx, $context_updated, $listed, [
-            'matched_via_synonym' => ! empty( $options['matched_via_synonym'] ),
-            'fallback_to_parent'  => ! empty( $options['fallback_to_parent'] ),
+            'matched_via_synonym'   => ! empty( $options['matched_via_synonym'] ),
+            'fallback_to_parent'    => ! empty( $options['fallback_to_parent'] ),
+            'recommendation_reason' => ! empty( $listed[0]['recommendation_reasons'] ) ? implode( '، ', (array) $listed[0]['recommendation_reasons'] ) : '',
+            'active_sort'           => $ctx['sort_by'],
+            'display_mode'          => $ctx['display_mode'],
         ] );
     }
 
@@ -1285,19 +1454,45 @@ class SA_Category_Intent_Service {
             return self::make_result( self::INTENT_MORE_PRODUCTS, 'خدمة البحث غير متاحة حالياً.', $ctx, false, [] );
         }
 
-        $search_args = array_merge( $ctx['filters'], [
-            'category_id'  => $ctx['category_id'],
-            'product_type' => $ctx['product_type'],
-            'gender'       => $ctx['gender'],
-            'exclude_ids'  => $ctx['shown_product_ids'],
-        ] );
+        $ctx_avail   = (string) ( $ctx['product_availability'] ?? '' );
+        $is_alt_mode = ( 'alternatives' === ( $ctx['last_result_mode'] ?? '' ) || in_array( $ctx_avail, [ 'out_of_stock', 'not_found' ], true ) );
 
-        $search_res = Service_Smart_Search::find_with_category_filters( $search_args, '', 10 );
-        $products   = $search_res['products'] ?? [];
+        // If we already have saved candidate IDs (e.g. from category alternatives), paginate unshown saved candidates first via live hydration.
+        $products = [];
+        $exact_match = false;
+        if ( ! empty( $ctx['candidate_product_ids'] ) && method_exists( 'Service_Smart_Search', 'hydrate_and_sort_saved_products' ) ) {
+            $remaining_ids = array_values( array_diff(
+                array_map( 'intval', (array) $ctx['candidate_product_ids'] ),
+                array_map( 'intval', (array) ( $ctx['shown_product_ids'] ?? [] ) )
+            ) );
+            if ( ! empty( $remaining_ids ) ) {
+                $products = Service_Smart_Search::hydrate_and_sort_saved_products(
+                    $remaining_ids,
+                    (string) ( $ctx['sort_by'] ?? 'relevance' ),
+                    [
+                        'mark_alternative'  => $is_alt_mode,
+                        'requested_product' => (string) ( $ctx['requested_product'] ?? '' ),
+                    ]
+                );
+            }
+        }
 
-        // Enforce strict exclusion of all already-shown product IDs.
-        if ( ! empty( $ctx['shown_product_ids'] ) ) {
-            $products = Service_Smart_Search::exclude_ids( $products, $ctx['shown_product_ids'] );
+        if ( empty( $products ) && ! $is_alt_mode ) {
+            $search_args = array_merge( $ctx['filters'], [
+                'category_id'  => $ctx['category_id'],
+                'product_type' => $ctx['product_type'],
+                'gender'       => $ctx['gender'],
+                'exclude_ids'  => $ctx['shown_product_ids'],
+            ] );
+
+            $search_res  = Service_Smart_Search::find_with_category_filters( $search_args, '', 10 );
+            $products    = $search_res['products'] ?? [];
+            $exact_match = ! empty( $search_res['exact_match'] );
+
+            // Enforce strict exclusion of all already-shown product IDs.
+            if ( ! empty( $ctx['shown_product_ids'] ) ) {
+                $products = Service_Smart_Search::exclude_ids( $products, $ctx['shown_product_ids'] );
+            }
         }
 
         if ( empty( $products ) ) {
@@ -1323,8 +1518,13 @@ class SA_Category_Intent_Service {
         $ctx['last_product_ids'] = $new_ids;
         $ctx['last_intent']      = self::INTENT_MORE_PRODUCTS;
 
-        $reply = self::format_product_list_reply( $listed, $ctx, $config, ! empty( $search_res['exact_match'] ), count( $products ) > count( $listed ), true );
-        return self::make_result( self::INTENT_MORE_PRODUCTS, $reply, $ctx, true, $listed );
+        $reply = self::format_product_list_reply( $listed, $ctx, $config, $exact_match, count( $products ) > count( $listed ), true );
+        $extra = [];
+        if ( $is_alt_mode ) {
+            $extra['product_not_found'] = true;
+            $extra['alternatives']      = $listed;
+        }
+        return self::make_result( self::INTENT_MORE_PRODUCTS, $reply, $ctx, true, $listed, $extra );
     }
 
     private static function handle_compare_turn( $ctx ) {
@@ -1540,6 +1740,35 @@ class SA_Category_Intent_Service {
     // -------------------------------------------------------------------------
 
     private static function make_result( $intent, $reply, $ctx, $context_updated, $products = [], $extra = [] ) {
+        $ctx['context_updated_at'] = time();
+        $extra = is_array( $extra ) ? $extra : [];
+
+        $normalized_products = array_values( array_map( [ __CLASS__, 'normalize_contract_product' ], (array) $products ) );
+        $raw_alternatives = array_key_exists( 'alternatives', $extra ) && is_array( $extra['alternatives'] )
+            ? $extra['alternatives']
+            : null;
+        if ( null === $raw_alternatives ) {
+            $raw_alternatives = ! empty( $extra['product_not_found'] ) ? $normalized_products : [];
+        } else {
+            $raw_alternatives = array_values( array_map( [ __CLASS__, 'normalize_contract_product' ], $raw_alternatives ) );
+        }
+
+        $requested_product = (string) ( $extra['requested_product'] ?? $extra['requested_product_name'] ?? $ctx['requested_product'] ?? '' );
+        $availability      = (string) ( $extra['product_availability'] ?? $ctx['product_availability'] ?? '' );
+        if ( '' === $availability ) {
+            if ( ! empty( $extra['exact_product_matched'] ) ) {
+                $availability = 'in_stock';
+            } elseif ( ! empty( $extra['product_not_found'] ) ) {
+                $availability = 'not_found';
+            }
+        }
+        $product_found = array_key_exists( 'product_found', $extra )
+            ? $extra['product_found']
+            : ( '' !== $availability ? ( 'not_found' !== $availability ) : ( ! empty( $extra['exact_product_matched'] ) ? true : null ) );
+
+        $category_card  = $extra['category_card'] ?? null;
+        $category_image = (string) ( $extra['category_image'] ?? ( is_array( $category_card ) ? ( $category_card['image'] ?? '' ) : ( $ctx['category_image'] ?? '' ) ) );
+
         $base = [
             'handled'              => true,
             'intent'               => $intent,
@@ -1547,6 +1776,7 @@ class SA_Category_Intent_Service {
             'category_id'          => $ctx['category_id'] ?? null,
             'category_name'        => $ctx['category_name'] ?? null,
             'category_url'         => $ctx['category_url'] ?? null,
+            'category_image'       => $category_image,
             'parent_category_id'   => $ctx['parent_category_id'] ?? null,
             'parent_category_name' => $ctx['parent_category_name'] ?? null,
             'category_path'        => $ctx['category_path'] ?? null,
@@ -1556,16 +1786,48 @@ class SA_Category_Intent_Service {
             'product_type'         => $ctx['product_type'] ?? null,
             'gender'               => $ctx['gender'] ?? null,
             'filters'              => $ctx['filters'] ?? [],
+            'requested_product'    => $requested_product,
+            'requested_product_name' => $requested_product,
+            'product_found'        => $product_found,
+            'product_availability' => $availability,
+            'alternatives'         => $raw_alternatives,
+            'alternatives_count'   => count( $raw_alternatives ),
+            'recommendation_reason'=> (string) ( $extra['recommendation_reason'] ?? $ctx['recommendation_reason'] ?? '' ),
+            'sort_options'         => [ 'relevance', 'price_asc', 'rating_desc', 'sales_desc', 'newest' ],
+            'display_options'      => [ 'cards', 'compact_list', 'text' ],
+            'active_sort'          => (string) ( $extra['active_sort'] ?? $ctx['sort_by'] ?? 'relevance' ),
+            'display_mode'         => (string) ( $extra['display_mode'] ?? $ctx['display_mode'] ?? 'cards' ),
             'context_updated'      => (bool) $context_updated,
             'active_context'       => $ctx,
-            'products'             => $products,
+            'products'             => $normalized_products,
         ];
-        if ( is_array( $extra ) && ! empty( $extra ) ) {
+        if ( ! empty( $extra ) ) {
             foreach ( $extra as $k => $v ) {
+                if ( in_array( $k, [ 'alternatives', 'alternatives_count', 'products' ], true ) ) {
+                    continue;
+                }
                 $base[ $k ] = $v;
             }
         }
         return $base;
+    }
+
+    private static function normalize_contract_product( $p ) {
+        if ( ! is_array( $p ) ) {
+            return $p;
+        }
+        $pid = absint( $p['product_id'] ?? $p['id'] ?? 0 );
+        $in_stock = array_key_exists( 'in_stock', $p )
+            ? (bool) $p['in_stock']
+            : ( array_key_exists( 'is_in_stock', $p ) ? (bool) $p['is_in_stock'] : true );
+        $p['id']              = $pid;
+        $p['product_id']      = $pid;
+        $p['in_stock']        = $in_stock;
+        $p['stock_status']    = (string) ( $p['stock_status'] ?? ( $in_stock ? 'instock' : 'outofstock' ) );
+        $p['relevance_score'] = isset( $p['relevance_score'] ) ? (int) $p['relevance_score'] : (int) ( $p['alternative_score'] ?? $p['recommendation_score'] ?? 0 );
+        $p['is_alternative']  = ! empty( $p['is_alternative'] ) || ! empty( $p['alternative_for'] );
+        $p['alternative_reasons'] = array_values( array_filter( (array) ( $p['alternative_reasons'] ?? [] ), 'is_scalar' ) );
+        return $p;
     }
 
     private static function apply_term_to_context( $ctx, $term ) {
@@ -1573,6 +1835,7 @@ class SA_Category_Intent_Service {
             $ctx['category_id']          = null;
             $ctx['category_name']        = null;
             $ctx['category_url']         = null;
+            $ctx['category_image']       = '';
             $ctx['parent_category_id']   = null;
             $ctx['parent_category_name'] = null;
             $ctx['category_path']        = null;
@@ -1582,6 +1845,7 @@ class SA_Category_Intent_Service {
         $ctx['category_id']          = isset( $term['term_id'] ) ? (int) $term['term_id'] : null;
         $ctx['category_name']        = $term['name'] ?? null;
         $ctx['category_url']         = $term['url'] ?? null;
+        $ctx['category_image']       = (string) ( $term['image'] ?? '' );
         $pid                         = isset( $term['parent_id'] ) ? (int) $term['parent_id'] : 0;
         $ctx['parent_category_id']   = $pid > 0 ? $pid : null;
         $ctx['parent_category_name'] = ! empty( $term['parent_name'] ) ? (string) $term['parent_name'] : null;
@@ -1979,7 +2243,7 @@ class SA_Category_Intent_Service {
     }
 
     private static function find_specific_product_matches( $specific_tokens, $requested_name, $term = null, $gender = null ) {
-        $result = [ 'in_stock' => [], 'oob_id' => 0 ];
+        $result = [ 'in_stock' => [], 'oob' => [], 'oob_id' => 0 ];
         if ( empty( $specific_tokens ) || ! function_exists( 'wc_get_products' ) ) {
             return $result;
         }
@@ -1996,7 +2260,7 @@ class SA_Category_Intent_Service {
             }
         };
 
-        // 1) Search scoped category first (if known), then catalog-wide & search query per specific token
+        // 1) Targeted scoped category + search queries FIRST to minimize load on shared hosting.
         if ( is_array( $term ) && ! empty( $term['slug'] ) ) {
             $collect( wc_get_products( [
                 'status'   => 'publish',
@@ -2005,11 +2269,6 @@ class SA_Category_Intent_Service {
                 'category' => [ (string) $term['slug'] ],
             ] ) );
         }
-        $collect( wc_get_products( [
-            'status' => 'publish',
-            'limit'  => 100,
-            'return' => 'objects',
-        ] ) );
         if ( function_exists( 'get_posts' ) ) {
             foreach ( array_slice( $specific_tokens, 0, 3 ) as $tok ) {
                 $ids = get_posts( [
@@ -2027,6 +2286,14 @@ class SA_Category_Intent_Service {
                     }
                 }
             }
+        }
+        // 2) Only run bounded catalog fallback when targeted category/search queries found fewer than 15 candidates.
+        if ( count( $candidates_by_id ) < 15 ) {
+            $collect( wc_get_products( [
+                'status' => 'publish',
+                'limit'  => 80,
+                'return' => 'objects',
+            ] ) );
         }
 
         $req_norm = self::normalize_ar( $requested_name );
@@ -2048,8 +2315,10 @@ class SA_Category_Intent_Service {
                 : null;
             if ( ! is_array( $data ) ) {
                 $img_id = method_exists( $wc, 'get_image_id' ) ? (int) $wc->get_image_id() : 0;
+                $wc_in_stock = method_exists( $wc, 'is_in_stock' ) ? (bool) $wc->is_in_stock() : true;
                 $data = [
                     'id'                => $pid,
+                    'product_id'        => $pid,
                     'name'              => (string) $wc->get_name(),
                     'price'             => wp_strip_all_tags( (string) $wc->get_price_html() ),
                     'price_numeric'     => (float) $wc->get_price(),
@@ -2060,10 +2329,12 @@ class SA_Category_Intent_Service {
                     'sku'               => method_exists( $wc, 'get_sku' ) ? (string) $wc->get_sku() : '',
                     'brand'             => '',
                     'tags'              => [],
-                    'category_ids'      => [],
+                    'category_ids'      => method_exists( $wc, 'get_category_ids' ) ? array_map( 'intval', (array) $wc->get_category_ids() ) : [],
+                    'stock_status'      => $wc_in_stock ? 'instock' : 'outofstock',
+                    'in_stock'          => $wc_in_stock,
                     'is_visible'        => true,
                     'is_purchasable'    => method_exists( $wc, 'is_purchasable' ) ? (bool) $wc->is_purchasable() : true,
-                    'is_in_stock'       => method_exists( $wc, 'is_in_stock' ) ? (bool) $wc->is_in_stock() : true,
+                    'is_in_stock'       => $wc_in_stock,
                 ];
             }
 
@@ -2091,7 +2362,7 @@ class SA_Category_Intent_Service {
                 }
                 if ( $hit ) {
                     $matched_count++;
-                    if ( self::product_blob_contains_token( $name_norm . ' ' . $brand_norm, $tok ) ) {
+                    if ( self::product_blob_contains_token( $name_norm . ' ' . $slug_norm . ' ' . $brand_norm . ' ' . $sku_norm, $tok ) ) {
                         $name_hits++;
                     }
                 }
@@ -2111,6 +2382,7 @@ class SA_Category_Intent_Service {
                 $score += 150;
             }
             $data['_spec_score'] = $score;
+            $data['relevance_score'] = $score;
 
             $available = ! empty( $data['is_purchasable'] ) && ! empty( $data['is_in_stock'] ) && (float) ( $data['price_numeric'] ?? 0 ) > 0;
             if ( $available ) {
@@ -2131,8 +2403,13 @@ class SA_Category_Intent_Service {
             unset( $item['_spec_score'] );
         }
         unset( $item );
+        foreach ( $oob as &$oitem ) {
+            unset( $oitem['_spec_score'] );
+        }
+        unset( $oitem );
 
         $result['in_stock'] = $in_stock;
+        $result['oob']      = $oob;
         $result['oob_id']   = ! empty( $oob[0]['id'] ) ? (int) $oob[0]['id'] : 0;
         return $result;
     }
@@ -2153,9 +2430,9 @@ class SA_Category_Intent_Service {
                     return true;
                 }
             }
-            if ( self::str_len( $token ) >= 5 ) {
+            if ( self::str_len( $token ) >= 4 ) {
                 foreach ( preg_split( '/\s+/u', $blob, -1, PREG_SPLIT_NO_EMPTY ) as $bw ) {
-                    if ( self::str_len( $bw ) >= 5 && abs( self::str_len( $bw ) - self::str_len( $token ) ) <= 1 ) {
+                    if ( self::str_len( $bw ) >= 4 && abs( self::str_len( $bw ) - self::str_len( $token ) ) <= 1 ) {
                         if ( SA_Taxonomy_Tree_Resolver::utf8_levenshtein( $bw, $token ) <= 1 ) {
                             return true;
                         }
@@ -2195,76 +2472,96 @@ class SA_Category_Intent_Service {
         if ( $pid > 0 && ! in_array( $pid, $next_ctx['shown_product_ids'], true ) ) {
             $next_ctx['shown_product_ids'][] = $pid;
         }
-        $next_ctx['last_product_ids'] = $pid > 0 ? [ $pid ] : [];
-        $next_ctx['last_intent']      = self::INTENT_PRODUCT_SEARCH;
+        $next_ctx['last_product_ids']      = $pid > 0 ? [ $pid ] : [];
+        $next_ctx['candidate_product_ids'] = $pid > 0 ? [ $pid ] : [];
+        $next_ctx['requested_product']     = $requested_name;
+        $next_ctx['requested_product_id']  = $pid > 0 ? $pid : null;
+        $next_ctx['product_found']         = true;
+        $next_ctx['product_availability']  = 'in_stock';
+        $next_ctx['last_result_mode']      = 'specific_found';
+        $next_ctx['recommendation_reason'] = 'تطابق مباشر مع المنتج المطلوب وهو متوفر للشراء الآن.';
+        $next_ctx['last_intent']           = self::INTENT_PRODUCT_SEARCH;
 
         $reply = self::format_single_product_found_reply( $product );
         $reply = self::ensure_non_duplicate_reply( $reply, $prev_ctx );
         $next_ctx['last_reply_hash'] = md5( $reply );
 
+        $cat_card = self::format_category_card( $term, $next_ctx );
+
         return self::make_result( self::INTENT_PRODUCT_SEARCH, $reply, $next_ctx, true, [ $product ], [
             'selected_product_id'    => $pid > 0 ? $pid : null,
+            'requested_product_id'   => $pid > 0 ? $pid : null,
             'exact_product_matched'  => true,
+            'product_found'          => true,
+            'product_availability'   => 'in_stock',
             'product_not_found'      => false,
+            'requested_product'      => $requested_name,
             'requested_product_name' => $requested_name,
-            'category_card'          => null,
+            'category_image'         => is_array( $cat_card ) ? (string) ( $cat_card['image'] ?? '' ) : (string) ( $next_ctx['category_image'] ?? '' ),
+            'category_card'          => $cat_card,
+            'alternatives'           => [],
+            'recommendation_reason'  => $next_ctx['recommendation_reason'],
         ] );
     }
 
-    private static function build_specific_product_not_found_result( $requested_name, $term, $oob_product_id, $next_ctx, $prev_ctx, $config ) {
+    private static function build_specific_product_not_found_result( $requested_name, $term, $oob_product_id, $next_ctx, $prev_ctx, $config, $opts = [] ) {
+        $opts         = is_array( $opts ) ? $opts : [];
+        $availability = (string) ( $opts['availability'] ?? ( $oob_product_id > 0 ? 'out_of_stock' : 'not_found' ) );
+        $product_found = ( 'out_of_stock' === $availability );
+        $oob_product  = is_array( $opts['oob_product'] ?? null ) ? $opts['oob_product'] : null;
+
         $alternatives = [];
         $seen_ids     = [];
         $cat_name     = (string) ( $next_ctx['category_name'] ?? 'القسم المناسب' );
         $cat_url      = (string) ( $next_ctx['category_url'] ?? '' );
+        $cat_id       = (int) ( $next_ctx['category_id'] ?? 0 );
 
         if ( $oob_product_id > 0 && class_exists( 'Service_Smart_Search' ) && method_exists( 'Service_Smart_Search', 'find_alternatives_for_product' ) ) {
-            foreach ( (array) Service_Smart_Search::find_alternatives_for_product( $oob_product_id, 3 ) as $alt ) {
+            // Pull up to 8 candidates so follow-ups ("أرخص واحد", "الأعلى تقييماً", "الأكثر مبيعاً") can re-rank without cross-category leakage.
+            foreach ( (array) Service_Smart_Search::find_alternatives_for_product( $oob_product_id, 8, [
+                'category_id' => $cat_id,
+                'gender'      => $next_ctx['gender'],
+            ] ) as $alt ) {
                 $aid = (int) ( $alt['id'] ?? 0 );
                 if ( $aid > 0 && ! isset( $seen_ids[ $aid ] ) ) {
                     $seen_ids[ $aid ] = true;
                     $alternatives[]   = $alt;
                 }
             }
-        }
-
-        if ( count( $alternatives ) < 3 && class_exists( 'Service_Smart_Search' ) && method_exists( 'Service_Smart_Search', 'find_with_category_filters' ) ) {
-            $search_res = Service_Smart_Search::find_with_category_filters( [
-                'category_id'  => $next_ctx['category_id'],
-                'product_type' => $next_ctx['product_type'],
-                'gender'       => $next_ctx['gender'],
-                'exclude_ids'  => array_keys( $seen_ids ),
-            ], '', 6 );
-            foreach ( (array) ( $search_res['products'] ?? [] ) as $cand ) {
-                $cid = (int) ( $cand['id'] ?? 0 );
-                if ( $cid <= 0 || isset( $seen_ids[ $cid ] ) ) {
-                    continue;
-                }
-                $seen_ids[ $cid ] = true;
-                $alternatives[]   = $cand;
-                if ( count( $alternatives ) >= 3 ) {
-                    break;
-                }
-            }
-            // Relax gender if still empty in category
-            if ( empty( $alternatives ) && ! empty( $next_ctx['gender'] ) ) {
-                $broad_res = Service_Smart_Search::find_with_category_filters( [
-                    'category_id'  => $next_ctx['category_id'],
+        } elseif ( $cat_id > 0 && class_exists( 'Service_Smart_Search' ) ) {
+            $virtual_ref = [
+                'name'         => $requested_name,
+                'tokens'       => (array) ( $opts['specific_tokens'] ?? [] ),
+                'product_type' => (string) ( $next_ctx['product_type'] ?? '' ),
+                'gender'       => (string) ( $next_ctx['gender'] ?? '' ),
+                'brand'        => (string) ( $next_ctx['filters']['brand'] ?? '' ),
+                'category_ids' => [ $cat_id ],
+            ];
+            if ( method_exists( 'Service_Smart_Search', 'find_alternatives_for_category_request' ) ) {
+                $ranked_alts = (array) Service_Smart_Search::find_alternatives_for_category_request( $cat_id, $virtual_ref, 8, [
                     'product_type' => $next_ctx['product_type'],
+                    'gender'       => $next_ctx['gender'],
+                    'brand'        => $next_ctx['filters']['brand'] ?? '',
                     'exclude_ids'  => array_keys( $seen_ids ),
-                ], '', 3 );
-                foreach ( (array) ( $broad_res['products'] ?? [] ) as $cand ) {
+                ] );
+                foreach ( $ranked_alts as $cand ) {
                     $cid = (int) ( $cand['id'] ?? 0 );
                     if ( $cid > 0 && ! isset( $seen_ids[ $cid ] ) ) {
                         $seen_ids[ $cid ] = true;
                         $alternatives[]   = $cand;
-                        if ( count( $alternatives ) >= 3 ) {
-                            break;
-                        }
                     }
                 }
             }
         }
 
+        // Strict No-Cross-Category Rule: NEVER fill empty alternatives with products from unrelated categories!
+        $candidate_ids = [];
+        foreach ( $alternatives as $cand_alt ) {
+            $caid = (int) ( $cand_alt['id'] ?? 0 );
+            if ( $caid > 0 && ! in_array( $caid, $candidate_ids, true ) ) {
+                $candidate_ids[] = $caid;
+            }
+        }
         $alternatives = array_slice( $alternatives, 0, 3 );
         $shown_now = [];
         foreach ( $alternatives as &$alt ) {
@@ -2279,46 +2576,231 @@ class SA_Category_Intent_Service {
             $alt['alternative_for'] = $requested_name;
             $reasons = is_array( $alt['alternative_reasons'] ?? null ) ? $alt['alternative_reasons'] : [];
             if ( empty( $reasons ) ) {
-                $reasons[] = 'بديل متوفر في قسم ' . $cat_name;
+                $reasons[] = 'متوفر حالياً في تصنيف ' . $cat_name;
             }
             $alt['alternative_reasons'] = array_values( array_unique( $reasons ) );
         }
         unset( $alt );
 
-        $next_ctx['last_product_ids'] = $shown_now;
-        $next_ctx['last_intent']      = self::INTENT_PRODUCT_SEARCH;
+        $reason_summary = '';
+        if ( ! empty( $alternatives[0]['alternative_reasons'] ) ) {
+            $reason_summary = implode( '، ', (array) $alternatives[0]['alternative_reasons'] );
+        } elseif ( '' !== $cat_url ) {
+            $reason_summary = 'اقتراح التصنيف المرتبط فعلياً (' . $cat_name . ')' . ( empty( $alternatives ) ? ' لعدم توفر بدائل متاحة في المخزون حالياً' : '' );
+        }
 
-        $lines = [
-            'عذراً، «' . $requested_name . '» غير متوفر لدينا حالياً.',
-        ];
+        $next_ctx['last_product_ids']      = $shown_now;
+        $next_ctx['candidate_product_ids'] = ! empty( $candidate_ids ) ? $candidate_ids : $shown_now;
+        $next_ctx['requested_product']     = $requested_name;
+        $next_ctx['requested_product_id']  = $oob_product_id > 0 ? $oob_product_id : null;
+        $next_ctx['product_found']         = $product_found;
+        $next_ctx['product_availability']  = $availability;
+        $next_ctx['recommendation_reason'] = $reason_summary;
+        $next_ctx['last_result_mode']      = 'alternatives';
+        $next_ctx['sort_by']               = 'relevance';
+        $next_ctx['last_intent']           = self::INTENT_PRODUCT_SEARCH;
+
+        $display_requested = ( 'out_of_stock' === $availability && ! empty( $oob_product['name'] ) )
+            ? (string) $oob_product['name']
+            : $requested_name;
+
+        if ( 'out_of_stock' === $availability ) {
+            $headline = 'المنتج «' . $display_requested . '» موجود في متجرنا، لكنه غير متوفر حالياً (نفد من المخزون).';
+        } else {
+            $headline = 'عذراً، المنتج «' . $requested_name . '» غير موجود في متجرنا وغير متوفر حالياً.';
+        }
+
+        $lines = [ $headline ];
         if ( '' !== $cat_url ) {
             $lines[] = "📂 تصفح تصنيف {$cat_name}:\n{$cat_url}";
         }
         if ( ! empty( $alternatives ) ) {
             $lines[] = "إليك أبرز البدائل المتوفرة في {$cat_name}:";
             foreach ( $alternatives as $p ) {
-                $name  = (string) ( $p['name'] ?? 'منتج' );
-                $price = trim( (string) ( $p['price'] ?? '' ) );
-                $url   = esc_url_raw( rawurldecode( (string) ( $p['url'] ?? '' ) ) );
-                $line  = '• ' . $name . ( '' !== $price ? ' — ' . $price : '' );
+                $name   = (string) ( $p['name'] ?? 'منتج' );
+                $price  = trim( (string) ( $p['price'] ?? '' ) );
+                $url    = esc_url_raw( rawurldecode( (string) ( $p['url'] ?? '' ) ) );
+                $r_text = ! empty( $p['alternative_reasons'] ) ? ' (' . implode( '، ', (array) $p['alternative_reasons'] ) . ')' : '';
+                $line   = '• ' . $name . ( '' !== $price ? ' — ' . $price : '' ) . $r_text;
                 if ( '' !== $url ) {
                     $line .= "\n" . $url;
                 }
                 $lines[] = $line;
             }
+            $lines[] = 'يمكنك طلب: «أرخص واحد» أو «الأعلى تقييماً» أو «الأكثر مبيعاً» أو «وريني المشابه».';
+        } elseif ( '' !== $cat_url ) {
+            $lines[] = 'لا توجد بدائل متوفرة في هذا التصنيف حالياً، ويمكنك متابعة جديد القسم عبر الرابط أعلاه.';
         }
 
         $reply = implode( "\n\n", $lines );
         $reply = self::ensure_non_duplicate_reply( $reply, $prev_ctx );
         $next_ctx['last_reply_hash'] = md5( $reply );
 
+        $cat_card = self::format_category_card( $term, $next_ctx );
+
         return self::make_result( self::INTENT_PRODUCT_SEARCH, $reply, $next_ctx, true, $alternatives, [
             'selected_product_id'    => null,
+            'requested_product_id'   => $oob_product_id > 0 ? $oob_product_id : null,
             'exact_product_matched'  => false,
+            'product_found'          => $product_found,
+            'product_availability'   => $availability,
             'product_not_found'      => true,
+            'requested_product'      => $requested_name,
             'requested_product_name' => $requested_name,
-            'category_card'          => self::format_category_card( $term, $next_ctx ),
+            'category_image'         => is_array( $cat_card ) ? (string) ( $cat_card['image'] ?? '' ) : (string) ( $next_ctx['category_image'] ?? '' ),
+            'category_card'          => $cat_card,
+            'alternatives'           => $alternatives,
+            'recommendation_reason'  => $reason_summary,
         ] );
+    }
+
+    // -------------------------------------------------------------------------
+    // Follow-up Sorting & Display Modes on Saved Session Results
+    // -------------------------------------------------------------------------
+
+    private static function has_active_results_for_followup( $ctx ) {
+        return ! empty( $ctx['candidate_product_ids'] ) || ! empty( $ctx['last_product_ids'] );
+    }
+
+    private static function detect_saved_results_followup( $norm ) {
+        // Explicit sort follow-ups
+        if ( preg_match( '/^(?:وريني\s*|اعرض(?:\s+لي)?\s*|ابغى\s*|ابي\s*|اشتي\s*|هات\s*)?(?:ال)?(?:ارخص(?:\s+واحد|\s+منهم|\s+سعرا)?|اقل\s+سعرا?)(?:\s+منهم)?$/iu', $norm ) ) {
+            return [ 'sort_by' => 'price_asc', 'label' => 'الأرخص سعراً' ];
+        }
+        if ( preg_match( '/^(?:وريني\s*|اعرض(?:\s+لي)?\s*|ابغى\s*|ابي\s*|هات\s*)?(?:ال)?(?:اغلي(?:\s+واحد)?|اعلي\s+سعرا?)$/iu', $norm ) ) {
+            return [ 'sort_by' => 'price_desc', 'label' => 'الأعلى سعراً' ];
+        }
+        if ( preg_match( '/^(?:وريني\s*|اعرض(?:\s+لي)?\s*|ابغى\s*|ابي\s*|هات\s*)?(?:ال)?(?:اعلي\s+تقييما?|افضل\s+تقييما?|الافضل\s+تقييما|احسن\s+تقييم)$/iu', $norm ) ) {
+            return [ 'sort_by' => 'rating_desc', 'label' => 'الأعلى تقييماً' ];
+        }
+        if ( preg_match( '/^(?:وريني\s*|اعرض(?:\s+لي)?\s*|ابغى\s*|ابي\s*|هات\s*)?(?:ال)?(?:اكثر\s+مبيعا?|اكثر\s+طلبا|الاشهر)$/iu', $norm ) ) {
+            return [ 'sort_by' => 'sales_desc', 'label' => 'الأكثر مبيعاً' ];
+        }
+        if ( preg_match( '/^(?:وريني\s*|اعرض(?:\s+لي)?\s*|ابغى\s*|ابي\s*|هات\s*)?(?:ال)?(?:احدث(?:\s+واحد)?|اجدد)$/iu', $norm ) ) {
+            return [ 'sort_by' => 'newest', 'label' => 'الأحدث' ];
+        }
+        if ( preg_match( '/^(?:وريني\s+|اريني\s+|اعرض(?:\s+لي)?\s+)?(?:ال)?(?:مشابه|مشابهه|اقرب(?:\s+لطلبي)?|اكثر\s+تشابها|اكثر\s+صله|بدائل\s+مشابهه)$/iu', $norm ) ) {
+            return [ 'sort_by' => 'relevance', 'label' => 'الأقرب لطلبك' ];
+        }
+        // Display mode toggles without re-searching catalog
+        if ( preg_match( '/^(?:اعرض(?:ه|ها|هم)?|عرض|خليه|اجعله)?\s*(?:ك)?(?:قائمه|قائمه نصيه|بدون صور|نصوص)$/iu', $norm ) ) {
+            return [ 'display_mode' => 'compact_list', 'label' => 'عرض كقائمة' ];
+        }
+        if ( preg_match( '/^(?:اعرض(?:ه|ها|هم)?|عرض|خليه|اجعله)?\s*(?:ك)?(?:بطاقات|كروت|بالصور)$/iu', $norm ) ) {
+            return [ 'display_mode' => 'cards', 'label' => 'عرض كبطاقات' ];
+        }
+        return null;
+    }
+
+    private static function handle_saved_results_followup_turn( $followup, $ctx, $config ) {
+        $sort_by      = (string) ( $followup['sort_by'] ?? $ctx['sort_by'] ?? 'relevance' );
+        $display_mode = (string) ( $followup['display_mode'] ?? $ctx['display_mode'] ?? 'cards' );
+        $label        = (string) ( $followup['label'] ?? 'النتائج المرتبة' );
+
+        $saved_ids = ! empty( $ctx['candidate_product_ids'] ) ? $ctx['candidate_product_ids'] : $ctx['last_product_ids'];
+        if ( empty( $saved_ids ) || ! class_exists( 'Service_Smart_Search' ) || ! method_exists( 'Service_Smart_Search', 'hydrate_and_sort_saved_products' ) ) {
+            $ctx['last_intent'] = self::INTENT_PRODUCT_FILTER;
+            return self::make_result(
+                self::INTENT_PRODUCT_FILTER,
+                'أخبرني أولاً باسم المنتج أو التصنيف المطلوب لأعرض لك الخيارات المتاحة.',
+                $ctx,
+                false
+            );
+        }
+
+        $ctx_avail   = (string) ( $ctx['product_availability'] ?? '' );
+        $is_alt_mode = ( 'alternatives' === ( $ctx['last_result_mode'] ?? '' ) || in_array( $ctx_avail, [ 'out_of_stock', 'not_found' ], true ) );
+        $virtual_ref = $is_alt_mode ? [
+            'name'         => (string) ( $ctx['requested_product'] ?? '' ),
+            'product_type' => (string) ( $ctx['product_type'] ?? '' ),
+            'gender'       => (string) ( $ctx['gender'] ?? '' ),
+            'brand'        => (string) ( $ctx['filters']['brand'] ?? '' ),
+            'category_ids' => ! empty( $ctx['category_id'] ) ? [ (int) $ctx['category_id'] ] : [],
+        ] : null;
+
+        // Re-hydrate LIVE WooCommerce stock/prices on saved results WITHOUT excluding them!
+        $hydrated = Service_Smart_Search::hydrate_and_sort_saved_products( $saved_ids, $sort_by, [
+            'mark_alternative'  => $is_alt_mode,
+            'requested_product' => (string) ( $ctx['requested_product'] ?? '' ),
+            'reference'         => $virtual_ref,
+        ] );
+
+        if ( empty( $hydrated ) ) {
+            $cat_url  = (string) ( $ctx['category_url'] ?? '' );
+            $cat_name = (string) ( $ctx['category_name'] ?? 'التصنيف' );
+            $msg = 'المنتجات السابقة لم تعد متوفرة في المخزون حالياً.'
+                . ( '' !== $cat_url ? "\n\n📂 يمكنك تصفح تصنيف {$cat_name}: {$cat_url}" : '' );
+            return self::make_result( self::INTENT_PRODUCT_FILTER, $msg, $ctx, false, [] );
+        }
+
+        $listed = array_slice( $hydrated, 0, 3 );
+        $shown_ids = array_values( array_filter( array_map( function( $p ) {
+            return (int) ( $p['id'] ?? 0 );
+        }, $listed ) ) );
+
+        $next_ctx = $ctx;
+        $next_ctx['sort_by']          = $sort_by;
+        $next_ctx['display_mode']     = $display_mode;
+        $next_ctx['last_product_ids'] = $shown_ids;
+        $next_ctx['last_intent']      = self::INTENT_PRODUCT_FILTER;
+
+        $term = null;
+        self::ensure_tree_resolver_loaded();
+        if ( ! empty( $next_ctx['category_id'] ) && class_exists( 'SA_Taxonomy_Tree_Resolver' ) ) {
+            $term = SA_Taxonomy_Tree_Resolver::resolve_term_by_id( (int) $next_ctx['category_id'] );
+        }
+        $cat_card = self::format_category_card( $term, $next_ctx );
+
+        $cat_name = (string) ( $next_ctx['category_name'] ?? $next_ctx['product_type'] ?? 'النتائج الحالية' );
+        $req_prod = (string) ( $next_ctx['requested_product'] ?? '' );
+        $header   = ( '' !== $req_prod && $is_alt_mode )
+            ? "إليك الخيارات البديلة لـ «{$req_prod}» مرتبة حسب ({$label}):"
+            : "إليك الخيارات المتوفرة في «{$cat_name}» مرتبة حسب ({$label}):";
+
+        $lines = [ $header ];
+        foreach ( $listed as $p ) {
+            $name  = (string) ( $p['name'] ?? 'منتج' );
+            $price = trim( (string) ( $p['price'] ?? '' ) );
+            $url   = esc_url_raw( rawurldecode( (string) ( $p['url'] ?? '' ) ) );
+            $meta_bits = [];
+            if ( 'rating_desc' === $sort_by && ! empty( $p['average_rating'] ) ) {
+                $meta_bits[] = 'التقييم: ' . number_format( (float) $p['average_rating'], 1 ) . '/5';
+            }
+            if ( 'sales_desc' === $sort_by && ! empty( $p['total_sales'] ) ) {
+                $meta_bits[] = 'المبيعات: ' . (int) $p['total_sales'];
+            }
+            $suffix = ! empty( $meta_bits ) ? ' (' . implode( '، ', $meta_bits ) . ')' : '';
+            $line = '• ' . $name . ( '' !== $price ? ' — ' . $price : '' ) . $suffix;
+            if ( 'compact_list' !== $display_mode && '' !== $url ) {
+                $line .= "\n" . $url;
+            }
+            $lines[] = $line;
+        }
+        if ( ! empty( $next_ctx['category_url'] ) ) {
+            $lines[] = '🔗 رابط التصنيف: ' . $next_ctx['category_url'];
+        }
+
+        $reply = implode( "\n\n", $lines );
+        $reply = self::ensure_non_duplicate_reply( $reply, $ctx );
+        $next_ctx['last_reply_hash'] = md5( $reply );
+
+        $avail = (string) ( $next_ctx['product_availability'] ?? '' );
+        $extra = [
+            'requested_product'      => $req_prod,
+            'requested_product_name' => $req_prod,
+            'product_found'          => $next_ctx['product_found'],
+            'product_availability'   => $avail,
+            'product_not_found'      => $is_alt_mode,
+            'exact_product_matched'  => ( 'in_stock' === $avail ),
+            'category_card'          => $cat_card,
+            'category_image'         => is_array( $cat_card ) ? (string) ( $cat_card['image'] ?? '' ) : (string) ( $next_ctx['category_image'] ?? '' ),
+            'alternatives'           => $is_alt_mode ? $listed : [],
+            'recommendation_reason'  => 'ترتيب النتائج المحفوظة حسب: ' . $label,
+            'active_sort'            => $sort_by,
+            'display_mode'           => $display_mode,
+        ];
+
+        return self::make_result( self::INTENT_PRODUCT_FILTER, $reply, $next_ctx, true, $listed, $extra );
     }
 
     private static function format_category_card( $term, $ctx ) {
@@ -2328,7 +2810,7 @@ class SA_Category_Intent_Service {
             return null;
         }
         $cat_id = (int) ( $ctx['category_id'] ?? ( is_array( $term ) ? ( $term['term_id'] ?? 0 ) : 0 ) );
-        $image  = is_array( $term ) ? (string) ( $term['image'] ?? '' ) : '';
+        $image  = is_array( $term ) ? (string) ( $term['image'] ?? '' ) : (string) ( $ctx['category_image'] ?? '' );
         if ( '' === $image && $cat_id > 0 && function_exists( 'get_term_meta' ) && function_exists( 'wp_get_attachment_image_url' ) ) {
             $thumb_id = (int) get_term_meta( $cat_id, 'thumbnail_id', true );
             if ( $thumb_id > 0 ) {

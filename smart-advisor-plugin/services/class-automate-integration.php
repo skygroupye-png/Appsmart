@@ -514,10 +514,15 @@ class SA_AutoMate_Integration {
                 // For CATEGORY_BROWSE / CATEGORY_LINK: NEVER dump unsolicited product lists!
                 $items = $is_cat_only ? [] : array_slice( (array) ( $cat_res['products'] ?? [] ), 0, $limit );
                 $is_product_not_found = ! empty( $cat_res['product_not_found'] );
-                $is_exact_product = ! empty( $cat_res['exact_product_matched'] );
-                $requested_prod_name = (string) ( $cat_res['requested_product_name'] ?? '' );
-                if ( $is_product_not_found && '' !== $requested_prod_name ) {
-                    array_unshift( $cat_facts, 'المنتج المطلوب غير متوفر حالياً: ' . $requested_prod_name );
+                $is_exact_product     = ! empty( $cat_res['exact_product_matched'] );
+                $requested_prod_name  = (string) ( $cat_res['requested_product'] ?? $cat_res['requested_product_name'] ?? '' );
+                $prod_availability    = (string) ( $cat_res['product_availability'] ?? '' );
+                $prod_found           = array_key_exists( 'product_found', $cat_res ) ? $cat_res['product_found'] : null;
+                $alternatives         = $is_cat_only ? [] : array_slice( (array) ( $cat_res['alternatives'] ?? [] ), 0, $limit );
+                if ( 'out_of_stock' === $prod_availability && '' !== $requested_prod_name ) {
+                    array_unshift( $cat_facts, 'المنتج المطلوب موجود في المتجر ولكنه منتهي من المخزون حالياً: ' . $requested_prod_name );
+                } elseif ( $is_product_not_found && '' !== $requested_prod_name ) {
+                    array_unshift( $cat_facts, 'المنتج المطلوب غير متوفر حالياً في المتجر: ' . $requested_prod_name );
                 }
                 $summary = ! empty( $cat_facts )
                     ? implode( ' | ', $cat_facts )
@@ -527,13 +532,15 @@ class SA_AutoMate_Integration {
                     ? ( ! empty( $cat_res['clarification_needed'] )
                         ? 'توجد عدة تصنيفات محتملة. اسأل العميل سؤالاً توضيحياً واحداً بالخيارات المؤكدة فقط دون اختراع روابط.'
                         : 'طلب العميل تصنيفاً أو تصنيفاً فرعياً. أرسل رابط التصنيف الموثوق المحدد مع سؤال واحد مناسب دون سرد قائمة منتجات، وصغ الرد النهائي في AutoMate AI.' )
-                    : ( $is_product_not_found
-                        ? ( 'لم يتوفر المنتج المحدد (' . ( '' !== $requested_prod_name ? $requested_prod_name : 'المنتج المطلوب' ) . ') في المتجر حالياً. اعتذر بلباقة واذكر عدم توفره، ثم أرسل رابط التصنيف الموثوق في سطر مستقل و' . ( ! empty( $items ) ? 'اقترح المنتجات البديلة المتوفرة (حتى 3 منتجات بروابطها)' : 'ادعُ العميل لتصفح القسم' ) . ' دون حذف أو اختراع أي رابط.' )
-                        : ( $is_exact_product && ! empty( $items )
-                            ? 'تم العثور على المنتج المحدد المطلوب ومتوفر في المتجر. اعرض بطاقة المنتج المؤكد بسعره وتفاصيله ورابطه الموثوق، وصغ الرد النهائي في AutoMate AI.'
-                            : ( ! empty( $items )
-                                ? 'هذه بيانات منتجات موثوقة (حتى 3 منتجات بروابطها). أرسل أسماء وروابط جميع المنتجات المؤكدة المعروضة (حتى 3 روابط منتجات) مع رابط التصنيف الموثوق إن وُجد دون اختصار أو اختراع روابط، وصغ الرد النهائي في AutoMate AI.'
-                                : 'هذه بيانات متجر موثوقة. لا تخترع حقائق أو أسعاراً أو روابط غير موجودة، وصغ الرد النهائي في AutoMate AI.' ) ) );
+                    : ( 'out_of_stock' === $prod_availability
+                        ? ( 'المنتج المحدد (' . ( '' !== $requested_prod_name ? $requested_prod_name : 'المنتج المطلوب' ) . ') موجود في المتجر ولكنه منتهي من المخزون حالياً. وضّح ذلك بلباقة، ثم أرسل رابط التصنيف الموثوق في سطر مستقل و' . ( ! empty( $alternatives ) ? 'اقترح البدائل المتوفرة (حتى 3 منتجات بروابطها وسبب ترشيحها)' : 'ادعُ العميل لتصفح القسم' ) . ' دون حذف أو اختراع أي رابط.' )
+                        : ( $is_product_not_found
+                            ? ( 'لم يتوفر المنتج المحدد (' . ( '' !== $requested_prod_name ? $requested_prod_name : 'المنتج المطلوب' ) . ') في المتجر حالياً. اعتذر بلباقة واذكر عدم توفره، ثم أرسل رابط التصنيف الموثوق في سطر مستقل و' . ( ! empty( $alternatives ) ? 'اقترح المنتجات البديلة المتوفرة (حتى 3 منتجات بروابطها وسبب ترشيحها)' : 'ادعُ العميل لتصفح القسم' ) . ' دون حذف أو اختراع أي رابط.' )
+                            : ( $is_exact_product && ! empty( $items )
+                                ? 'تم العثور على المنتج المحدد المطلوب ومتوفر في المتجر. اعرض بطاقة المنتج المؤكد بسعره وتفاصيله ورابطه الموثوق، وصغ الرد النهائي في AutoMate AI.'
+                                : ( ! empty( $items )
+                                    ? 'هذه بيانات منتجات موثوقة (حتى 3 منتجات بروابطها). أرسل أسماء وروابط جميع المنتجات المؤكدة المعروضة (حتى 3 روابط منتجات) مع رابط التصنيف الموثوق إن وُجد دون اختصار أو اختراع روابط، وصغ الرد النهائي في AutoMate AI.'
+                                    : 'هذه بيانات متجر موثوقة. لا تخترع حقائق أو أسعاراً أو روابط غير موجودة، وصغ الرد النهائي في AutoMate AI.' ) ) ) );
 
                 return self::respond( [
                     'ok'                     => true,
@@ -548,10 +555,15 @@ class SA_AutoMate_Integration {
                     'matched_via_synonym'    => ! empty( $cat_res['matched_via_synonym'] ),
                     'fallback_to_parent'     => ! empty( $cat_res['fallback_to_parent'] ),
                     'product_not_found'      => $is_product_not_found,
+                    'product_found'          => $prod_found,
+                    'product_availability'   => $prod_availability,
                     'exact_product_matched'  => $is_exact_product,
+                    'requested_product'      => $requested_prod_name,
                     'requested_product_name' => $requested_prod_name,
+                    'requested_product_id'   => $cat_res['requested_product_id'] ?? null,
                     'selected_product_id'    => $cat_res['selected_product_id'] ?? null,
                     'category_card'          => $cat_res['category_card'] ?? null,
+                    'category_image'         => (string) ( $cat_res['category_image'] ?? '' ),
                     'category_id'            => $cat_res['category_id'],
                     'category_name'          => $cat_res['category_name'],
                     'category_url'           => $cat_res['category_url'],
@@ -562,6 +574,13 @@ class SA_AutoMate_Integration {
                     'product_type'           => $cat_res['product_type'],
                     'gender'                 => $cat_res['gender'],
                     'filters'                => $cat_res['filters'],
+                    'alternatives'           => $alternatives,
+                    'alternatives_count'     => (int) ( $cat_res['alternatives_count'] ?? count( $alternatives ) ),
+                    'recommendation_reason'  => (string) ( $cat_res['recommendation_reason'] ?? '' ),
+                    'sort_options'           => (array) ( $cat_res['sort_options'] ?? [ 'relevance', 'price_asc', 'rating_desc', 'sales_desc', 'newest' ] ),
+                    'display_options'        => (array) ( $cat_res['display_options'] ?? [ 'cards', 'compact_list', 'text' ] ),
+                    'active_sort'            => (string) ( $cat_res['active_sort'] ?? 'relevance' ),
+                    'display_mode'           => (string) ( $cat_res['display_mode'] ?? 'cards' ),
                     'context_updated'        => (bool) $cat_res['context_updated'],
                     'active_context'         => $cat_res['active_context'] ?? null,
                     'items'                  => $items,

@@ -303,7 +303,7 @@ class Service_Smart_Search {
         }
 
         $ranking_known = [];
-        foreach ( [ 'product_type', 'gender', 'style', 'color', 'size', 'brand', 'budget_max', 'recency', 'budget_sort' ] as $rk ) {
+        foreach ( [ 'product_type', 'gender', 'style', 'color', 'size', 'brand', 'budget_max', 'recency', 'budget_sort', 'sort_by' ] as $rk ) {
             if ( ! empty( $args[ $rk ] ) ) {
                 $ranking_known[ $rk ] = $args[ $rk ];
             }
@@ -573,11 +573,35 @@ class Service_Smart_Search {
             // Explanations are generated from the same signals used for ranking,
             // so the UI can explain recommendations without inventing reasons.
             $p['recommendation_score']   = (int) $p['_rank_score'];
+            $p['relevance_score']        = (int) $p['_rank_score'];
             $p['recommendation_reasons'] = self::recommendation_reasons( $p, $known );
             $scored[] = $p;
         }
-        $want_new = ( ( $known['recency'] ?? '' ) === 'newest' );
-        usort( $scored, function( $a, $b ) use ( $want_new, $known ) {
+        $sort_directive = (string) ( $known['sort_by'] ?? $known['budget_sort'] ?? ( ( ( $known['recency'] ?? '' ) === 'newest' ) ? 'newest' : '' ) );
+        $want_new = ( 'newest' === $sort_directive );
+        usort( $scored, function( $a, $b ) use ( $want_new, $sort_directive, $known ) {
+            if ( 'price_asc' === $sort_directive ) {
+                $pa = (float) ( $a['price_numeric'] ?? 0 );
+                $pb = (float) ( $b['price_numeric'] ?? 0 );
+                if ( abs( $pa - $pb ) > 0.001 ) return $pa <=> $pb;
+            } elseif ( 'price_desc' === $sort_directive ) {
+                $pa = (float) ( $a['price_numeric'] ?? 0 );
+                $pb = (float) ( $b['price_numeric'] ?? 0 );
+                if ( abs( $pa - $pb ) > 0.001 ) return $pb <=> $pa;
+            } elseif ( 'rating_desc' === $sort_directive ) {
+                $ca = (int) ( $a['rating_count'] ?? 0 );
+                $cb = (int) ( $b['rating_count'] ?? 0 );
+                if ( ( $ca > 0 ) !== ( $cb > 0 ) ) return $ca > 0 ? -1 : 1;
+                $ra = (float) ( $a['average_rating'] ?? 0 );
+                $rb = (float) ( $b['average_rating'] ?? 0 );
+                if ( abs( $ra - $rb ) > 0.01 ) return $rb <=> $ra;
+                if ( $ca !== $cb ) return $cb <=> $ca;
+            } elseif ( 'sales_desc' === $sort_directive || 'popularity' === $sort_directive ) {
+                if ( 'sales_desc' === $sort_directive ) {
+                    $sales = (int) ( $b['total_sales'] ?? 0 ) <=> (int) ( $a['total_sales'] ?? 0 );
+                    if ( $sales !== 0 ) return $sales;
+                }
+            }
             // An explicit newest request is a sorting instruction, not a small
             // quality bonus. Keep exact-name intent first, then requested brand,
             // then creation date before secondary quality/popularity signals.
@@ -643,99 +667,336 @@ class Service_Smart_Search {
 
     /**
      * Find purchasable alternatives for a product that is currently unavailable.
-     * Discovery is category-first, then ranked by brand, product type and price proximity.
+     * Discovery is strictly scoped to the product's own category (child first, then parent branch).
+     * NEVER leaks into unrelated categories when a category has no suitable alternatives.
      * All eligibility checks are repeated against live WooCommerce objects.
      */
-    public static function find_alternatives_for_product( $product_id, $limit = 3 ) {
+    public static function find_alternatives_for_product( $product_id, $limit = 3, $context_args = [] ) {
         if ( ! class_exists( 'WooCommerce' ) || ! function_exists( 'wc_get_product' ) || ! function_exists( 'get_posts' ) ) return [];
-        $product_id = absint( $product_id );
-        $reference = wc_get_product( $product_id );
+        $product_id   = absint( $product_id );
+        $reference    = wc_get_product( $product_id );
         if ( ! $reference || ! method_exists( $reference, 'is_visible' ) ) return [];
+        $context_args = is_array( $context_args ) ? $context_args : [];
 
-        $limit = max( 1, min( 5, absint( $limit ) ) );
+        $limit       = max( 1, min( 10, absint( $limit ) ) );
+        $exclude_ids = array_values( array_unique( array_filter( array_merge( [ $product_id ], array_map( 'absint', (array) ( $context_args['exclude_ids'] ?? [] ) ) ) ) ) );
+
         $term_ids = function_exists( 'wp_get_post_terms' )
             ? wp_get_post_terms( $product_id, 'product_cat', [ 'fields' => 'ids' ] )
             : [];
         if ( is_wp_error( $term_ids ) || ! is_array( $term_ids ) ) $term_ids = [];
-
-        $query_args = [
-            'post_type'              => 'product',
-            'post_status'            => 'publish',
-            'posts_per_page'         => 80,
-            'fields'                 => 'ids',
-            'no_found_rows'          => true,
-            'post__not_in'           => [ $product_id ],
-            'orderby'                => 'date',
-            'order'                  => 'DESC',
-            'meta_query'             => [
-                'relation' => 'AND',
-                [ 'key' => '_stock_status', 'value' => 'instock' ],
-            ],
-        ];
-        if ( ! empty( $term_ids ) ) {
-            $query_args['tax_query'] = [ [
-                'taxonomy' => 'product_cat',
-                'field'    => 'term_id',
-                'terms'    => array_map( 'absint', $term_ids ),
-                'operator' => 'IN',
-            ] ];
+        $term_ids = array_values( array_filter( array_map( 'absint', $term_ids ) ) );
+        if ( empty( $term_ids ) && ! empty( $context_args['category_id'] ) ) {
+            $term_ids = [ absint( $context_args['category_id'] ) ];
+        }
+        if ( empty( $term_ids ) ) {
+            return [];
         }
 
-        $ids = get_posts( $query_args );
-        if ( empty( $ids ) && ! empty( $term_ids ) ) {
-            // A category may have no available products; allow a wider catalog fallback.
-            unset( $query_args['tax_query'] );
-            $query_args['posts_per_page'] = 50;
-            $ids = get_posts( $query_args );
+        // Prefer child/specialized categories first; only broaden to direct parent terms in the SAME tree branch if empty.
+        $child_terms  = [];
+        $parent_terms = [];
+        if ( function_exists( 'get_term' ) ) {
+            foreach ( $term_ids as $tid ) {
+                $t = get_term( $tid, 'product_cat' );
+                if ( is_object( $t ) && ! is_wp_error( $t ) ) {
+                    if ( isset( $t->slug ) && 'uncategorized' === $t->slug ) continue;
+                    if ( ! empty( $t->parent ) ) {
+                        $child_terms[] = $tid;
+                    } else {
+                        $parent_terms[] = $tid;
+                    }
+                }
+            }
+        } else {
+            $child_terms = $term_ids;
         }
-        if ( ! is_array( $ids ) || empty( $ids ) ) return [];
+
+        $scoped_batches = [];
+        if ( ! empty( $child_terms ) ) $scoped_batches[] = $child_terms;
+        if ( ! empty( $parent_terms ) ) $scoped_batches[] = $parent_terms;
+        if ( empty( $scoped_batches ) ) $scoped_batches[] = $term_ids;
 
         $reference_data = self::enrich_product( $reference );
-        $candidates = [];
-        foreach ( $ids as $candidate_id ) {
-            $candidate = wc_get_product( absint( $candidate_id ) );
-            if ( ! $candidate || ! $candidate->is_visible() || ! $candidate->is_purchasable() || ! $candidate->is_in_stock() ) continue;
-            $data = self::enrich_product( $candidate );
-            if ( empty( $data['price_numeric'] ) || (float) $data['price_numeric'] <= 0 ) continue;
-            $data['alternative_for'] = $product_id;
-            $candidates[] = $data;
+        if ( ! empty( $context_args['gender'] ) ) {
+            $reference_data['gender'] = (string) $context_args['gender'];
         }
+        $candidates = [];
+        $seen_cand  = [];
+
+        foreach ( $scoped_batches as $scope_terms ) {
+            $query_args = [
+                'post_type'      => 'product',
+                'post_status'    => 'publish',
+                'posts_per_page' => 80,
+                'fields'         => 'ids',
+                'no_found_rows'  => true,
+                'post__not_in'   => $exclude_ids,
+                'orderby'        => 'date',
+                'order'          => 'DESC',
+                'tax_query'      => [ [
+                    'taxonomy'         => 'product_cat',
+                    'field'            => 'term_id',
+                    'terms'            => array_map( 'absint', $scope_terms ),
+                    'include_children' => true,
+                    'operator'         => 'IN',
+                ] ],
+            ];
+            $ids = get_posts( $query_args );
+            if ( ! is_array( $ids ) ) $ids = [];
+
+            foreach ( $ids as $candidate_id ) {
+                $cid = absint( $candidate_id );
+                if ( $cid <= 0 || isset( $seen_cand[ $cid ] ) || in_array( $cid, $exclude_ids, true ) ) continue;
+                $candidate = wc_get_product( $cid );
+                if ( ! $candidate || ! $candidate->is_visible() || ! $candidate->is_purchasable() || ! $candidate->is_in_stock() ) continue;
+                $data = self::enrich_product( $candidate );
+                if ( empty( $data['price_numeric'] ) || (float) $data['price_numeric'] <= 0 ) continue;
+                $data['alternative_for'] = $product_id;
+                $seen_cand[ $cid ] = true;
+                $candidates[] = $data;
+            }
+
+            if ( count( $candidates ) >= $limit ) {
+                break;
+            }
+        }
+
+        if ( empty( $candidates ) ) {
+            return [];
+        }
+
+        $candidates = self::deduplicate( $candidates );
+        if ( ! empty( $context_args['gender'] ) ) {
+            $gender_matched = array_values( array_filter( $candidates, function( $p ) use ( $context_args ) {
+                return ! self::product_is_opposite_gender( $p, (string) $context_args['gender'] );
+            } ) );
+            if ( ! empty( $gender_matched ) ) {
+                $candidates = $gender_matched;
+            }
+        }
+
         return array_slice( self::rank_alternatives( $candidates, $reference_data ), 0, $limit );
     }
 
-    /** Pure ranking helper: useful for deterministic tests and consistent explanations. */
+    /**
+     * Find purchasable alternatives inside a verified WooCommerce category for a product
+     * that does not exist in the catalog (`not_found`), ranked by semantic & attribute similarity.
+     * Strictly scoped to the real category; returns [] rather than leaking from unrelated categories.
+     */
+    public static function find_alternatives_for_category_request( $category_id, $reference, $limit = 3, $context_args = [] ) {
+        if ( ! class_exists( 'WooCommerce' ) || ! function_exists( 'wc_get_product' ) ) return [];
+        $category_id = absint( $category_id );
+        if ( $category_id <= 0 ) return [];
+
+        $limit        = max( 1, min( 10, absint( $limit ) ) );
+        $context_args = is_array( $context_args ) ? $context_args : [];
+        $search_res   = self::find_with_category_filters( [
+            'category_id'  => $category_id,
+            'product_type' => $context_args['product_type'] ?? '',
+            'gender'       => $context_args['gender'] ?? '',
+            'brand'        => $context_args['brand'] ?? '',
+            'exclude_ids'  => (array) ( $context_args['exclude_ids'] ?? [] ),
+        ], '', 24 );
+
+        $candidates = $search_res['products'] ?? [];
+        // If strict brand filter inside the category returned empty, relax brand within the SAME category (never leave the category!).
+        if ( empty( $candidates ) && ! empty( $context_args['brand'] ) ) {
+            $search_res = self::find_with_category_filters( [
+                'category_id'  => $category_id,
+                'product_type' => $context_args['product_type'] ?? '',
+                'gender'       => $context_args['gender'] ?? '',
+                'exclude_ids'  => (array) ( $context_args['exclude_ids'] ?? [] ),
+            ], '', 24 );
+            $candidates = $search_res['products'] ?? [];
+        }
+        // If gender filter left 0 within this specific category, relax gender within the SAME category only.
+        if ( empty( $candidates ) && ! empty( $context_args['gender'] ) ) {
+            $search_res = self::find_with_category_filters( [
+                'category_id'  => $category_id,
+                'product_type' => $context_args['product_type'] ?? '',
+                'exclude_ids'  => (array) ( $context_args['exclude_ids'] ?? [] ),
+            ], '', 24 );
+            $candidates = $search_res['products'] ?? [];
+        }
+
+        if ( empty( $candidates ) ) {
+            return [];
+        }
+
+        $ref = is_array( $reference ) ? $reference : [];
+        if ( empty( $ref['category_ids'] ) ) {
+            $ref['category_ids'] = [ $category_id ];
+        }
+        foreach ( $candidates as &$c ) {
+            $c['is_alternative']  = true;
+            $c['alternative_for'] = (string) ( $ref['name'] ?? '' );
+        }
+        unset( $c );
+
+        return array_slice( self::rank_alternatives( $candidates, $ref ), 0, $limit );
+    }
+
+    /**
+     * Re-hydrate saved product IDs from live WooCommerce data (fresh price & stock) and sort cleanly
+     * for follow-ups ("أرخص واحد", "الأعلى تقييماً", "الأكثر مبيعاً", "وريني المشابه", "الأحدث")
+     * WITHOUT excluding any IDs from the saved set.
+     */
+    public static function hydrate_and_sort_saved_products( $product_ids, $sort_by = 'relevance', $args = [] ) {
+        if ( ! class_exists( 'WooCommerce' ) || ! function_exists( 'wc_get_product' ) ) return [];
+        $args      = is_array( $args ) ? $args : [];
+        $clean_ids = [];
+        foreach ( (array) $product_ids as $id ) {
+            $id = absint( $id );
+            if ( $id > 0 && ! in_array( $id, $clean_ids, true ) ) {
+                $clean_ids[] = $id;
+            }
+        }
+        if ( empty( $clean_ids ) ) return [];
+
+        $products = [];
+        foreach ( $clean_ids as $idx => $id ) {
+            $wc = wc_get_product( $id );
+            if ( ! $wc ) continue;
+            $item = self::enrich_product( $wc );
+            $price = (float) ( $item['price_numeric'] ?? 0 );
+            if ( empty( $item['is_visible'] ) || empty( $item['is_purchasable'] ) || empty( $item['is_in_stock'] ) || $price <= 0 ) {
+                continue;
+            }
+            // Baseline relevance reflects saved position if explicit reference not re-run.
+            $item['relevance_score'] = max( 1, 100 - $idx );
+            if ( ! empty( $args['mark_alternative'] ) ) {
+                $item['is_alternative'] = true;
+            }
+            if ( ! empty( $args['requested_product'] ) ) {
+                $item['alternative_for'] = (string) $args['requested_product'];
+            }
+            $products[] = $item;
+        }
+        if ( empty( $products ) ) return [];
+
+        if ( ! empty( $args['reference'] ) && is_array( $args['reference'] ) ) {
+            $products = self::rank_alternatives( $products, $args['reference'] );
+        }
+
+        $sort_key = in_array( (string) $sort_by, [ 'relevance', 'price_asc', 'price_desc', 'rating_desc', 'sales_desc', 'newest', 'popularity' ], true )
+            ? (string) $sort_by
+            : 'relevance';
+
+        if ( 'relevance' !== $sort_key ) {
+            $products = self::sort_products( $products, [ 'sort_by' => $sort_key ] );
+        }
+
+        return $products;
+    }
+
+    /** Pure ranking helper: useful for deterministic tests and consistent, non-fabricated explanations. */
     public static function rank_alternatives( $products, $reference ) {
         if ( ! is_array( $products ) || ! is_array( $reference ) ) return [];
-        $reference_brand = self::normalize_string( (string) ( $reference['brand'] ?? '' ) );
-        $reference_type  = (string) ( $reference['product_type'] ?? '' );
-        $reference_price = (float) ( $reference['price_numeric'] ?? 0 );
-        $reference_terms = array_map( 'intval', (array) ( $reference['category_ids'] ?? [] ) );
+        $reference_brand  = self::normalize_string( (string) ( $reference['brand'] ?? '' ) );
+        $reference_type   = self::normalize_string( (string) ( $reference['product_type'] ?? '' ) );
+        $reference_gender = self::normalize_string( (string) ( $reference['gender'] ?? '' ) );
+        $reference_price  = (float) ( $reference['price_numeric'] ?? 0 );
+        $reference_terms  = array_map( 'intval', (array) ( $reference['category_ids'] ?? [] ) );
+        $reference_tokens = array_values( array_unique( array_filter( array_map( function( $t ) {
+            return self::normalize_string( (string) $t );
+        }, array_merge(
+            (array) ( $reference['tokens'] ?? [] ),
+            (array) ( $reference['tags'] ?? [] ),
+            preg_split( '/\s+/u', (string) ( $reference['name'] ?? '' ), -1, PREG_SPLIT_NO_EMPTY )
+        ) ), function( $t ) {
+            return self::string_length( $t ) >= 3;
+        } ) ) );
+
         foreach ( $products as &$product ) {
             if ( ! is_array( $product ) ) continue;
             $score = 0;
-            $brand = self::normalize_string( (string) ( $product['brand'] ?? '' ) );
-            $same_brand = $reference_brand !== '' && $brand !== '' && ( $brand === $reference_brand || strpos( $brand, $reference_brand ) !== false || strpos( $reference_brand, $brand ) !== false );
-            if ( $same_brand ) $score += 35;
-            if ( $reference_type !== '' && $reference_type === (string) ( $product['product_type'] ?? '' ) ) $score += 10;
+            $reasons = [];
+
             $candidate_terms = array_map( 'intval', (array) ( $product['category_ids'] ?? [] ) );
-            if ( $reference_terms && $candidate_terms && array_intersect( $reference_terms, $candidate_terms ) ) $score += 40;
+            $same_category   = ( ! empty( $reference_terms ) && ! empty( $candidate_terms ) && ! empty( array_intersect( $reference_terms, $candidate_terms ) ) );
+            if ( $same_category ) {
+                $score += 40;
+                $reasons[] = 'من التصنيف نفسه';
+            }
+
+            $brand = self::normalize_string( (string) ( $product['brand'] ?? '' ) );
+            $blob  = self::product_search_blob( $product );
+            $same_brand = $reference_brand !== '' && ( ( $brand !== '' && ( $brand === $reference_brand || strpos( $brand, $reference_brand ) !== false || strpos( $reference_brand, $brand ) !== false ) ) || strpos( $blob, $reference_brand ) !== false );
+            if ( $same_brand ) {
+                $score += 35;
+                $reasons[] = 'من العلامة التجارية نفسها';
+            }
+
+            if ( $reference_type !== '' && $reference_type === self::normalize_string( (string) ( $product['product_type'] ?? '' ) ) ) {
+                $score += 10;
+            }
+
+            // Semantic / usage / shared tag & token similarity
+            $token_hits = 0;
+            foreach ( $reference_tokens as $rt ) {
+                if ( '' !== $rt && false !== strpos( $blob, $rt ) ) {
+                    $token_hits++;
+                }
+            }
+            if ( $token_hits > 0 ) {
+                $score += min( 35, $token_hits * 12 );
+                if ( $token_hits >= 1 && '' !== (string) ( $product['category_label'] ?? '' ) ) {
+                    $reasons[] = 'مقارب في النوع والاستخدام';
+                }
+            }
+
             $price = (float) ( $product['price_numeric'] ?? 0 );
             if ( $reference_price > 0 && $price > 0 ) {
                 $ratio = abs( $price - $reference_price ) / $reference_price;
                 $score += max( 0, 15 - (int) round( $ratio * 30 ) );
+                if ( $ratio <= 0.25 ) {
+                    $reasons[] = 'سعره قريب من المطلوب';
+                }
             }
-            $product['alternative_score'] = $score;
-            $reasons = [];
-            if ( $reference_terms && $candidate_terms && array_intersect( $reference_terms, $candidate_terms ) ) $reasons[] = 'من القسم نفسه';
-            if ( $same_brand ) $reasons[] = 'من العلامة نفسها';
-            if ( $reference_price > 0 && $price > 0 && abs( $price - $reference_price ) / $reference_price <= 0.25 ) $reasons[] = 'سعره قريب';
-            $product['alternative_reasons'] = $reasons;
+
+            // Real rating & sales popularity signals (never fabricate)
+            $rating_count = max( 0, (int) ( $product['rating_count'] ?? 0 ) );
+            $avg_rating   = max( 0, min( 5, (float) ( $product['average_rating'] ?? 0 ) ) );
+            if ( $rating_count > 0 && $avg_rating > 0 ) {
+                $bayesian = ( ( $avg_rating * $rating_count ) + ( 4.0 * 5 ) ) / ( $rating_count + 5 );
+                $score += (int) round( $bayesian * 2 );
+                if ( $avg_rating >= 4.2 && $rating_count >= 3 ) {
+                    $reasons[] = 'تقييمه مرتفع من العملاء';
+                }
+            }
+            $total_sales = max( 0, (int) ( $product['total_sales'] ?? 0 ) );
+            if ( $total_sales > 0 ) {
+                $score += min( 12, (int) round( log( 1 + $total_sales ) * 2.5 ) );
+                if ( $total_sales >= 10 && count( $reasons ) < 3 ) {
+                    $reasons[] = 'من الأكثر مبيعاً في القسم';
+                }
+            }
+            if ( ! empty( $product['is_in_stock'] ) ) {
+                $score += 5;
+            }
+            if ( '' !== $reference_gender && self::product_is_opposite_gender( $product, $reference_gender ) ) {
+                $score -= 60;
+            }
+
+            if ( empty( $reasons ) && ! empty( $product['category_label'] ) ) {
+                $reasons[] = 'متوفر حالياً في قسم ' . sanitize_text_field( (string) $product['category_label'] );
+            }
+
+            $product['alternative_score']   = $score;
+            $product['relevance_score']     = $score;
+            $product['product_id']          = absint( $product['id'] ?? 0 );
+            $product['stock_status']        = (string) ( $product['stock_status'] ?? ( ! empty( $product['is_in_stock'] ) ? 'instock' : 'outofstock' ) );
+            $product['in_stock']            = ! empty( $product['is_in_stock'] );
+            $product['alternative_reasons'] = array_values( array_unique( array_slice( $reasons, 0, 3 ) ) );
         }
         unset( $product );
         usort( $products, function( $a, $b ) {
             $score = (int) ( $b['alternative_score'] ?? 0 ) <=> (int) ( $a['alternative_score'] ?? 0 );
             if ( $score !== 0 ) return $score;
-            return (int) ( $b['total_sales'] ?? 0 ) <=> (int) ( $a['total_sales'] ?? 0 );
+            $sales = (int) ( $b['total_sales'] ?? 0 ) <=> (int) ( $a['total_sales'] ?? 0 );
+            if ( $sales !== 0 ) return $sales;
+            return (float) ( $b['average_rating'] ?? 0 ) <=> (float) ( $a['average_rating'] ?? 0 );
         } );
         return array_values( $products );
     }
@@ -1200,8 +1461,14 @@ class Service_Smart_Search {
             $category_label = $leaf !== '' ? $leaf : $first;
         }
 
+        $is_in_stock = (bool) $wc_product->is_in_stock();
+        $stock_status = method_exists( $wc_product, 'get_stock_status' )
+            ? (string) $wc_product->get_stock_status()
+            : ( $is_in_stock ? 'instock' : 'outofstock' );
+
         return [
             'id'                => $id,
+            'product_id'        => $id,
             'name'              => $wc_product->get_name(),
             'url'               => get_permalink( $id ),
             'price'             => $price_formatted,
@@ -1224,9 +1491,12 @@ class Service_Smart_Search {
             'tags'              => $tags,
             'product_type'      => method_exists( $wc_product, 'get_type' ) ? (string) $wc_product->get_type() : 'simple',
             'parent_id'         => method_exists( $wc_product, 'get_parent_id' ) ? (int) $wc_product->get_parent_id() : 0,
+            'stock_status'      => $stock_status,
+            'in_stock'          => $is_in_stock,
+            'relevance_score'   => 0,
             'is_visible'        => $wc_product->is_visible(),
             'is_purchasable'    => $wc_product->is_purchasable(),
-            'is_in_stock'       => $wc_product->is_in_stock(),
+            'is_in_stock'       => $is_in_stock,
         ];
     }
 
@@ -1399,17 +1669,43 @@ private static function apply_attribute_filters( $products, $def, $known ) {
         return $in_budget;
     }
 
-    private static function sort_products( $products, $known ) {
-        $sort = isset( $known['budget_sort'] ) && is_scalar( $known['budget_sort'] )
-            ? (string) $known['budget_sort']
-            : 'popularity';
+    public static function sort_products( $products, $known ) {
+        $sort = isset( $known['sort_by'] ) && is_scalar( $known['sort_by'] ) && '' !== (string) $known['sort_by']
+            ? (string) $known['sort_by']
+            : ( isset( $known['budget_sort'] ) && is_scalar( $known['budget_sort'] )
+                ? (string) $known['budget_sort']
+                : ( ( ( $known['recency'] ?? '' ) === 'newest' ) ? 'newest' : 'popularity' ) );
 
         usort( $products, function( $a, $b ) use ( $sort ) {
             switch ( $sort ) {
                 case 'price_asc':
-                    return (float) ( $a['price_numeric'] ?? 0 ) <=> (float) ( $b['price_numeric'] ?? 0 );
+                    $cmp = (float) ( $a['price_numeric'] ?? 0 ) <=> (float) ( $b['price_numeric'] ?? 0 );
+                    if ( 0 !== $cmp ) return $cmp;
+                    return (int) ( $b['total_sales'] ?? 0 ) <=> (int) ( $a['total_sales'] ?? 0 );
                 case 'price_desc':
-                    return (float) ( $b['price_numeric'] ?? 0 ) <=> (float) ( $a['price_numeric'] ?? 0 );
+                    $cmp = (float) ( $b['price_numeric'] ?? 0 ) <=> (float) ( $a['price_numeric'] ?? 0 );
+                    if ( 0 !== $cmp ) return $cmp;
+                    return (int) ( $b['total_sales'] ?? 0 ) <=> (int) ( $a['total_sales'] ?? 0 );
+                case 'rating_desc':
+                    $ca = (int) ( $a['rating_count'] ?? 0 );
+                    $cb = (int) ( $b['rating_count'] ?? 0 );
+                    if ( ( $ca > 0 ) !== ( $cb > 0 ) ) return $ca > 0 ? -1 : 1;
+                    $ra = (float) ( $a['average_rating'] ?? 0 );
+                    $rb = (float) ( $b['average_rating'] ?? 0 );
+                    if ( abs( $ra - $rb ) > 0.01 ) return $rb <=> $ra;
+                    if ( $ca !== $cb ) return $cb <=> $ca;
+                    return (int) ( $b['total_sales'] ?? 0 ) <=> (int) ( $a['total_sales'] ?? 0 );
+                case 'newest':
+                    $da = (int) ( $a['date_ts'] ?? 0 );
+                    $db = (int) ( $b['date_ts'] ?? 0 );
+                    if ( $da !== $db ) return $db <=> $da;
+                    return (int) ( $b['id'] ?? 0 ) <=> (int) ( $a['id'] ?? 0 );
+                case 'relevance':
+                    $ra = (int) ( $a['relevance_score'] ?? $a['alternative_score'] ?? 0 );
+                    $rb = (int) ( $b['relevance_score'] ?? $b['alternative_score'] ?? 0 );
+                    if ( $ra !== $rb ) return $rb <=> $ra;
+                    return (int) ( $b['total_sales'] ?? 0 ) <=> (int) ( $a['total_sales'] ?? 0 );
+                case 'sales_desc':
                 case 'popularity':
                 default:
                     $sa = (int) ( $a['total_sales'] ?? 0 );

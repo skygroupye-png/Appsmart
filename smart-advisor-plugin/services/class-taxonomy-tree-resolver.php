@@ -15,6 +15,8 @@ class SA_Taxonomy_Tree_Resolver {
 
     const MIN_CONFIDENCE_SCORE = 85;
     const AMBIGUITY_MARGIN     = 35;
+    const TRANSIENT_TREE_KEY   = 'sa_taxonomy_tree_structure_v1';
+    const TRANSIENT_TREE_TTL   = 3600;
 
     /**
      * Request-scoped tree cache (invalidated when terms change).
@@ -23,10 +25,32 @@ class SA_Taxonomy_Tree_Resolver {
      */
     private static $cached_tree = null;
     private static $cached_hash = '';
+    private static $hooks_registered = false;
+
+    public static function init_cache_hooks() {
+        if ( self::$hooks_registered || ! function_exists( 'add_action' ) ) {
+            return;
+        }
+        self::$hooks_registered = true;
+        foreach ( [
+            'created_product_cat',
+            'edited_product_cat',
+            'delete_product_cat',
+            'save_post_product',
+            'woocommerce_update_product',
+            'woocommerce_delete_product',
+            'woocommerce_trash_product',
+        ] as $hook ) {
+            add_action( $hook, [ __CLASS__, 'reset_cache' ], 20 );
+        }
+    }
 
     public static function reset_cache() {
         self::$cached_tree = null;
         self::$cached_hash = '';
+        if ( function_exists( 'delete_transient' ) ) {
+            delete_transient( self::TRANSIENT_TREE_KEY );
+        }
     }
 
     /**
@@ -512,6 +536,7 @@ class SA_Taxonomy_Tree_Resolver {
         if ( ! function_exists( 'get_terms' ) || ! function_exists( 'get_term_link' ) ) {
             return [];
         }
+        self::init_cache_hooks();
         $terms = get_terms( [
             'taxonomy'   => 'product_cat',
             'hide_empty' => false,
@@ -520,16 +545,36 @@ class SA_Taxonomy_Tree_Resolver {
             return [];
         }
 
-        // Fingerprint to avoid stale cache across unit tests that mutate globals.
+        // Fingerprint to avoid stale cache across requests or unit tests that mutate globals.
         $sig_parts = [];
+        $raw_by_id = [];
         foreach ( $terms as $t ) {
             if ( is_object( $t ) && ! empty( $t->term_id ) ) {
-                $sig_parts[] = (int) $t->term_id . ':' . (int) ( $t->parent ?? 0 ) . ':' . (string) ( $t->name ?? '' ) . ':' . (int) ( $t->count ?? 0 );
+                $tid = (int) $t->term_id;
+                $raw_by_id[ $tid ] = $t;
+                $sig_parts[] = $tid . ':' . (int) ( $t->parent ?? 0 ) . ':' . (string) ( $t->name ?? '' ) . ':' . (int) ( $t->count ?? 0 );
             }
         }
         $hash = md5( implode( '|', $sig_parts ) );
         if ( null !== self::$cached_tree && self::$cached_hash === $hash ) {
             return self::$cached_tree;
+        }
+
+        // Read static taxonomy structure from WP Transient when fingerprint matches.
+        // Stock availability ('available_count') is ALWAYS kept null here so stock & prices are never cached stale.
+        if ( function_exists( 'get_transient' ) ) {
+            $stored = get_transient( self::TRANSIENT_TREE_KEY );
+            if ( is_array( $stored ) && ( $stored['hash'] ?? '' ) === $hash && is_array( $stored['nodes'] ?? null ) ) {
+                $hydrated = $stored['nodes'];
+                foreach ( $hydrated as $tid => &$hnode ) {
+                    $hnode['term']            = $raw_by_id[ (int) $tid ] ?? null;
+                    $hnode['available_count'] = null;
+                }
+                unset( $hnode );
+                self::$cached_tree = $hydrated;
+                self::$cached_hash = $hash;
+                return $hydrated;
+            }
         }
 
         $raw_map = [];
@@ -615,6 +660,17 @@ class SA_Taxonomy_Tree_Resolver {
 
         self::$cached_tree = $nodes;
         self::$cached_hash = $hash;
+
+        if ( function_exists( 'set_transient' ) ) {
+            $cacheable = $nodes;
+            foreach ( $cacheable as &$cnode ) {
+                unset( $cnode['term'] );
+                $cnode['available_count'] = null;
+            }
+            unset( $cnode );
+            set_transient( self::TRANSIENT_TREE_KEY, [ 'hash' => $hash, 'nodes' => $cacheable ], self::TRANSIENT_TREE_TTL );
+        }
+
         return $nodes;
     }
 
@@ -1255,6 +1311,255 @@ class SA_Taxonomy_Tree_Resolver {
             }
         }
         return $out;
+    }
+
+    /**
+     * Resolve public category metadata for a known WooCommerce term_id.
+     */
+    public static function resolve_term_by_id( $term_id ) {
+        $term_id = (int) $term_id;
+        if ( $term_id <= 0 ) {
+            return null;
+        }
+        $tree = self::build_tree();
+        if ( empty( $tree[ $term_id ] ) ) {
+            return null;
+        }
+        return self::format_public_term( $tree[ $term_id ], $tree );
+    }
+
+    /**
+     * Pick the deepest, most specific verified WooCommerce category among a product's term IDs.
+     * Prefers subcategories with available in-stock alternatives over broad parents.
+     */
+    public static function infer_best_category_for_product_ids( $term_ids, $gender = null ) {
+        $term_ids = array_values( array_unique( array_filter( array_map( 'intval', (array) $term_ids ) ) ) );
+        if ( empty( $term_ids ) ) {
+            return null;
+        }
+        $tree = self::build_tree();
+        $scored = [];
+        foreach ( $term_ids as $tid ) {
+            if ( empty( $tree[ $tid ] ) ) {
+                continue;
+            }
+            $node  = $tree[ $tid ];
+            $avail = self::get_node_available_count( $node, $tree );
+            $score = 100 + ( (int) $node['depth'] * 50 );
+            if ( $avail > 0 ) {
+                $score += 60;
+            }
+            $node_gender = self::extract_node_gender( $node['name_norm'] . ' ' . $node['slug_norm'] );
+            if ( null !== $gender ) {
+                if ( $node_gender === $gender ) {
+                    $score += 80;
+                } elseif ( null !== $node_gender && 'للجنسين' !== $node_gender && $node_gender !== $gender ) {
+                    $score -= 200;
+                }
+            }
+            $scored[] = [ 'node' => $node, 'score' => $score, 'avail' => $avail ];
+        }
+        if ( empty( $scored ) ) {
+            return null;
+        }
+        usort( $scored, function( $a, $b ) {
+            if ( $a['score'] !== $b['score'] ) {
+                return $b['score'] <=> $a['score'];
+            }
+            if ( $a['node']['depth'] !== $b['node']['depth'] ) {
+                return $b['node']['depth'] <=> $a['node']['depth'];
+            }
+            return $b['avail'] <=> $a['avail'];
+        } );
+        return self::format_public_term( $scored[0]['node'], $tree );
+    }
+
+    /**
+     * Product-domain clue dictionary used ONLY to map an uncategorized product query
+     * (e.g. "اشتي فهرنهايت" or "سوفاج" or "اير ماكس") to an EXISTING real store domain/category.
+     * Never creates synthetic categories or fake URLs.
+     */
+    private static function domain_product_clues() {
+        return [
+            'perfumes' => [
+                'فهرنهايت', 'fahrenheit', 'سوفاج', 'sauvage', 'ديور', 'dior', 'شانيل', 'chanel',
+                'بلو دي شانيل', 'bleu de chanel', 'كريد', 'creed', 'افينتوس', 'أفينتوس', 'aventus',
+                'توم فورد', 'tom ford', 'عود وود', 'oud wood', 'جيفنشي', 'givenchy', 'جنتلمان', 'gentleman',
+                'فرزاتشي', 'فيرزاتشي', 'versace', 'ارماني', 'أرماني', 'armani', 'ايف سان لوران', 'ysl',
+                'باكو رابان', 'paco rabanne', 'انفكتوس', 'invictus', 'ون مليون', 'one million',
+                'بلاك اوبيوم', 'black opium', 'جود جيرل', 'good girl', 'بوس', 'hugo boss',
+                'لافي اي بيل', 'la vie est belle', 'كوكو مدموزيل', 'coco mademoiselle',
+                'كارولينا هيريرا', 'carolina herrera', 'مانسيرا', 'mancera', 'مونتال', 'montale',
+                'أمواج', 'امواج', 'amouage', 'لطافة', 'lattafa', 'رصاصي', 'rasasi', 'العربية للعود', 'عبدالصمد',
+                'بارفان', 'تواليت', 'او دو', 'برفيوم', 'parfum', 'eau de', 'edt', 'edp',
+            ],
+            'shoes' => [
+                'نايك', 'نايكي', 'nike', 'اديداس', 'أديداس', 'adidas', 'سكيتشرز', 'سكيتشرس', 'skechers',
+                'بوما', 'puma', 'ريبوك', 'reebok', 'نيو بالانس', 'new balance', 'اسيكس', 'asics',
+                'اير ماكس', 'air max', 'جوردن', 'air jordan', 'jordan', 'الترا بوست', 'ultraboost',
+                'سوبر ستار', 'superstar', 'كونفرس', 'converse', 'فانز', 'vans',
+            ],
+            'watches' => [
+                'كاسيو', 'casio', 'جي شوك', 'g-shock', 'g shock', 'سيكو', 'seiko', 'سيتيزن', 'citizen',
+                'رولكس', 'rolex', 'اوميغا', 'omega', 'تيسوت', 'tissot', 'فوسيل', 'fossil',
+                'ابل واتش', 'apple watch', 'امازفيت', 'amazfit', 'مي باند', 'mi band', 'كرونوغراف', 'chronograph',
+            ],
+            'beauty' => [
+                'لوريال', 'loreal', 'لاروش', 'la roche', 'سيرافي', 'cerave', 'فيشي', 'vichy',
+                'نيتروجينا', 'neutrogena', 'ذا اورديناري', 'the ordinary', 'نياسيناميد', 'niacinamide',
+                'هيالورونيك', 'hyaluronic', 'فيتامين سي', 'ريتينول', 'retinol', 'مايبيلين', 'maybelline',
+                'ماك', 'sephora', 'سيفورا', 'هدى بيوتي', 'huda beauty', 'موسكينو',
+            ],
+            'electronics' => [
+                'ايفون', 'أيفون', 'iphone', 'سامسونج', 'samsung', 'جالكسي', 'galaxy', 'شاومي', 'xiaomi',
+                'هواوي', 'huawei', 'ريدمي', 'redmi', 'انكر', 'anker', 'بيلكن', 'belkin',
+                'سوني', 'sony', 'جي بي ال', 'jbl', 'ماك بوك', 'macbook', 'ايباد', 'ipad', 'بلايستيشن', 'playstation',
+            ],
+        ];
+    }
+
+    /**
+     * Infer a real existing WooCommerce category from a specific product query
+     * even when the customer did not mention the category name explicitly (e.g. "اشتي فهرنهايت").
+     * Strictly returns only verified categories that exist in build_tree() with products/valid URLs.
+     */
+    public static function infer_category_from_text_signals( $raw_text, $tokens = [], $gender = null ) {
+        $tree = self::build_tree();
+        if ( empty( $tree ) ) {
+            return null;
+        }
+
+        $norm = self::normalize_ar( (string) $raw_text );
+        $all_tokens = array_values( array_unique( array_filter( array_merge(
+            self::significant_tokens( $norm ),
+            array_map( [ __CLASS__, 'normalize_ar' ], (array) $tokens )
+        ) ) ) );
+
+        // 1) Check direct token/stem overlap against real WC category nodes first.
+        $best_direct = null;
+        $best_direct_score = 0;
+        foreach ( $tree as $node ) {
+            $overlap = array_intersect( $all_tokens, (array) $node['stems'] );
+            if ( ! empty( $overlap ) ) {
+                $avail = self::get_node_available_count( $node, $tree );
+                if ( $avail <= 0 ) {
+                    continue;
+                }
+                $score = count( $overlap ) * 100 + ( (int) $node['depth'] * 25 );
+                if ( $score > $best_direct_score ) {
+                    $best_direct_score = $score;
+                    $best_direct = $node;
+                }
+            }
+        }
+        if ( null !== $best_direct ) {
+            return [
+                'term'              => self::format_public_term( $best_direct, $tree ),
+                'domain'            => $best_direct['domain'],
+                'inferred_via'      => 'taxonomy_tokens',
+                'confidence'        => 'high',
+            ];
+        }
+
+        // 2) Infer domain from well-known product brand/model clues and match ONLY if store has a category in that domain!
+        $matched_domain = null;
+        $matched_clue   = '';
+        foreach ( self::domain_product_clues() as $domain => $clues ) {
+            foreach ( $clues as $clue ) {
+                $cn = self::normalize_ar( $clue );
+                if ( '' !== $cn && ( self::contains_term( $norm, $cn ) || in_array( $cn, $all_tokens, true ) ) ) {
+                    $matched_domain = $domain;
+                    $matched_clue   = $clue;
+                    break 2;
+                }
+            }
+        }
+
+        // 3) Also check existing catalog product tags/names/brands to infer category when clue dictionary doesn't cover a store-specific brand
+        if ( null === $matched_domain && ! empty( $all_tokens ) && function_exists( 'wc_get_products' ) ) {
+            $sample = wc_get_products( [
+                'status' => 'publish',
+                'limit'  => 60,
+                'return' => 'objects',
+            ] );
+            $cat_vote = [];
+            foreach ( (array) $sample as $prod ) {
+                if ( ! is_object( $prod ) || ! method_exists( $prod, 'get_name' ) ) {
+                    continue;
+                }
+                $pname = self::normalize_ar( (string) $prod->get_name() );
+                $brand_attr = method_exists( $prod, 'get_attribute' ) ? self::normalize_ar( (string) $prod->get_attribute( 'pa_brand' ) ) : '';
+                $pblob = trim( $pname . ' ' . $brand_attr );
+                $hits = 0;
+                foreach ( $all_tokens as $tk ) {
+                    if ( self::str_len( $tk ) >= 3 && false !== strpos( $pblob, $tk ) ) {
+                        $hits++;
+                    }
+                }
+                if ( $hits > 0 && method_exists( $prod, 'get_category_ids' ) ) {
+                    foreach ( (array) $prod->get_category_ids() as $cid ) {
+                        $cid = (int) $cid;
+                        if ( isset( $tree[ $cid ] ) ) {
+                            $cat_vote[ $cid ] = ( $cat_vote[ $cid ] ?? 0 ) + $hits;
+                        }
+                    }
+                }
+            }
+            if ( ! empty( $cat_vote ) ) {
+                arsort( $cat_vote );
+                $top_cid = (int) array_key_first( $cat_vote );
+                $inferred = self::infer_best_category_for_product_ids( array_keys( $cat_vote ), $gender );
+                if ( null !== $inferred ) {
+                    return [
+                        'term'         => $inferred,
+                        'domain'       => $inferred['domain'] ?? 'general',
+                        'inferred_via' => 'catalog_similarity',
+                        'confidence'   => 'medium',
+                    ];
+                }
+            }
+        }
+
+        if ( null !== $matched_domain ) {
+            $domain_candidates = [];
+            foreach ( $tree as $node ) {
+                if ( $node['domain'] !== $matched_domain ) {
+                    continue;
+                }
+                $avail = self::get_node_available_count( $node, $tree );
+                if ( $avail <= 0 ) {
+                    continue;
+                }
+                $score = 100 + ( (int) $node['depth'] * 30 );
+                $node_gender = self::extract_node_gender( $node['name_norm'] . ' ' . $node['slug_norm'] );
+                if ( null !== $gender ) {
+                    if ( $node_gender === $gender ) {
+                        $score += 90;
+                    } elseif ( null !== $node_gender && 'للجنسين' !== $node_gender && $node_gender !== $gender ) {
+                        $score -= 200;
+                    }
+                } elseif ( null !== $node_gender ) {
+                    $score -= 15; // Prefer general domain category when no gender stated
+                }
+                $domain_candidates[] = [ 'node' => $node, 'score' => $score, 'avail' => $avail ];
+            }
+            if ( ! empty( $domain_candidates ) ) {
+                usort( $domain_candidates, function( $a, $b ) {
+                    if ( $a['score'] !== $b['score'] ) {
+                        return $b['score'] <=> $a['score'];
+                    }
+                    return $b['avail'] <=> $a['avail'];
+                } );
+                return [
+                    'term'         => self::format_public_term( $domain_candidates[0]['node'], $tree ),
+                    'domain'       => $matched_domain,
+                    'inferred_via' => 'domain_clue:' . $matched_clue,
+                    'confidence'   => 'high',
+                ];
+            }
+        }
+
+        return null;
     }
 
     // -------------------------------------------------------------------------
