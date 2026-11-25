@@ -1167,12 +1167,13 @@ class SmartCollaborationCoordinator(
             recentTurns = recentTurns
         )
 
+        val auditVerifiedKnowledge = effectiveVerified ?: lastFailedKnowledge
         val polishResult = rawResolvedReplyText?.let { raw ->
             val detailed = ReplyQualityGuard.polishAndGroundReplyDetailed(
                 candidateReply = raw,
                 saIntent = saIntent,
                 verifiedStoreDataUsed = verifiedStoreDataUsed,
-                verifiedKnowledge = effectiveVerified,
+                verifiedKnowledge = auditVerifiedKnowledge,
                 parsedPayload = parsedKnowledge,
                 webhookDataSnippet = webhookDataSnippet,
                 anomalies = composedAnomalies,
@@ -1193,7 +1194,7 @@ class SmartCollaborationCoordinator(
                 replyText = finalText,
                 saIntent = saIntent,
                 verifiedStoreDataUsed = verifiedStoreDataUsed,
-                verifiedKnowledge = effectiveVerified,
+                verifiedKnowledge = auditVerifiedKnowledge,
                 parsedPayload = parsedKnowledge,
                 webhookDataSnippet = webhookDataSnippet,
                 recentAssistantReplies = previousAssistantReplies,
@@ -1212,7 +1213,7 @@ class SmartCollaborationCoordinator(
             userMessage = input.messageText,
             saIntent = saIntent,
             verifiedStoreDataUsed = verifiedStoreDataUsed,
-            verifiedKnowledge = effectiveVerified,
+            verifiedKnowledge = auditVerifiedKnowledge,
             parsedPayload = parsedKnowledge,
             webhookDataSnippet = webhookDataSnippet,
             verifiedDataSnippet = verifiedDataSnippet,
@@ -1427,8 +1428,10 @@ class SmartCollaborationCoordinator(
 
     private fun containsSpeculativePriceOrStock(text: String): Boolean {
         return text.contains("ريال") ||
-            text.contains("سعر") ||
-            text.contains("متوفر") ||
+            text.contains("ر.س") ||
+            Regex("""(?<![\p{L}\p{N}])سعر(?:ه|ها)?(?![\p{L}\p{N}])""").containsMatchIn(text) ||
+            Regex("""(?<![\p{L}\p{N}])متوفرة?(?![\p{L}\p{N}])""").containsMatchIn(text) ||
+            text.contains("بالمخزون") ||
             Regex("""\b\d{2,5}\b""").containsMatchIn(text)
     }
 
@@ -1499,7 +1502,8 @@ class SmartCollaborationCoordinator(
             return cleanSuggested
         }
         if (fallbackFromPass1.isNotBlank() &&
-            !containsSpeculativePriceOrStock(fallbackFromPass1)
+            !containsSpeculativePriceOrStock(fallbackFromPass1) &&
+            ReplyQualityGuard.collectUngroundedUrls(fallbackFromPass1, emptySet(), rejectAnyWhenEmpty = true).isEmpty()
         ) {
             return fallbackFromPass1
         }

@@ -180,9 +180,12 @@ object ReplyQualityGuard {
 
         var working = formatted
         val upperIntent = saIntent.trim().uppercase()
+        val knowledgeIntent = verifiedKnowledge?.intent?.trim()?.uppercase().orEmpty()
         val isCategoryOrClarify = verifiedKnowledge?.clarificationNeeded == true ||
             upperIntent == "CATEGORY_BROWSE" ||
-            upperIntent == "CATEGORY_LINK"
+            upperIntent == "CATEGORY_LINK" ||
+            knowledgeIntent == "CATEGORY_BROWSE" ||
+            knowledgeIntent == "CATEGORY_LINK"
 
         if (verifiedStoreDataUsed && verifiedKnowledge != null && verifiedKnowledge.hasVerifiedData) {
             val allowedUrls = extractAllowedUrls(verifiedKnowledge, parsedPayload, webhookDataSnippet)
