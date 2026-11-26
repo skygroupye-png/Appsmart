@@ -94,6 +94,22 @@ class SmartAdvisorClient internal constructor(
         val clarificationNeeded: Boolean = false
     )
 
+    data class SaQuickReply(
+        val value: String,
+        val label: String
+    )
+
+    data class SaStructuredQuestion(
+        val questionKey: String,
+        val intentKey: String = questionKey,
+        val ask: String = "",
+        val inputType: String = "text",
+        val quickReplies: List<SaQuickReply> = emptyList(),
+        val allowFreeText: Boolean = true,
+        val required: Boolean = true,
+        val isDynamic: Boolean = false
+    )
+
     data class SaCapabilities(
         val knowledgeEnabled: Boolean = true,
         val memoryEnabled: Boolean = false,
@@ -107,7 +123,9 @@ class SmartAdvisorClient internal constructor(
         val qualityTelemetryEnabled: Boolean = false,
         val rulesCount: Int = 0,
         val rulesRevision: Int = 0,
-        val pluginVersion: String = ""
+        val pluginVersion: String = "",
+        val qtmApiVersion: String = "",
+        val structuredQuestions: Boolean = false
     )
 
     data class SaQualityTelemetryPayload(
@@ -156,7 +174,10 @@ class SmartAdvisorClient internal constructor(
         val exactProductMatched: Boolean = false,
         val requestedProductName: String = "",
         val categoryCard: CategoryCardPayload? = null,
-        val categoryImage: String? = null
+        val categoryImage: String? = null,
+        val apiVersion: String = "",
+        val responseType: String = "",
+        val structuredQuestion: SaStructuredQuestion? = null
     ) {
         fun toParsedPayload(selectedProductId: Long? = null): SmartAdvisorResponseParser.ParsedPayload =
             SmartAdvisorResponseParser.parseKnowledgeItems(
@@ -177,7 +198,10 @@ class SmartAdvisorClient internal constructor(
                 exactProductMatched = exactProductMatched,
                 requestedProductName = requestedProductName,
                 categoryCard = categoryCard,
-                categoryImage = categoryImage
+                categoryImage = categoryImage,
+                apiVersion = apiVersion,
+                serverResponseType = responseType,
+                structuredQuestion = structuredQuestion
             )
     }
 
@@ -422,7 +446,9 @@ class SmartAdvisorClient internal constructor(
                         ?: capsObj["rules_count"]?.jsonPrimitive?.intOrNull ?: 0,
                     rulesRevision = obj["rules_revision"]?.jsonPrimitive?.intOrNull
                         ?: capsObj["rules_revision"]?.jsonPrimitive?.intOrNull ?: 0,
-                    pluginVersion = obj["version"]?.jsonPrimitive?.contentOrNull.orEmpty()
+                    pluginVersion = obj["version"]?.jsonPrimitive?.contentOrNull.orEmpty(),
+                    qtmApiVersion = (obj["qtm_api_version"] ?: capsObj["qtm_api_version"])?.jsonPrimitive?.contentOrNull.orEmpty(),
+                    structuredQuestions = (capsObj["structured_questions"] ?: obj["structured_questions"])?.jsonPrimitive?.booleanOrNull ?: false
                 )
             }.getOrNull()
             if (parsed != null) {
@@ -978,6 +1004,12 @@ class SmartAdvisorClient internal constructor(
                 fallbackClarificationNeeded = clarificationNeeded
             )
 
+            val apiVersion = (obj["api_version"] ?: dataObj["api_version"])?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
+            val responseType = (obj["response_type"] ?: dataObj["response_type"])?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
+            val structuredQuestion = SmartAdvisorResponseParser.parseStructuredQuestion(
+                (obj["question"] as? JsonObject) ?: (dataObj["question"] as? JsonObject)
+            )
+
             SaKnowledgeResponse(
                 ok = obj["ok"]?.jsonPrimitive?.booleanOrNull ?: true,
                 hasVerifiedData = hasVerified,
@@ -1003,7 +1035,10 @@ class SmartAdvisorClient internal constructor(
                 exactProductMatched = exactProductMatched,
                 requestedProductName = requestedProductName,
                 categoryCard = categoryCard,
-                categoryImage = categoryImage
+                categoryImage = categoryImage,
+                apiVersion = apiVersion,
+                responseType = responseType,
+                structuredQuestion = structuredQuestion
             )
         }.getOrElse {
             SaKnowledgeResponse(

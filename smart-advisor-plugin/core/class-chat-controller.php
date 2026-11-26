@@ -29,6 +29,9 @@ class Core_Chat_Controller {
     /** Max message length. */
     const MAX_MESSAGE_LEN = 500;
 
+    /** Per-request tracking for SPEC 12.2 envelope decoration. */
+    private static $current_request_meta = [];
+
     public static function chat_permission( $request ) {
         $nonce = $request->get_header( 'X-WP-Nonce' );
         if ( ! $nonce || ! wp_verify_nonce( $nonce, 'wp_rest' ) ) {
@@ -62,12 +65,83 @@ class Core_Chat_Controller {
                     ],
                 ],
             ] );
+            register_rest_route( 'smart-advisor/v1', '/chat/answer', [
+                'methods'             => 'POST',
+                'callback'            => [ __CLASS__, 'handle_answer' ],
+                'permission_callback' => [ __CLASS__, 'chat_permission' ],
+            ] );
+            register_rest_route( 'smart-advisor/v1', '/chat/clarify', [
+                'methods'             => 'POST',
+                'callback'            => [ __CLASS__, 'handle_clarify' ],
+                'permission_callback' => [ __CLASS__, 'chat_permission' ],
+            ] );
             register_rest_route( 'smart-advisor/v1', '/session', [
                 'methods'             => 'GET',
                 'callback'            => [ __CLASS__, 'session' ],
                 'permission_callback' => [ __CLASS__, 'session_permission' ],
             ] );
         } );
+    }
+
+    /**
+     * Handle structured quick-reply or free-text answers via POST /smart-advisor/v1/chat/answer.
+     * Per SPEC 12.1: free-text input also passes through extraction & contradiction resolution.
+     */
+    public static function handle_answer( WP_REST_Request $request ) {
+        $raw_message  = $request->get_param( 'message' );
+        $question_key = sanitize_key( str_replace( '-', '_', (string) $request->get_param( 'question_key' ) ) );
+        $raw_value    = $request->get_param( 'value' );
+        if ( null === $raw_value || '' === $raw_value ) {
+            $raw_value = $request->get_param( 'answer' );
+        }
+        $raw_label = $request->get_param( 'label' );
+
+        if ( ( ! is_string( $raw_message ) || '' === trim( $raw_message ) ) ) {
+            if ( is_array( $raw_value ) ) {
+                $parts = array_filter( array_map( 'sanitize_text_field', array_map( 'strval', $raw_value ) ) );
+                $raw_message = implode( '، ', $parts );
+            } elseif ( is_scalar( $raw_label ) && '' !== trim( (string) $raw_label ) ) {
+                $raw_message = (string) $raw_label;
+            } elseif ( is_scalar( $raw_value ) && '' !== trim( (string) $raw_value ) ) {
+                $raw_message = (string) $raw_value;
+            }
+        }
+        if ( is_string( $raw_message ) ) {
+            $request->set_param( 'message', $raw_message );
+        }
+
+        if ( '' !== $question_key && ( is_scalar( $raw_value ) || is_array( $raw_value ) ) ) {
+            $kc = $request->get_param( 'known_context' );
+            if ( ! is_array( $kc ) ) {
+                $kc = [];
+            }
+            $kc['explicit_answer'] = [
+                'question_key' => $question_key,
+                'value'        => is_array( $raw_value )
+                    ? implode( '، ', array_filter( array_map( 'sanitize_text_field', array_map( 'strval', $raw_value ) ) ) )
+                    : sanitize_text_field( (string) $raw_value ),
+            ];
+            $request->set_param( 'known_context', $kc );
+        }
+
+        return self::handle( $request );
+    }
+
+    /**
+     * Handle disambiguation / correction turns via POST /smart-advisor/v1/chat/clarify.
+     */
+    public static function handle_clarify( WP_REST_Request $request ) {
+        $raw_message = $request->get_param( 'message' );
+        if ( ! is_string( $raw_message ) || '' === trim( $raw_message ) ) {
+            foreach ( [ 'clarification', 'correction', 'label', 'value' ] as $alt_key ) {
+                $alt = $request->get_param( $alt_key );
+                if ( is_scalar( $alt ) && '' !== trim( (string) $alt ) ) {
+                    $request->set_param( 'message', (string) $alt );
+                    break;
+                }
+            }
+        }
+        return self::handle( $request );
     }
 
     public static function session_permission() {
@@ -355,6 +429,13 @@ class Core_Chat_Controller {
             );
         }
 
+        $actor_seed = is_user_logged_in() ? 'u:' . get_current_user_id() : 'ip:' . self::get_client_ip();
+        self::$current_request_meta = [
+            'request_id'      => 'req_' . substr( hash( 'sha256', microtime( true ) . '|' . $actor_seed ), 0, 12 ),
+            'idempotency_key' => $idem_raw,
+            'conversation_id' => class_exists( 'SA_QTM_Channel_Adapter' ) ? SA_QTM_Channel_Adapter::opaque_conversation_id( $actor_seed ) : '',
+        ];
+
         try {
             $result = self::handle_inner( $request );
             if ( $chat_lock_id > 0 && '' !== $chat_owner_token && class_exists( 'SA_WhatsApp_Inbox' ) && $result instanceof WP_REST_Response ) {
@@ -372,6 +453,8 @@ class Core_Chat_Controller {
                 SA_WhatsApp_Inbox::fail_action( $chat_lock_id, $chat_owner_token, 'RETRYABLE', $e->getMessage(), null, 503 );
             }
             throw $e;
+        } finally {
+            self::$current_request_meta = [];
         }
     }
 
@@ -419,7 +502,23 @@ class Core_Chat_Controller {
             $clean_known[ $k ] = ( is_int( $v ) || is_float( $v ) ) ? $v : $vs;
             $known_count++;
         }
+        $explicit_answer = null;
+        if ( ! empty( $known_context['explicit_answer'] ) && is_array( $known_context['explicit_answer'] ) ) {
+            $ea_k = sanitize_key( str_replace( '-', '_', (string) ( $known_context['explicit_answer']['question_key'] ?? '' ) ) );
+            $ea_v = isset( $known_context['explicit_answer']['value'] ) && is_scalar( $known_context['explicit_answer']['value'] )
+                ? sanitize_text_field( (string) $known_context['explicit_answer']['value'] )
+                : '';
+            if ( '' !== $ea_k && '' !== $ea_v ) {
+                $explicit_answer = [ 'question_key' => $ea_k, 'value' => $ea_v ];
+            }
+        }
         $known_context = [ 'type' => $type_in, 'known' => $clean_known ];
+        if ( null !== $explicit_answer ) {
+            $known_context['explicit_answer'] = $explicit_answer;
+        }
+        if ( ! empty( self::$current_request_meta['conversation_id'] ) ) {
+            $known_context['session_id'] = self::$current_request_meta['conversation_id'];
+        }
 
         // Preserve the literal customer turn for intent/service routing; project context is auxiliary only.
         $user_message_only = $message;
@@ -539,6 +638,9 @@ class Core_Chat_Controller {
                 $formatted_alts = ! empty( $cat_res['alternatives'] )
                     ? self::format_products( array_slice( (array) $cat_res['alternatives'], 0, 3 ) )
                     : [];
+                $cat_question = ( ! empty( $cat_res['clarification_needed'] ) && ! empty( $cat_res['candidates'] ) && class_exists( 'SA_QTM_Channel_Adapter' ) )
+                    ? SA_QTM_Channel_Adapter::build_clarification_question_from_candidates( (array) $cat_res['candidates'], (string) ( $cat_res['reply'] ?? '' ) )
+                    : null;
                 return self::chat_response(
                     (string) ( $cat_res['reply'] ?? '' ),
                     $formatted_web_products,
@@ -555,6 +657,7 @@ class Core_Chat_Controller {
                         'category_path'          => $cat_res['category_path'] ?? null,
                         'category_level'         => (int) ( $cat_res['category_level'] ?? 0 ),
                         'clarification_needed'   => ! empty( $cat_res['clarification_needed'] ),
+                        'question'               => $cat_question,
                         'matched_via_synonym'    => ! empty( $cat_res['matched_via_synonym'] ),
                         'product_not_found'      => ! empty( $cat_res['product_not_found'] ),
                         'product_found'          => array_key_exists( 'product_found', $cat_res ) ? $cat_res['product_found'] : null,
@@ -588,7 +691,7 @@ class Core_Chat_Controller {
             : $conversation_state;
 
         if ( ! empty( $analysis['error'] ) ) {
-            return self::chat_response( $analysis['reply_text'] ?? 'عذراً، واجهت مشكلة مؤقتة.', [], $context_out, $state_out );
+            return self::chat_response( $analysis['reply_text'] ?? 'عذراً، واجهت مشكلة مؤقتة.', [], $context_out, $state_out, [ 'error_code' => 'sa_analyzer_error' ] );
         }
 
         if ( in_array( $analysis['action'], [ 'chitchat', 'refuse' ], true ) ) {
@@ -596,7 +699,23 @@ class Core_Chat_Controller {
         }
 
         if ( $analysis['action'] === 'ask' ) {
-            return self::chat_response( $analysis['question_text'] ?: 'هل يمكنك توضيح طلبك؟', [], $context_out, $state_out );
+            $ask_text = $analysis['question_text'] ?: 'هل يمكنك توضيح طلبك؟';
+            $q_payload = class_exists( 'SA_QTM_Channel_Adapter' )
+                ? SA_QTM_Channel_Adapter::build_question_payload( $analysis['question_meta'] ?? [], $ask_text )
+                : null;
+            return self::chat_response(
+                $ask_text,
+                [],
+                $context_out,
+                $state_out,
+                [
+                    'question'        => $q_payload,
+                    'question_meta'   => $analysis['question_meta'] ?? null,
+                    'question_source' => $analysis['question_source'] ?? null,
+                    'memory'          => $analysis['memory'] ?? ( $state_out['qtm_memory'] ?? [] ),
+                    'sort_override'   => $analysis['sort_override'] ?? '',
+                ]
+            );
         }
 
         if ( in_array( $analysis['action'], [ 'plan_cart', 'build_cart' ], true ) ) {
@@ -691,7 +810,10 @@ class Core_Chat_Controller {
         }
 
         $final = self::format_products( array_slice( $listed, 0, 3 ) );
-        return self::chat_response( (string) $reply_text, $final, $context_out, $state_out );
+        return self::chat_response( (string) $reply_text, $final, $context_out, $state_out, [
+            'memory'        => $analysis['memory'] ?? ( $state_out['qtm_memory'] ?? [] ),
+            'sort_override' => $analysis['sort_override'] ?? '',
+        ] );
     }
 
     private static function chat_response( $reply, $products, $context_out, $state_out, $extra = [] ) {
@@ -704,10 +826,23 @@ class Core_Chat_Controller {
         ];
         if ( is_array( $extra ) && ! empty( $extra ) ) {
             foreach ( $extra as $k => $v ) {
+                if ( in_array( $k, [ 'question_meta', 'memory', 'sort_override' ], true ) ) {
+                    continue;
+                }
                 if ( ! array_key_exists( $k, $payload ) ) {
                     $payload[ $k ] = $v;
                 }
             }
+        }
+        if ( class_exists( 'SA_QTM_Channel_Adapter' ) ) {
+            $payload = SA_QTM_Channel_Adapter::decorate_payload( $payload, [
+                'request_id'      => self::$current_request_meta['request_id'] ?? '',
+                'idempotency_key' => self::$current_request_meta['idempotency_key'] ?? '',
+                'conversation_id' => self::$current_request_meta['conversation_id'] ?? '',
+                'context_out'     => is_array( $context_out ) ? $context_out : [],
+                'state_out'       => is_array( $state_out ) ? $state_out : [],
+                'extra'           => is_array( $extra ) ? $extra : [],
+            ] );
         }
         return new WP_REST_Response( $payload, 200 );
     }

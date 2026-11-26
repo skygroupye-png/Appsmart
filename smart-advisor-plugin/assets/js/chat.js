@@ -516,21 +516,92 @@
         .catch(function(){ return cfg.nonce || ''; });
     }
 
-    function postChat(message) {
+    function clearQuickReplies() {
+        var existing = msgs.querySelectorAll('.sa-quick-replies');
+        if (existing && existing.length) {
+            existing.forEach(function(node){ if (node.parentNode) node.parentNode.removeChild(node); });
+        }
+    }
+
+    function resolveAnswerEndpoint() {
+        if (cfg.answerEndpoint && safeURL(cfg.answerEndpoint)) return cfg.answerEndpoint;
+        if (cfg.endpoint && /\/chat\/?$/.test(cfg.endpoint)) {
+            var derived = cfg.endpoint.replace(/\/chat\/?$/, '/chat/answer');
+            if (safeURL(derived)) return derived;
+        }
+        return cfg.endpoint || '';
+    }
+
+    function addQuickReplies(question) {
+        if (!question || typeof question !== 'object') return;
+        var replies = Array.isArray(question.quick_replies) ? question.quick_replies.slice() : [];
+        if (!replies.length && question.input_type === 'yes_no') {
+            replies = [{ value: 'yes', label: 'نعم' }, { value: 'no', label: 'لا' }];
+        }
+        if (!replies.length) return;
+
+        var wrap = document.createElement('div');
+        wrap.className = 'sa-quick-replies';
+        wrap.setAttribute('role', 'group');
+        wrap.setAttribute('aria-label', 'خيارات سريعة');
+        if (question.question_key) wrap.dataset.questionKey = String(question.question_key);
+
+        replies.slice(0, 10).forEach(function(opt){
+            if (!opt || typeof opt !== 'object') return;
+            var optVal = String(opt.value !== undefined ? opt.value : (opt.label || '')).trim();
+            var optLabel = String(opt.label !== undefined ? opt.label : optVal).trim();
+            if (!optVal && !optLabel) return;
+            var btn = document.createElement('button');
+            btn.type = 'button';
+            btn.className = 'sa-quick-reply-btn';
+            btn.textContent = optLabel || optVal;
+            btn.dataset.value = optVal || optLabel;
+            btn.addEventListener('click', function(){
+                if (sendBtn.disabled) return;
+                submitTurn(
+                    optLabel || optVal,
+                    {
+                        question_key: String(question.question_key || ''),
+                        value: optVal || optLabel,
+                        label: optLabel || optVal,
+                        message: optLabel || optVal
+                    },
+                    resolveAnswerEndpoint()
+                );
+            });
+            wrap.appendChild(btn);
+        });
+
+        if (wrap.children.length) {
+            msgs.appendChild(wrap);
+            msgs.scrollTop = msgs.scrollHeight;
+        }
+    }
+
+    function postChatPayload(endpointUrl, extraBody) {
+        var payload = Object.assign(
+            {
+                history: history,
+                known_context: knownContext,
+                conversation_state: conversationState,
+                project_id: activeProjectId
+            },
+            extraBody || {}
+        );
         var options = {
             method: 'POST',
             headers: { 'Content-Type': 'application/json', 'Accept': 'application/json', 'X-WP-Nonce': cfg.nonce || '' },
-            body: JSON.stringify({ message: message, history: history, known_context: knownContext, conversation_state: conversationState, project_id: activeProjectId })
+            body: JSON.stringify(payload)
         };
         if (requestController) options.signal = requestController.signal;
-        return fetch(cfg.endpoint, options).then(function(res){
+        return fetch(endpointUrl, options).then(function(res){
             if (!res.ok) { var error = new Error('HTTP_' + res.status); error.status = res.status; throw error; }
             return res.json();
         });
     }
 
-    function sendMessage(message) {
-        if (!cfg.endpoint || !safeURL(cfg.endpoint)) {
+    function sendTurnRequest(endpointUrl, extraBody) {
+        if (!endpointUrl || !safeURL(endpointUrl)) {
             addText('bot', 'عنوان خدمة المستشار غير صالح.');
             return Promise.reject(new Error('INVALID_ENDPOINT'));
         }
@@ -539,10 +610,10 @@
             requestTimeout = setTimeout(function(){ requestController.abort(); }, REQUEST_TIMEOUT);
         }
 
-        return postChat(message)
+        return postChatPayload(endpointUrl, extraBody)
         .catch(function(err){
             if (err && err.status === 403) {
-                return refreshNonce().then(function(){ return postChat(message); });
+                return refreshNonce().then(function(){ return postChatPayload(endpointUrl, extraBody); });
             }
             throw err;
         })
@@ -550,18 +621,14 @@
         .finally(function(){ if (requestTimeout) { clearTimeout(requestTimeout); requestTimeout = null; } requestController = null; });
     }
 
-    form.addEventListener('submit', function(e){
-        e.preventDefault();
-        var message = input.value.trim();
-        if (!message || sendBtn.disabled) return;
-        if (message.length > 500) { addText('bot', 'الرسالة طويلة جداً. الحد الأقصى 500 حرف.'); return; }
-
-        input.value = '';
-        addText('user', message);
+    function submitTurn(displayUserText, extraBody, endpointUrl) {
+        if (!displayUserText || sendBtn.disabled) return;
+        clearQuickReplies();
+        addText('user', displayUserText);
         var waiting = addText('bot', cfg.assistantName ? 'يعالج ' + String(cfg.assistantName) + ' رسالتك...' : 'جارٍ معالجة رسالتك...'); waiting.classList.add('typing');
         sendBtn.disabled = true; input.disabled = true;
 
-        sendMessage(message)
+        sendTurnRequest(endpointUrl || cfg.endpoint, extraBody)
         .then(function(data){
             waiting.remove();
             if (data.error) { addText('bot', 'عذراً: ' + String(data.error)); return; }
@@ -571,7 +638,7 @@
             if (data.conversation_state && typeof data.conversation_state === 'object') {
                 conversationState = data.conversation_state;
             }
-            var reply = String(data.reply || 'لا يوجد رد');
+            var reply = String(data.reply || data.message || 'لا يوجد رد');
             addText('bot', reply);
             var catCard = (data.category_card && typeof data.category_card === 'object') ? data.category_card : null;
             if (!catCard && (data.intent === 'CATEGORY_BROWSE' || data.intent === 'CATEGORY_LINK' || data.product_not_found) && data.category_url && data.category_name) {
@@ -591,7 +658,10 @@
                 ? data.products
                 : (Array.isArray(data.alternatives) ? data.alternatives : []);
             if (displayProducts.length) addProducts(displayProducts);
-            addHistory(message, reply);
+            if (data.question && typeof data.question === 'object') {
+                addQuickReplies(data.question);
+            }
+            addHistory(displayUserText, reply);
         })
         .catch(function(err){
             waiting.remove();
@@ -602,6 +672,15 @@
             else addText('bot', 'تعذر الاتصال بالخادم. يرجى المحاولة مرة أخرى.');
         })
         .finally(function(){ sendBtn.disabled = false; input.disabled = false; input.focus(); });
+    }
+
+    form.addEventListener('submit', function(e){
+        e.preventDefault();
+        var message = input.value.trim();
+        if (!message || sendBtn.disabled) return;
+        if (message.length > 500) { addText('bot', 'الرسالة طويلة جداً. الحد الأقصى 500 حرف.'); return; }
+        input.value = '';
+        submitTurn(message, { message: message }, cfg.endpoint);
     });
 
     window.addEventListener('resize', function(){ var r = toggle.getBoundingClientRect(); setPos(r.left, r.top); });

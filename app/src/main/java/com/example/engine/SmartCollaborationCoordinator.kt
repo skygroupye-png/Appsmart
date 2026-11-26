@@ -140,7 +140,9 @@ class SmartCollaborationCoordinator(
         val clarificationNeeded: Boolean = false,
         val categoryCard: CategoryCardPayload? = null,
         val productNotFound: Boolean = false,
-        val requestedProductName: String = ""
+        val requestedProductName: String = "",
+        val apiVersion: String = "",
+        val structuredQuestion: SmartAdvisorClient.SaStructuredQuestion? = null
     )
 
     private data class CollectedToolNote(
@@ -1331,7 +1333,9 @@ class SmartCollaborationCoordinator(
             clarificationNeeded = effectiveVerified?.clarificationNeeded ?: (parsedKnowledge?.clarificationNeeded == true),
             categoryCard = parsedKnowledge?.categoryCard ?: effectiveVerified?.categoryCard,
             productNotFound = effectiveVerified?.productNotFound ?: (parsedKnowledge?.productNotFound == true),
-            requestedProductName = (effectiveVerified?.requestedProductName?.ifBlank { parsedKnowledge?.requestedProductName.orEmpty() }).orEmpty()
+            requestedProductName = (effectiveVerified?.requestedProductName?.ifBlank { parsedKnowledge?.requestedProductName.orEmpty() }).orEmpty(),
+            apiVersion = effectiveVerified?.apiVersion?.ifBlank { parsedKnowledge?.apiVersion.orEmpty() } ?: parsedKnowledge?.apiVersion.orEmpty(),
+            structuredQuestion = effectiveVerified?.structuredQuestion ?: parsedKnowledge?.structuredQuestion
         )
     }
 
@@ -1536,6 +1540,17 @@ class SmartCollaborationCoordinator(
                 append("يتطلب توضيحاً واحداً بين التصنيفات المحتملة: ")
                     .append(k.candidateCategories.joinToString("، "))
                     .append('\n')
+            }
+            k.structuredQuestion?.let { q ->
+                append("السؤال المهيكل التالي [").append(q.questionKey)
+                    .append(" | input_type=").append(q.inputType)
+                if (q.isDynamic) append(" | dynamic=true")
+                append("]: ").append(q.ask).append('\n')
+                if (q.quickReplies.isNotEmpty()) {
+                    append("خيارات الرد السريع: ")
+                        .append(q.quickReplies.joinToString(" / ") { opt -> "${opt.label} [${opt.value}]" })
+                        .append('\n')
+                }
             }
             if (k.productNotFound) {
                 val req = k.requestedProductName.ifBlank { "المنتج المطلوب" }

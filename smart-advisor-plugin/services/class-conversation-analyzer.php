@@ -27,8 +27,20 @@ class Service_Conversation_Analyzer {
     // Templates
     // -------------------------------------------------------------------------
 
+    public static function reset_templates_cache() {
+        self::$templates = null;
+    }
+
     public static function get_templates() {
         if ( self::$templates !== null ) return self::$templates;
+
+        if ( class_exists( 'SA_QTM_Repository' ) ) {
+            $db_templates = SA_QTM_Repository::get_runtime_templates();
+            if ( is_array( $db_templates ) && ! empty( $db_templates['types'] ) ) {
+                self::$templates = $db_templates;
+                return self::$templates;
+            }
+        }
 
         $file = MBA_SANDBOX_PATH . 'config/question-templates.json';
         $empty = [ 'types' => [], 'budget_question' => [ 'ask' => 'ما ميزانيتك؟', 'default_sort' => 'popularity' ] ];
@@ -190,35 +202,80 @@ class Service_Conversation_Analyzer {
         $type_from_message = self::keyword_fallback( $message, $types, [] );
         $type = $type_from_message ?: $type_from_context;
         $local_known = [];
+        $memory      = is_array( $state['qtm_memory'] ?? null ) ? $state['qtm_memory'] : [];
         if ( $type !== null ) {
             if ( $type_from_context === $type && is_array( $known_context['known'] ?? null ) ) {
                 $local_known = self::filter_known( $known_context['known'], $types[ $type ] );
             }
-            $extracted = self::extract_known_from_message( $message, $types[ $type ] );
-            $local_known = array_merge( $local_known, $extracted, $filters );
+            $extracted  = self::extract_known_from_message( $message, $types[ $type ] );
+            $source_tag = 'inferred';
+            if ( ! empty( $known_context['explicit_answer'] ) && is_array( $known_context['explicit_answer'] ) ) {
+                $ea_key = sanitize_key( str_replace( '-', '_', (string) ( $known_context['explicit_answer']['question_key'] ?? $memory['last_question_key'] ?? '' ) ) );
+                $ea_val = $known_context['explicit_answer']['value'] ?? '';
+                if ( '' !== $ea_key && '' !== $ea_val ) {
+                    $extracted[ $ea_key ] = is_scalar( $ea_val ) ? (string) $ea_val : wp_json_encode( $ea_val );
+                    $source_tag           = 'explicit';
+                }
+            }
+            if ( class_exists( 'SA_QTM_Memory_Layer' ) ) {
+                $merged      = SA_QTM_Memory_Layer::merge_turn( $local_known, array_merge( $extracted, $filters ), $memory, $types[ $type ], $message, $source_tag );
+                $local_known = $merged['known'];
+                $memory      = $merged['memory'];
+            } else {
+                $local_known = array_merge( $local_known, $extracted, $filters );
+            }
             unset( $local_known['budget_raw'], $local_known['budget'], $local_known['budget_max'], $local_known['budget_sort'] );
-            $use_local = ( $type_from_message !== null ) || ! empty( $extracted ) || ! empty( $filters );
+
+            $was_declined_turn = class_exists( 'SA_QTM_Memory_Layer' ) && SA_QTM_Memory_Layer::is_skip_or_decline( $message ) && ! empty( $memory['declined_keys'] );
+            $use_local = ( $type_from_message !== null ) || ! empty( $extracted ) || ! empty( $filters ) || $was_declined_turn;
             if ( $use_local ) {
                 $intent = ( $type_from_message !== null && $type_from_message !== $type_from_context )
                     ? 'switch_category'
                     : 'refine';
-                $question_text = self::next_required_question( $types[ $type ], $local_known, $templates );
-                if ( $question_text !== null ) {
+                $q_meta = self::next_required_question_meta( $types[ $type ], $local_known, $templates, $memory );
+                if ( null === $q_meta && class_exists( 'SA_QTM_Dynamic_Engine' ) ) {
+                    $q_meta = SA_QTM_Dynamic_Engine::evaluate( [
+                        'message'    => $message,
+                        'type_slug'  => $type,
+                        'type_def'   => $types[ $type ],
+                        'known'      => $local_known,
+                        'memory'     => $memory,
+                        'session_id' => (string) ( $known_context['session_id'] ?? '' ),
+                        'wc_context' => (array) ( $known_context['wc_context'] ?? [] ),
+                    ] );
+                }
+                if ( is_array( $q_meta ) ) {
+                    if ( class_exists( 'SA_QTM_Memory_Layer' ) ) {
+                        $memory = SA_QTM_Memory_Layer::record_asked_question(
+                            $memory,
+                            $q_meta['question_key'] ?? '',
+                            ! empty( $q_meta['is_dynamic'] ),
+                            $q_meta['intent_key'] ?? ''
+                        );
+                    }
+                    $state['qtm_memory'] = $memory;
                     return [
-                        'action'        => 'ask',
-                        'type'          => $type,
-                        'known'         => $local_known,
-                        'question_text' => $question_text,
-                        'reply_text'    => null,
-                        'intent'        => $intent,
+                        'action'          => 'ask',
+                        'type'            => $type,
+                        'known'           => $local_known,
+                        'question_text'   => $q_meta['ask'],
+                        'question_meta'   => $q_meta,
+                        'question_source' => ! empty( $q_meta['is_dynamic'] ) ? 'dynamic' : 'template',
+                        'memory'          => $memory,
+                        'reply_text'      => null,
+                        'intent'          => $intent,
                         'conversation_state' => $state,
                     ];
                 }
+                $state['qtm_memory'] = $memory;
                 return [
                     'action'        => 'search',
                     'type'          => $type,
                     'known'         => $local_known,
                     'question_text' => null,
+                    'question_meta' => null,
+                    'memory'        => $memory,
+                    'sort_override' => (string) ( $memory['sort_override'] ?? '' ),
                     'reply_text'    => null,
                     'intent'        => $intent,
                     'conversation_state' => $state,
@@ -294,24 +351,48 @@ class Service_Conversation_Analyzer {
         }
 
         $question_text = null;
-        $next_question = self::next_required_question( $types[ $type ], $known, $templates );
-        if ( $next_question !== null ) {
-            $action = 'ask';
-            $question_text = $next_question;
+        $q_meta        = self::next_required_question_meta( $types[ $type ], $known, $templates, $memory );
+        if ( null === $q_meta && class_exists( 'SA_QTM_Dynamic_Engine' ) ) {
+            $q_meta = SA_QTM_Dynamic_Engine::evaluate( [
+                'message'    => $message,
+                'type_slug'  => $type,
+                'type_def'   => $types[ $type ],
+                'known'      => $known,
+                'memory'     => $memory,
+                'session_id' => (string) ( $known_context['session_id'] ?? '' ),
+                'wc_context' => (array) ( $known_context['wc_context'] ?? [] ),
+            ] );
+        }
+        if ( is_array( $q_meta ) ) {
+            $action        = 'ask';
+            $question_text = $q_meta['ask'];
+            if ( class_exists( 'SA_QTM_Memory_Layer' ) ) {
+                $memory = SA_QTM_Memory_Layer::record_asked_question(
+                    $memory,
+                    $q_meta['question_key'] ?? '',
+                    ! empty( $q_meta['is_dynamic'] ),
+                    $q_meta['intent_key'] ?? ''
+                );
+            }
         } else {
-            $action = 'search';
+            $action        = 'search';
             $question_text = null;
         }
+        $state['qtm_memory'] = $memory;
 
         return [
-            'action'        => $action,
-            'type'          => $type,
-            'known'         => $known,
-            'question_text' => $question_text,
-            'reply_text'    => isset( $parsed['reply_text'] ) && is_string( $parsed['reply_text'] )
+            'action'          => $action,
+            'type'            => $type,
+            'known'           => $known,
+            'question_text'   => $question_text,
+            'question_meta'   => $q_meta,
+            'question_source' => is_array( $q_meta ) ? ( ! empty( $q_meta['is_dynamic'] ) ? 'dynamic' : 'template' ) : null,
+            'memory'          => $memory,
+            'sort_override'   => (string) ( $memory['sort_override'] ?? '' ),
+            'reply_text'      => isset( $parsed['reply_text'] ) && is_string( $parsed['reply_text'] )
                 ? trim( $parsed['reply_text'] )
                 : null,
-            'intent'        => 'continue',
+            'intent'          => 'continue',
             'conversation_state' => $state,
         ];
     }
@@ -373,6 +454,10 @@ class Service_Conversation_Analyzer {
             $out['active_context'] = class_exists( 'SA_Category_Intent_Service' )
                 ? SA_Category_Intent_Service::sanitize_context( $input['active_context'] )
                 : $input['active_context'];
+        }
+
+        if ( class_exists( 'SA_QTM_Memory_Layer' ) && is_array( $input['qtm_memory'] ?? null ) ) {
+            $out['qtm_memory'] = SA_QTM_Memory_Layer::sanitize_memory( $input['qtm_memory'] );
         }
 
         return $out;
@@ -566,9 +651,39 @@ class Service_Conversation_Analyzer {
     }
 
     /** Return the first unanswered stop_when field, or null when ready to search. */
-    private static function next_required_question( $type_def, $known, $templates ) {
-        $required = $type_def['stop_when'] ?? [];
-        foreach ( (array) $required as $key ) {
+    private static function next_required_question( $type_def, $known, $templates, $memory = [] ) {
+        $meta = self::next_required_question_meta( $type_def, $known, $templates, $memory );
+        return is_array( $meta ) ? $meta['ask'] : null;
+    }
+
+    /**
+     * Structured next-question selector honoring enabled flags, declined keys,
+     * generic `depends_on` conditions, `stop_when`, and legacy beauty/budget rules.
+     */
+    public static function next_required_question_meta( $type_def, $known, $templates, $memory = [] ) {
+        $questions = (array) ( $type_def['critical_questions'] ?? [] );
+        $q_by_key  = [];
+        foreach ( $questions as $q ) {
+            if ( ! empty( $q['key'] ) ) {
+                $q_by_key[ $q['key'] ] = $q;
+            }
+        }
+
+        $candidate_keys = (array) ( $type_def['stop_when'] ?? [] );
+        // Include enabled conditional child questions whose parent condition became active.
+        foreach ( $questions as $q ) {
+            $k = $q['key'] ?? '';
+            if ( '' === $k ) continue;
+            if ( empty( $candidate_keys ) ) {
+                if ( ! isset( $q['required'] ) || ! empty( $q['required'] ) ) {
+                    $candidate_keys[] = $k;
+                }
+            } elseif ( ! empty( $q['depends_on'] ) && ! in_array( $k, $candidate_keys, true ) ) {
+                $candidate_keys[] = $k;
+            }
+        }
+
+        foreach ( $candidate_keys as $key ) {
             if ( $key === 'budget' || $key === 'size' ) continue;
             if ( $key === 'type' && ! empty( $known['brand'] ) ) continue;
             $need = (string) ( $known['need'] ?? '' );
@@ -577,15 +692,53 @@ class Service_Conversation_Analyzer {
             if ( $need === 'مكياج' && in_array( $key, [ 'purpose', 'skin_type', 'hair_type' ], true ) ) continue;
             if ( $need === 'شعر' && in_array( $key, [ 'purpose', 'skin_type', 'skin_tone' ], true ) ) continue;
             if ( $need === 'بشرة' && in_array( $key, [ 'skin_tone', 'hair_type' ], true ) ) continue;
-            $has_value = array_key_exists( $key, $known ) && $known[ $key ] !== '' && $known[ $key ] !== null;
-            if ( $has_value ) continue;
 
-            foreach ( $type_def['critical_questions'] ?? [] as $question ) {
-                if ( ( $question['key'] ?? '' ) !== $key ) continue;
-                if ( ( $question['type'] ?? '' ) === 'diplomatic_budget' ) continue;
-                if ( ( $question['key'] ?? '' ) === 'size' ) continue;
-                return self::one_question( (string) ( $question['ask'] ?? 'هل يمكنك توضيح هذه النقطة؟' ) );
+            if ( class_exists( 'SA_QTM_Memory_Layer' ) ) {
+                if ( SA_QTM_Memory_Layer::is_answered_or_declined( $key, $known, $memory ) ) {
+                    continue;
+                }
+            } else {
+                $has_value = array_key_exists( $key, $known ) && $known[ $key ] !== '' && $known[ $key ] !== null;
+                if ( $has_value ) continue;
             }
+
+            $question = $q_by_key[ $key ] ?? null;
+            if ( ! is_array( $question ) ) continue;
+            if ( array_key_exists( 'enabled', $question ) && ! $question['enabled'] ) continue;
+            if ( ( $question['type'] ?? '' ) === 'diplomatic_budget' ) continue;
+            if ( ( $question['key'] ?? '' ) === 'size' ) continue;
+
+            if ( ! empty( $question['depends_on'] ) && is_array( $question['depends_on'] ) && class_exists( 'SA_QTM_Memory_Layer' ) ) {
+                if ( ! SA_QTM_Memory_Layer::evaluate_depends_on( $question['depends_on'], $known ) ) {
+                    continue;
+                }
+            }
+
+            $ask = self::one_question( (string) ( $question['ask'] ?? 'هل يمكنك توضيح هذه النقطة؟' ) );
+            $quick_replies = [];
+            foreach ( (array) ( $question['options'] ?? [] ) as $opt ) {
+                if ( is_array( $opt ) ) {
+                    $label = trim( sanitize_text_field( (string) ( $opt['label'] ?? $opt['value'] ?? '' ) ) );
+                    $val   = trim( sanitize_text_field( (string) ( $opt['value'] ?? $label ) ) );
+                } else {
+                    $label = trim( sanitize_text_field( (string) $opt ) );
+                    $val   = $label;
+                }
+                if ( '' !== $val ) {
+                    $quick_replies[] = [ 'label' => $label, 'value' => $val ];
+                }
+            }
+
+            return [
+                'question_key'    => (string) $key,
+                'intent_key'      => (string) $key,
+                'ask'             => $ask,
+                'input_type'      => (string) ( $question['type'] ?? ( ! empty( $quick_replies ) ? 'single_select' : 'text' ) ),
+                'quick_replies'   => $quick_replies,
+                'allow_free_text' => true,
+                'required'        => isset( $question['required'] ) ? (bool) $question['required'] : true,
+                'is_dynamic'      => false,
+            ];
         }
         return null;
     }
@@ -727,13 +880,16 @@ PROMPT;
                 if ( ( $question['key'] ?? '' ) !== $k || $v === null ) continue;
 
                 if ( ! empty( $question['options'] ) && is_array( $question['options'] ) ) {
-                    $v = self::canonicalize_choice( $v, $question['options'] );
-                    if ( ! in_array( (string) $v, array_map( 'strval', $question['options'] ), true ) ) {
+                    $allowed_opts = array_map( function( $o ) {
+                        return is_array( $o ) ? (string) ( $o['value'] ?? $o['label'] ?? '' ) : (string) $o;
+                    }, $question['options'] );
+                    $v = self::canonicalize_choice( $v, $allowed_opts );
+                    if ( ! in_array( (string) $v, $allowed_opts, true ) ) {
                         continue 2;
                     }
                 }
 
-                if ( ( $question['type'] ?? '' ) === 'numeric' ) {
+                if ( in_array( ( $question['type'] ?? '' ), [ 'numeric', 'number' ], true ) ) {
                     if ( ! is_numeric( $v ) ) continue 2;
                     $number = (float) $v;
                     if ( isset( $question['min'] ) && $number < (float) $question['min'] ) continue 2;
@@ -806,15 +962,21 @@ PROMPT;
             if ( ! empty( $question['options'] ) && is_array( $question['options'] ) ) {
                 $best = null;
                 $best_len = 0;
+                $opt_values = array_map( function( $o ) {
+                    return is_array( $o ) ? (string) ( $o['value'] ?? $o['label'] ?? '' ) : (string) $o;
+                }, $question['options'] );
                 foreach ( $question['options'] as $opt ) {
-                    $canon = self::canonicalize_choice( $opt, $question['options'] );
-                    $on = self::normalize_ar( $canon );
-                    if ( $on === '' ) continue;
-                    $olen = function_exists( 'mb_strlen' ) ? mb_strlen( $on, 'UTF-8' ) : strlen( $on );
-                    $pos = function_exists( 'mb_strpos' ) ? mb_strpos( $norm, $on ) : strpos( $norm, $on );
-                    if ( $pos !== false && $olen >= $best_len ) {
-                        $best = $canon;
-                        $best_len = $olen;
+                    $raw_val   = is_array( $opt ) ? (string) ( $opt['value'] ?? $opt['label'] ?? '' ) : (string) $opt;
+                    $raw_label = is_array( $opt ) ? (string) ( $opt['label'] ?? $raw_val ) : (string) $opt;
+                    foreach ( [ $raw_label, $raw_val ] as $candidate_txt ) {
+                        $on = self::normalize_ar( $candidate_txt );
+                        if ( $on === '' ) continue;
+                        $olen = function_exists( 'mb_strlen' ) ? mb_strlen( $on, 'UTF-8' ) : strlen( $on );
+                        $pos = function_exists( 'mb_strpos' ) ? mb_strpos( $norm, $on ) : strpos( $norm, $on );
+                        if ( $pos !== false && $olen >= $best_len ) {
+                            $best = $raw_val;
+                            $best_len = $olen;
+                        }
                     }
                 }
                 $aliases = [
@@ -831,8 +993,8 @@ PROMPT;
                     $an = self::normalize_ar( $alias );
                     $pos = function_exists( 'mb_strpos' ) ? mb_strpos( $norm, $an ) : strpos( $norm, $an );
                     if ( $pos === false ) continue;
-                    $canon = self::canonicalize_choice( $mapped, $question['options'] );
-                    if ( in_array( (string) $canon, array_map( 'strval', $question['options'] ), true ) ) {
+                    $canon = self::canonicalize_choice( $mapped, $opt_values );
+                    if ( in_array( (string) $canon, $opt_values, true ) ) {
                         $alen = function_exists( 'mb_strlen' ) ? mb_strlen( $an, 'UTF-8' ) : strlen( $an );
                         if ( $alen >= $best_len ) {
                             $best = $canon;
@@ -844,7 +1006,7 @@ PROMPT;
                 continue;
             }
 
-            if ( ( $question['type'] ?? '' ) === 'numeric' ) {
+            if ( in_array( ( $question['type'] ?? '' ), [ 'numeric', 'number' ], true ) ) {
                 $digits = [
                     '٠'=>'0','١'=>'1','٢'=>'2','٣'=>'3','٤'=>'4','٥'=>'5','٦'=>'6','٧'=>'7','٨'=>'8','٩'=>'9',
                     '۰'=>'0','۱'=>'1','۲'=>'2','۳'=>'3','۴'=>'4','۵'=>'5','۶'=>'6','۷'=>'7','۸'=>'8','۹'=>'9',

@@ -55,14 +55,16 @@ class SA_Frontend {
             'sa-chat',
             'SA_CHAT_CONFIG',
             array(
-                'endpoint' => self::get_safe_url( rest_url( 'smart-advisor/v1/chat' ) ),
+                'endpoint'        => self::get_safe_url( rest_url( 'smart-advisor/v1/chat' ) ),
+                'answerEndpoint'  => self::get_safe_url( rest_url( 'smart-advisor/v1/chat/answer' ) ),
+                'clarifyEndpoint' => self::get_safe_url( rest_url( 'smart-advisor/v1/chat/clarify' ) ),
                 'projectsEndpoint' => is_user_logged_in() ? self::get_safe_url( rest_url( 'smart-advisor/v1/profile/projects' ) ) : '',
-                'session'  => self::get_safe_url( rest_url( 'smart-advisor/v1/session' ) ),
-                'nonce'    => wp_create_nonce( 'wp_rest' ),
-                'position' => $position,
-                'color'    => $color,
-                'assistantName' => sanitize_text_field( $cs['assistant_name'] ?? 'مساعد المتجر' ),
-                'welcomeMessage' => sanitize_text_field( $cs['welcome_message'] ?? '' ),
+                'session'         => self::get_safe_url( rest_url( 'smart-advisor/v1/session' ) ),
+                'nonce'           => wp_create_nonce( 'wp_rest' ),
+                'position'        => $position,
+                'color'           => $color,
+                'assistantName'   => sanitize_text_field( $cs['assistant_name'] ?? 'مساعد المتجر' ),
+                'welcomeMessage'  => sanitize_text_field( $cs['welcome_message'] ?? '' ),
             )
         );
         wp_add_inline_style( 'sa-chat', ':root{--sa-color:' . esc_attr( $color ) . ';}' );

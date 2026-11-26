@@ -674,9 +674,19 @@ class SA_WhatsApp_Reply {
 
                 $cat_result = SA_Category_Intent_Service::process_turn( $message, $active_context, $effective_config );
                 if ( is_array( $cat_result ) && ! empty( $cat_result['handled'] ) ) {
-                    $raw_reply      = (string) ( $cat_result['reply'] ?? '' );
+                    $raw_reply       = (string) ( $cat_result['reply'] ?? '' );
                     $formatted_reply = self::format_for_whatsapp( $raw_reply );
-                    $next_active    = is_array( $cat_result['active_context'] ?? null ) ? $cat_result['active_context'] : $active_context;
+                    $next_active     = is_array( $cat_result['active_context'] ?? null ) ? $cat_result['active_context'] : $active_context;
+
+                    $cat_question = ( ! empty( $cat_result['clarification_needed'] ) && ! empty( $cat_result['candidates'] ) && class_exists( 'SA_QTM_Channel_Adapter' ) )
+                        ? SA_QTM_Channel_Adapter::build_clarification_question_from_candidates( (array) $cat_result['candidates'], $formatted_reply )
+                        : null;
+                    $cat_interactive = null;
+                    if ( is_array( $cat_question ) && class_exists( 'SA_QTM_Channel_Adapter' ) ) {
+                        $wa_cat_fmt = SA_QTM_Channel_Adapter::format_question_for_whatsapp( $formatted_reply, $cat_question );
+                        $formatted_reply = self::format_for_whatsapp( $wa_cat_fmt['text'] );
+                        $cat_interactive = $wa_cat_fmt['whatsapp_interactive'];
+                    }
 
                     if ( $config['memory_minutes'] > 0 ) {
                         $last_ctx_msg_id = is_array( $context ) ? (string) ( $context['last_message_id'] ?? '' ) : '';
@@ -728,6 +738,8 @@ class SA_WhatsApp_Reply {
                         'category_path'          => $cat_result['category_path'] ?? null,
                         'category_level'         => (int) ( $cat_result['category_level'] ?? 0 ),
                         'clarification_needed'   => ! empty( $cat_result['clarification_needed'] ),
+                        'question'               => $cat_question,
+                        'whatsapp_interactive'   => $cat_interactive,
                         'matched_via_synonym'    => ! empty( $cat_result['matched_via_synonym'] ),
                         'fallback_to_parent'     => ! empty( $cat_result['fallback_to_parent'] ),
                         'product_not_found'      => ! empty( $cat_result['product_not_found'] ),
@@ -758,6 +770,23 @@ class SA_WhatsApp_Reply {
                         $payload['suggested_reply']                = $formatted_reply;
                         $payload['reply_deferred_to_orchestrator'] = true;
                     }
+                    if ( class_exists( 'SA_QTM_Channel_Adapter' ) ) {
+                        $payload = SA_QTM_Channel_Adapter::decorate_payload( $payload, [
+                            'request_id'      => $trace_id,
+                            'idempotency_key' => $inbox_key,
+                            'conversation_id' => SA_QTM_Channel_Adapter::opaque_conversation_id( $sender ),
+                            'context_out'     => [
+                                'type'  => $next_active['product_type'] ?? null,
+                                'known' => is_array( $next_active['filters'] ?? null ) ? $next_active['filters'] : [],
+                            ],
+                            'state_out'       => $conversation_state,
+                            'extra'           => [
+                                'category_id'  => $cat_result['category_id'] ?? null,
+                                'category_url' => $cat_result['category_url'] ?? null,
+                                'question'     => $cat_question,
+                            ],
+                        ] );
+                    }
                     return $finish_complete( $payload, 200 );
                 }
             }
@@ -765,6 +794,9 @@ class SA_WhatsApp_Reply {
 
             $trace_steps[] = 'intent_analyzed';
             $trace_stage = 'intent_analyzed';
+            if ( class_exists( 'SA_QTM_Channel_Adapter' ) && empty( $known_context['session_id'] ) ) {
+                $known_context['session_id'] = SA_QTM_Channel_Adapter::opaque_conversation_id( $sender );
+            }
             $analysis = Service_Conversation_Analyzer::analyze( $message, $history, $known_context, $conversation_state );
 
             if ( ! empty( $analysis['error'] ) ) {
@@ -794,6 +826,8 @@ class SA_WhatsApp_Reply {
             $legacy_status = 'ok';
             $legacy_error_code = '';
             $legacy_error = '';
+            $wa_question = null;
+            $wa_interactive = null;
 
             if ( 'offers' === $action ) {
                 $legacy_intent = 'OFFERS';
@@ -879,6 +913,12 @@ class SA_WhatsApp_Reply {
                 }
             } elseif ( 'ask' === $action ) {
                 $reply = $analysis['question_text'] ?: self::render_template( 'ask_clarification', [], 'هل يمكنك توضيح طلبك؟' );
+                if ( class_exists( 'SA_QTM_Channel_Adapter' ) ) {
+                    $wa_question = SA_QTM_Channel_Adapter::build_question_payload( $analysis['question_meta'] ?? [], $reply );
+                    $wa_q_fmt = SA_QTM_Channel_Adapter::format_question_for_whatsapp( $reply, $wa_question );
+                    $reply = $wa_q_fmt['text'];
+                    $wa_interactive = $wa_q_fmt['whatsapp_interactive'];
+                }
             } else {
                 $legacy_intent = 'PRODUCT_SEARCH';
                 if ( empty( $config['skills']['product_search'] ) || ! self::global_skill_enabled( 'product_search' ) ) {
@@ -993,6 +1033,12 @@ class SA_WhatsApp_Reply {
                 'intent'     => $legacy_intent,
                 'products'   => $legacy_products,
             ];
+            if ( null !== $wa_question ) {
+                $final_payload['question'] = $wa_question;
+            }
+            if ( null !== $wa_interactive ) {
+                $final_payload['whatsapp_interactive'] = $wa_interactive;
+            }
             if ( '' !== $legacy_error_code ) {
                 $final_payload['error_code'] = $legacy_error_code;
             }
@@ -1002,6 +1048,24 @@ class SA_WhatsApp_Reply {
             if ( $orchestrator_mode ) {
                 $final_payload['suggested_reply']                = $final_reply;
                 $final_payload['reply_deferred_to_orchestrator'] = true;
+            }
+            if ( class_exists( 'SA_QTM_Channel_Adapter' ) ) {
+                $memory_type  = $analysis['type'] ?? ( $known_context['type'] ?? null );
+                $memory_known = is_array( $analysis['known'] ?? null ) ? $analysis['known'] : ( is_array( $known_context['known'] ?? null ) ? $known_context['known'] : [] );
+                $final_payload = SA_QTM_Channel_Adapter::decorate_payload( $final_payload, [
+                    'request_id'      => $trace_id,
+                    'idempotency_key' => $inbox_key,
+                    'conversation_id' => SA_QTM_Channel_Adapter::opaque_conversation_id( $sender ),
+                    'context_out'     => [ 'type' => $memory_type, 'known' => $memory_known ],
+                    'state_out'       => $analysis['conversation_state'] ?? $conversation_state,
+                    'extra'           => [
+                        'question'        => $wa_question,
+                        'question_meta'   => $analysis['question_meta'] ?? null,
+                        'question_source' => $analysis['question_source'] ?? null,
+                        'memory'          => $analysis['memory'] ?? [],
+                        'sort_override'   => $analysis['sort_override'] ?? '',
+                    ],
+                ] );
             }
             return $finish_complete( $final_payload, 200 );
         } catch ( Throwable $e ) {

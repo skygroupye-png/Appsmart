@@ -237,6 +237,8 @@ class SA_AutoMate_Integration {
             'active_context_sync'     => true,
             'reply_quality_grounding' => true,
             'quality_telemetry'       => true,
+            'qtm_api_version'         => '1.1',
+            'structured_questions'    => true,
             // Descriptive metadata:
             'conversation_owner'      => 'automate_ai',
             'live_history_storage'    => false,
@@ -542,7 +544,10 @@ class SA_AutoMate_Integration {
                                     ? 'هذه بيانات منتجات موثوقة (حتى 3 منتجات بروابطها). أرسل أسماء وروابط جميع المنتجات المؤكدة المعروضة (حتى 3 روابط منتجات) مع رابط التصنيف الموثوق إن وُجد دون اختصار أو اختراع روابط، وصغ الرد النهائي في AutoMate AI.'
                                     : 'هذه بيانات متجر موثوقة. لا تخترع حقائق أو أسعاراً أو روابط غير موجودة، وصغ الرد النهائي في AutoMate AI.' ) ) ) );
 
-                return self::respond( [
+                $cat_question = ( ! empty( $cat_res['clarification_needed'] ) && ! empty( $cat_res['candidates'] ) && class_exists( 'SA_QTM_Channel_Adapter' ) )
+                    ? SA_QTM_Channel_Adapter::build_clarification_question_from_candidates( (array) $cat_res['candidates'], (string) ( $cat_res['reply'] ?? '' ) )
+                    : null;
+                $knowledge_payload = [
                     'ok'                     => true,
                     'source'                 => 'smart_advisor_woocommerce',
                     'store_name'             => $store_name,
@@ -552,6 +557,7 @@ class SA_AutoMate_Integration {
                     'categories'             => $categories,
                     'candidate_categories'   => (array) ( $cat_res['candidates'] ?? [] ),
                     'clarification_needed'   => ! empty( $cat_res['clarification_needed'] ),
+                    'question'               => $cat_question,
                     'matched_via_synonym'    => ! empty( $cat_res['matched_via_synonym'] ),
                     'fallback_to_parent'     => ! empty( $cat_res['fallback_to_parent'] ),
                     'product_not_found'      => $is_product_not_found,
@@ -588,7 +594,22 @@ class SA_AutoMate_Integration {
                     'has_verified_data'      => ! empty( $categories ) || ! empty( $items ) || ! empty( $cat_res['clarification_needed'] ),
                     'suggested_reply'        => (string) ( $cat_res['reply'] ?? '' ),
                     'instruction'            => $instruction,
-                ], 200 );
+                ];
+                if ( class_exists( 'SA_QTM_Channel_Adapter' ) ) {
+                    $knowledge_payload = SA_QTM_Channel_Adapter::decorate_payload( $knowledge_payload, [
+                        'conversation_id' => SA_QTM_Channel_Adapter::opaque_conversation_id( (string) $request->get_param( 'customer_key' ) ),
+                        'context_out'     => [
+                            'type'  => $cat_res['product_type'] ?? null,
+                            'known' => is_array( $cat_res['filters'] ?? null ) ? $cat_res['filters'] : [],
+                        ],
+                        'extra'           => [
+                            'category_id'  => $cat_res['category_id'] ?? null,
+                            'category_url' => $cat_res['category_url'] ?? null,
+                            'question'     => $cat_question,
+                        ],
+                    ] );
+                }
+                return self::respond( $knowledge_payload, 200 );
             }
         }
 
@@ -613,7 +634,7 @@ class SA_AutoMate_Integration {
         $summary = self::build_knowledge_summary( $intent, $facts, $products );
         $has_verified = ! empty( $facts ) || ! empty( $products );
 
-        return self::respond( self::attach_diag( $request, [
+        $fallback_payload = self::attach_diag( $request, [
             'ok'                => true,
             'source'            => 'smart_advisor_woocommerce',
             'store_name'        => $store_name,
@@ -626,7 +647,17 @@ class SA_AutoMate_Integration {
             'products'          => $products,
             'has_verified_data' => $has_verified,
             'instruction'       => 'هذه بيانات متجر موثوقة. لا تخترع حقائق أو أسعاراً غير موجودة، وصغ الرد النهائي في AutoMate AI.',
-        ], 'sa_knowledge', '/wp-json/smart-advisor/v1/whatsapp/assistant/knowledge', 'context_memory_loaded', 200 ), 200 );
+        ], 'sa_knowledge', '/wp-json/smart-advisor/v1/whatsapp/assistant/knowledge', 'context_memory_loaded', 200 );
+        if ( class_exists( 'SA_QTM_Channel_Adapter' ) ) {
+            $fallback_payload = SA_QTM_Channel_Adapter::decorate_payload( $fallback_payload, [
+                'conversation_id' => SA_QTM_Channel_Adapter::opaque_conversation_id( (string) $request->get_param( 'customer_key' ) ),
+                'context_out'     => [
+                    'type'  => $incoming_ctx['product_type'] ?? null,
+                    'known' => is_array( $incoming_ctx['filters'] ?? null ) ? $incoming_ctx['filters'] : [],
+                ],
+            ] );
+        }
+        return self::respond( $fallback_payload, 200 );
     }
 
     // -------------------------------------------------------------------------

@@ -39,6 +39,16 @@ $mba_files = [
     'services/class-whatsapp-registration.php',
     'services/class-smart-search.php',
     'services/class-customer-database.php',
+    'services/class-qtm-database.php',
+    'services/class-qtm-repository.php',
+    'services/class-qtm-woocommerce-reader.php',
+    'services/class-qtm-ai-generator.php',
+    'services/class-qtm-memory-layer.php',
+    'services/class-qtm-dynamic-engine.php',
+    'services/class-qtm-learning-service.php',
+    'services/class-qtm-simulator.php',
+    'services/class-qtm-portability.php',
+    'services/class-qtm-channel-adapter.php',
     'services/class-customer-profile.php',
     'services/class-customer-intelligence.php',
     'services/class-customer-behavior.php',
@@ -46,6 +56,8 @@ $mba_files = [
     'services/class-project-progress.php',
     'services/class-kitchen-cart.php',
     'core/class-chat-controller.php',
+    'core/class-qtm-rest-controller.php',
+    'core/class-qtm-admin.php',
     'core/class-frontend.php',
 ];
 
@@ -60,6 +72,7 @@ foreach ( $mba_files as $relative ) {
 
 function sa_smart_advisor_activate() {
     SA_Customer_Database::install();
+    if ( class_exists( 'SA_QTM_Database' ) ) SA_QTM_Database::install();
     add_rewrite_endpoint( 'smart-advisor-profile', EP_ROOT | EP_PAGES );
     flush_rewrite_rules();
     if ( ! wp_next_scheduled( 'sa_refresh_customer_prefs' ) ) {
@@ -75,6 +88,7 @@ register_deactivation_hook( __FILE__, 'sa_smart_advisor_deactivate' );
 
 add_action( 'plugins_loaded', function() {
     if ( class_exists( 'SA_Customer_Database' ) ) SA_Customer_Database::maybe_upgrade();
+    if ( class_exists( 'SA_QTM_Database' ) ) SA_QTM_Database::maybe_upgrade();
     if ( class_exists( 'SA_Customer_Profile' ) ) SA_Customer_Profile::init();
     if ( class_exists( 'SA_Customer_Intelligence' ) ) SA_Customer_Intelligence::init();
     if ( class_exists( 'SA_Customer_Behavior' ) ) SA_Customer_Behavior::init();
@@ -97,12 +111,18 @@ add_action( 'plugins_loaded', function() {
     if ( class_exists( 'SA_WhatsApp_Magic_Link' ) ) SA_WhatsApp_Magic_Link::init();
     if ( class_exists( 'SA_WhatsApp_Registration' ) ) SA_WhatsApp_Registration::init();
     if ( class_exists( 'SA_Advisor_Skills' ) ) SA_Advisor_Skills::init();
+    if ( class_exists( 'SA_QTM_WooCommerce_Reader' ) ) SA_QTM_WooCommerce_Reader::init();
     if ( class_exists( 'Core_Chat_Controller' ) ) Core_Chat_Controller::init();
+    if ( class_exists( 'SA_QTM_REST_Controller' ) ) SA_QTM_REST_Controller::init();
+    if ( class_exists( 'SA_QTM_Admin' ) ) SA_QTM_Admin::init();
     if ( class_exists( 'SA_Frontend' ) ) SA_Frontend::init();
 }, 10 );
 
 add_action( 'sa_refresh_customer_prefs', function() {
     if ( class_exists( 'SA_WhatsApp_Inbox' ) ) {
         SA_WhatsApp_Inbox::purge_old_records();
+    }
+    if ( class_exists( 'SA_QTM_Database' ) ) {
+        SA_QTM_Database::purge_expired_suggestion_sessions();
     }
 }, 20 );

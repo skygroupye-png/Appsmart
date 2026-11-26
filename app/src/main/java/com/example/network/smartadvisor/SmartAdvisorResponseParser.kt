@@ -39,7 +39,10 @@ object SmartAdvisorResponseParser {
         val productNotFound: Boolean = false,
         val exactProductMatched: Boolean = false,
         val requestedProductName: String = "",
-        val categoryCard: CategoryCardPayload? = null
+        val categoryCard: CategoryCardPayload? = null,
+        val apiVersion: String = "",
+        val serverResponseType: String = "",
+        val structuredQuestion: SmartAdvisorClient.SaStructuredQuestion? = null
     )
 
     private val json = Json { ignoreUnknownKeys = true }
@@ -123,6 +126,17 @@ object SmartAdvisorResponseParser {
             str(dataObj["suggested_reply"]),
             directReply
         )
+        val apiVersion = firstNonBlank(
+            str(root["api_version"]),
+            str(dataObj["api_version"])
+        )
+        val serverResponseType = firstNonBlank(
+            str(root["response_type"]),
+            str(dataObj["response_type"])
+        )
+        val structuredQuestion = parseStructuredQuestion(
+            (root["question"] as? JsonObject) ?: (dataObj["question"] as? JsonObject)
+        )
 
         return classifyPayload(
             intent = intent,
@@ -143,7 +157,10 @@ object SmartAdvisorResponseParser {
             exactProductMatched = exactProductMatched,
             requestedProductName = requestedProductName,
             categoryCard = parsedCategoryCard,
-            categoryImage = categoryImage
+            categoryImage = categoryImage,
+            apiVersion = apiVersion,
+            serverResponseType = serverResponseType,
+            structuredQuestion = structuredQuestion
         )
     }
 
@@ -165,7 +182,10 @@ object SmartAdvisorResponseParser {
         exactProductMatched: Boolean = false,
         requestedProductName: String = "",
         categoryCard: CategoryCardPayload? = null,
-        categoryImage: String? = null
+        categoryImage: String? = null,
+        apiVersion: String = "",
+        serverResponseType: String = "",
+        structuredQuestion: SmartAdvisorClient.SaStructuredQuestion? = null
     ): ParsedPayload {
         val arr = runCatching {
             if (itemsJson.isBlank()) null else json.parseToJsonElement(itemsJson) as? JsonArray
@@ -194,7 +214,10 @@ object SmartAdvisorResponseParser {
             exactProductMatched = exactProductMatched,
             requestedProductName = requestedProductName,
             categoryCard = categoryCard,
-            categoryImage = categoryImage
+            categoryImage = categoryImage,
+            apiVersion = apiVersion,
+            serverResponseType = serverResponseType,
+            structuredQuestion = structuredQuestion
         )
     }
 
@@ -217,7 +240,10 @@ object SmartAdvisorResponseParser {
         exactProductMatched: Boolean = false,
         requestedProductName: String = "",
         categoryCard: CategoryCardPayload? = null,
-        categoryImage: String? = null
+        categoryImage: String? = null,
+        apiVersion: String = "",
+        serverResponseType: String = "",
+        structuredQuestion: SmartAdvisorClient.SaStructuredQuestion? = null
     ): ParsedPayload {
         val normalizedIntent = intent.trim().uppercase()
         val resolvedCardImage = categoryCard?.imageUrl?.takeIf { ProductMessage.isValidProductImageUrl(it) }
@@ -274,7 +300,10 @@ object SmartAdvisorResponseParser {
                 productNotFound = productNotFound,
                 exactProductMatched = exactProductMatched,
                 requestedProductName = requestedProductName,
-                categoryCard = effectiveCategoryCard
+                categoryCard = effectiveCategoryCard,
+                apiVersion = apiVersion,
+                serverResponseType = serverResponseType,
+                structuredQuestion = structuredQuestion
             )
         }
 
@@ -299,7 +328,10 @@ object SmartAdvisorResponseParser {
                 productNotFound = productNotFound,
                 exactProductMatched = exactProductMatched,
                 requestedProductName = requestedProductName,
-                categoryCard = effectiveCategoryCard
+                categoryCard = effectiveCategoryCard,
+                apiVersion = apiVersion,
+                serverResponseType = serverResponseType,
+                structuredQuestion = structuredQuestion
             )
         }
 
@@ -326,7 +358,10 @@ object SmartAdvisorResponseParser {
                     clarificationNeeded = clarificationNeeded,
                     productNotFound = false,
                     exactProductMatched = exactProductMatched,
-                    requestedProductName = requestedProductName
+                    requestedProductName = requestedProductName,
+                    apiVersion = apiVersion,
+                    serverResponseType = serverResponseType,
+                    structuredQuestion = structuredQuestion
                 )
             }
         }
@@ -354,7 +389,10 @@ object SmartAdvisorResponseParser {
                     clarificationNeeded = clarificationNeeded,
                     productNotFound = false,
                     exactProductMatched = exactProductMatched,
-                    requestedProductName = requestedProductName
+                    requestedProductName = requestedProductName,
+                    apiVersion = apiVersion,
+                    serverResponseType = serverResponseType,
+                    structuredQuestion = structuredQuestion
                 )
             }
             val textFallback = replyText.ifBlank { single.buildTextFallbackReply() }
@@ -376,7 +414,10 @@ object SmartAdvisorResponseParser {
                 clarificationNeeded = clarificationNeeded,
                 productNotFound = false,
                 exactProductMatched = exactProductMatched,
-                requestedProductName = requestedProductName
+                requestedProductName = requestedProductName,
+                apiVersion = apiVersion,
+                serverResponseType = serverResponseType,
+                structuredQuestion = structuredQuestion
             )
         }
 
@@ -402,7 +443,10 @@ object SmartAdvisorResponseParser {
                 productNotFound = productNotFound,
                 exactProductMatched = exactProductMatched,
                 requestedProductName = requestedProductName,
-                categoryCard = effectiveCategoryCard
+                categoryCard = effectiveCategoryCard,
+                apiVersion = apiVersion,
+                serverResponseType = serverResponseType,
+                structuredQuestion = structuredQuestion
             )
         }
 
@@ -426,7 +470,10 @@ object SmartAdvisorResponseParser {
             productNotFound = productNotFound,
             exactProductMatched = exactProductMatched,
             requestedProductName = requestedProductName,
-            categoryCard = effectiveCategoryCard
+            categoryCard = effectiveCategoryCard,
+            apiVersion = apiVersion,
+            serverResponseType = serverResponseType,
+            structuredQuestion = structuredQuestion
         )
     }
 
@@ -512,6 +559,39 @@ object SmartAdvisorResponseParser {
             imageUrl = image,
             productCount = count.coerceAtLeast(0),
             ctaLabel = ProductMessage.normalizeInlineText(ctaLabel)
+        )
+    }
+
+    fun parseStructuredQuestion(obj: JsonObject?): SmartAdvisorClient.SaStructuredQuestion? {
+        if (obj == null) return null
+        val questionKey = firstNonBlank(str(obj["question_key"]), str(obj["key"]))
+        if (questionKey.isBlank()) return null
+        val intentKey = firstNonBlank(str(obj["intent_key"]), questionKey)
+        val ask = str(obj["ask"])
+        val rawInputType = firstNonBlank(str(obj["input_type"]), str(obj["type"]), "text")
+        val quickReplies = (obj["quick_replies"] as? JsonArray)?.mapNotNull { el ->
+            when (el) {
+                is JsonObject -> {
+                    val v = firstNonBlank(str(el["value"]), str(el["label"]))
+                    val l = firstNonBlank(str(el["label"]), v)
+                    if (v.isBlank() && l.isBlank()) null else SmartAdvisorClient.SaQuickReply(v, l)
+                }
+                else -> {
+                    val s = str(el)
+                    if (s.isBlank()) null else SmartAdvisorClient.SaQuickReply(s, s)
+                }
+            }
+        }.orEmpty()
+
+        return SmartAdvisorClient.SaStructuredQuestion(
+            questionKey = questionKey,
+            intentKey = intentKey,
+            ask = ask,
+            inputType = rawInputType,
+            quickReplies = quickReplies,
+            allowFreeText = obj["allow_free_text"]?.jsonPrimitive?.booleanOrNull ?: true,
+            required = obj["required"]?.jsonPrimitive?.booleanOrNull ?: true,
+            isDynamic = obj["is_dynamic"]?.jsonPrimitive?.booleanOrNull == true
         )
     }
 

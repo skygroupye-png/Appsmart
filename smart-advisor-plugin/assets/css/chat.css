@@ -219,3 +219,37 @@
     border-left: 1px solid #f0f0f0 !important;
     flex-shrink: 0 !important;
 }
+
+/* QTM v1.1 Quick Replies */
+#sa-panel .sa-quick-replies {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+    align-self: flex-end;
+    max-width: 94%;
+    margin-top: 2px;
+    margin-bottom: 4px;
+}
+#sa-panel .sa-quick-reply-btn {
+    min-height: 36px;
+    padding: 6px 12px;
+    border-radius: 999px;
+    border: 1px solid var(--sa-color, #e91e63);
+    background: #fff;
+    color: var(--sa-color, #e91e63);
+    font-size: 12px;
+    font-weight: 600;
+    line-height: 1.3;
+    cursor: pointer;
+    transition: background-color .15s ease, color .15s ease, transform .1s ease;
+}
+#sa-panel .sa-quick-reply-btn:hover,
+#sa-panel .sa-quick-reply-btn:focus-visible {
+    background: var(--sa-color, #e91e63);
+    color: #fff;
+    outline: 2px solid #222;
+    outline-offset: 2px;
+}
+#sa-panel .sa-quick-reply-btn:active {
+    transform: scale(0.97);
+}
