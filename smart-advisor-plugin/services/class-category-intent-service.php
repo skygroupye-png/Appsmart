@@ -2861,7 +2861,7 @@ class SA_Category_Intent_Service {
             'url'           => $url,
             'image'         => $image,
             'product_count' => $prod_count,
-            'cta_label'     => 'تصفح التصنيف',
+            'cta_label'     => 'عرض التصنيف',
         ];
     }
 

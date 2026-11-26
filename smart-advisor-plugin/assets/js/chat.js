@@ -186,72 +186,187 @@
         return saveWishlist(list);
     }
 
-    function addCategoryCard(cardData) {
+    function createStoreCard(spec) {
+        var isCategory = spec && spec.cardType === 'category';
+        var item = isCategory ? (spec.category || {}) : (spec.product || {});
+        var viewMode = (spec && spec.viewMode) || 'cards';
+
+        var card = document.createElement('div');
+        card.className = 'sa-card' + (isCategory ? ' sa-card-category' : (viewMode === 'list' ? ' sa-card-compact' : ''));
+
+        var itemTitle = String(isCategory ? (item.title || item.name || '') : (item.name || ''));
+        var itemURL = safeURL(item.url);
+        var mediaTarget = card;
+        if (itemURL) {
+            var link = document.createElement('a');
+            link.href = itemURL;
+            link.style.cssText = 'display:block;color:inherit;text-decoration:none;';
+            card.appendChild(link);
+            mediaTarget = link;
+        }
+
+        var imageURL = safeURL(item.image);
+        if (imageURL) {
+            var img = document.createElement('img');
+            img.src = imageURL;
+            img.loading = 'lazy';
+            img.alt = itemTitle;
+            img.decoding = 'async';
+            mediaTarget.appendChild(img);
+        } else if (isCategory) {
+            var placeholderMedia = document.createElement('div');
+            placeholderMedia.className = 'sa-card-media-fallback';
+            placeholderMedia.setAttribute('aria-hidden', 'true');
+            placeholderMedia.textContent = '📂';
+            mediaTarget.appendChild(placeholderMedia);
+        }
+
+        var info = document.createElement('div');
+        info.className = 'sa-card-info';
+
+        if (isCategory) {
+            var catBadge = document.createElement('div');
+            catBadge.className = 'sa-card-badge';
+            catBadge.textContent = spec.productNotFound ? 'التصنيف ذو الصلة' : 'بطاقة التصنيف';
+            info.appendChild(catBadge);
+        }
+
+        var nameEl = document.createElement('div');
+        nameEl.className = 'sa-card-name';
+        nameEl.textContent = itemTitle;
+        info.appendChild(nameEl);
+
+        if (isCategory) {
+            if (item.subtitle && String(item.subtitle) !== itemTitle) {
+                var subEl = document.createElement('div');
+                subEl.className = 'sa-card-brand';
+                subEl.textContent = String(item.subtitle);
+                info.appendChild(subEl);
+            }
+            var countVal = (typeof item.product_count === 'number' && item.product_count > 0) ? item.product_count : 0;
+            var countEl = document.createElement('div');
+            countEl.className = 'sa-card-price';
+            countEl.textContent = countVal > 0 ? (countVal + ' منتج متاح في القسم') : 'قسم متاح في المتجر';
+            info.appendChild(countEl);
+        } else {
+            if (item.is_alternative) {
+                var alternative = document.createElement('div');
+                alternative.className = 'sa-card-alternative';
+                alternative.textContent = 'بديل متاح' + (Array.isArray(item.alternative_reasons) && item.alternative_reasons.length ? ' · ' + item.alternative_reasons.join(' · ') : '');
+                info.appendChild(alternative);
+            }
+            if (item.brand && viewMode !== 'list') {
+                var brand = document.createElement('div');
+                brand.className = 'sa-card-brand';
+                brand.textContent = 'العلامة التجارية: ' + String(item.brand);
+                info.appendChild(brand);
+            }
+            if (Array.isArray(item.attributes) && item.attributes.length && viewMode !== 'list') {
+                var attrs = document.createElement('div');
+                attrs.className = 'sa-card-attributes';
+                attrs.textContent = item.attributes.join(' · ');
+                info.appendChild(attrs);
+            }
+            if (typeof item.in_stock === 'boolean') {
+                var stock = document.createElement('div');
+                stock.className = 'sa-card-stock';
+                stock.textContent = item.in_stock ? 'متوفر' : 'غير متوفر';
+                info.appendChild(stock);
+            }
+            if (typeof item.average_rating === 'number' && item.average_rating > 0 && viewMode !== 'list') {
+                var rating = document.createElement('div');
+                rating.className = 'sa-card-rating';
+                rating.textContent = 'التقييم: ' + item.average_rating.toFixed(1) + (item.rating_count ? ' (' + item.rating_count + ')' : '');
+                info.appendChild(rating);
+            }
+            if (item.price) {
+                var price = document.createElement('div');
+                price.className = 'sa-card-price';
+                price.textContent = String(item.price);
+                info.appendChild(price);
+            }
+        }
+        mediaTarget.appendChild(info);
+
+        var actions = document.createElement('div');
+        actions.className = 'sa-card-actions';
+        if (isCategory) {
+            var rawCta = item.cta_label ? String(item.cta_label).trim() : '';
+            var ctaText = (rawCta && rawCta !== 'تصفح التصنيف') ? rawCta : 'عرض التصنيف';
+            var catBtn = document.createElement('a');
+            catBtn.className = 'sa-btn sa-btn-cart';
+            catBtn.href = itemURL || '#';
+            catBtn.textContent = ctaText;
+            actions.appendChild(catBtn);
+        } else {
+            var cartURL = safeURL(item.cart_url);
+            if (cartURL) {
+                var cart = document.createElement('a');
+                cart.className = 'sa-btn sa-btn-cart';
+                cart.href = cartURL;
+                cart.textContent = String(item.cart_label || 'أضف للسلة');
+                actions.appendChild(cart);
+            } else {
+                var unavailable = document.createElement('span');
+                unavailable.className = 'sa-btn sa-btn-cart';
+                unavailable.textContent = String(item.cart_label || 'الإضافة بعد التأكيد');
+                unavailable.style.background = '#eee';
+                unavailable.style.color = '#888';
+                actions.appendChild(unavailable);
+            }
+
+            var wish = document.createElement('button');
+            wish.className = 'sa-btn sa-btn-wish';
+            wish.type = 'button';
+            wish.dataset.productId = String(item.id);
+
+            var list = getWishlist();
+            var saved = list.some(function(w){ return String(w.id) === String(item.id); });
+            wish.classList.toggle('is-saved', saved);
+            wish.textContent = saved ? 'في رغباتي' : 'رغباتي';
+            wish.setAttribute('aria-pressed', saved ? 'true' : 'false');
+
+            wish.addEventListener('click', function(){
+                var current = getWishlist();
+                var exists = current.some(function(w){ return String(w.id) === String(item.id); });
+                if (exists) {
+                    removeFromWishlist(item.id);
+                    wish.classList.remove('is-saved');
+                    wish.textContent = 'رغباتي';
+                    wish.setAttribute('aria-pressed', 'false');
+                } else {
+                    var success = addToWishlist(item);
+                    if (!success) { addText('bot', 'تعذر إضافة المنتج. قد تكون قائمة الرغبات ممتلئة.'); return; }
+                    wish.classList.add('is-saved');
+                    wish.textContent = 'في رغباتي';
+                    wish.setAttribute('aria-pressed', 'true');
+                }
+            });
+
+            actions.appendChild(wish);
+        }
+        card.appendChild(actions);
+        return card;
+    }
+
+    function addCategoryCard(cardData, productNotFound) {
         if (!cardData || !cardData.title) return;
         var cardURL = safeURL(cardData.url);
         if (!cardURL) return;
 
-        var imageURL = safeURL(cardData.image);
-        var card = document.createElement('div');
-        card.className = imageURL ? 'sa-category-card has-image' : 'sa-category-card';
+        var container = document.createElement('div');
+        container.className = 'sa-products-container sa-category-container';
 
-        var link = document.createElement('a');
-        link.className = 'sa-category-card-link';
-        link.href = cardURL;
+        var wrap = document.createElement('div');
+        wrap.className = 'sa-products-wrapper sa-category-wrapper';
+        wrap.appendChild(createStoreCard({
+            cardType: 'category',
+            category: cardData,
+            productNotFound: !!productNotFound
+        }));
 
-        var badge = document.createElement('span');
-        badge.className = 'sa-category-card-badge';
-        badge.textContent = 'تصفح القسم';
-
-        if (imageURL) {
-            var media = document.createElement('div');
-            media.className = 'sa-category-card-media';
-
-            var img = document.createElement('img');
-            img.className = 'sa-category-card-img';
-            img.src = imageURL;
-            img.loading = 'lazy';
-            img.decoding = 'async';
-            img.alt = String(cardData.title);
-            media.appendChild(img);
-            media.appendChild(badge);
-            link.appendChild(media);
-        }
-
-        var body = document.createElement('div');
-        body.className = 'sa-category-card-body';
-
-        if (!imageURL) {
-            body.appendChild(badge);
-        }
-
-        var title = document.createElement('div');
-        title.className = 'sa-category-card-title';
-        title.textContent = String(cardData.title);
-        body.appendChild(title);
-
-        if (cardData.subtitle && String(cardData.subtitle) !== String(cardData.title)) {
-            var sub = document.createElement('div');
-            sub.className = 'sa-category-card-sub';
-            sub.textContent = String(cardData.subtitle);
-            body.appendChild(sub);
-        }
-
-        if (typeof cardData.product_count === 'number' && cardData.product_count > 0) {
-            var count = document.createElement('div');
-            count.className = 'sa-category-card-count';
-            count.textContent = cardData.product_count + ' منتج متوفر';
-            body.appendChild(count);
-        }
-
-        var cta = document.createElement('span');
-        cta.className = 'sa-category-card-cta';
-        cta.textContent = String(cardData.cta_label || 'تصفح التصنيف');
-        body.appendChild(cta);
-
-        link.appendChild(body);
-        card.appendChild(link);
-        msgs.appendChild(card);
+        container.appendChild(wrap);
+        msgs.appendChild(container);
         msgs.scrollTop = msgs.scrollHeight;
     }
 
@@ -285,75 +400,11 @@
             }
 
             items.forEach(function(p){
-                var card = document.createElement('div');
-                card.className = viewMode === 'list' ? 'sa-card sa-card-compact' : 'sa-card';
-                var productURL = safeURL(p.url);
-                var mediaTarget = card;
-                if (productURL) {
-                    var link = document.createElement('a');
-                    link.href = productURL;
-                    link.style.cssText = 'display:block;color:inherit;text-decoration:none;';
-                    card.appendChild(link);
-                    mediaTarget = link;
-                }
-                var imageURL = safeURL(p.image);
-                if (imageURL) {
-                    var img = document.createElement('img'); img.src = imageURL; img.loading = 'lazy'; img.alt = String(p.name); img.decoding = 'async';
-                    mediaTarget.appendChild(img);
-                }
-                var info = document.createElement('div'); info.className = 'sa-card-info';
-                var name = document.createElement('div'); name.className = 'sa-card-name'; name.textContent = String(p.name);
-                info.appendChild(name);
-                if (p.is_alternative) {
-                    var alternative = document.createElement('div'); alternative.className = 'sa-card-alternative';
-                    alternative.textContent = 'بديل متاح' + (Array.isArray(p.alternative_reasons) && p.alternative_reasons.length ? ' · ' + p.alternative_reasons.join(' · ') : '');
-                    info.appendChild(alternative);
-                }
-                if (p.brand && viewMode !== 'list') { var brand = document.createElement('div'); brand.className = 'sa-card-brand'; brand.textContent = 'العلامة التجارية: ' + String(p.brand); info.appendChild(brand); }
-                if (Array.isArray(p.attributes) && p.attributes.length && viewMode !== 'list') { var attrs = document.createElement('div'); attrs.className = 'sa-card-attributes'; attrs.textContent = p.attributes.join(' · '); info.appendChild(attrs); }
-                if (typeof p.in_stock === 'boolean') { var stock = document.createElement('div'); stock.className = 'sa-card-stock'; stock.textContent = p.in_stock ? 'متوفر' : 'غير متوفر'; info.appendChild(stock); }
-                if (typeof p.average_rating === 'number' && p.average_rating > 0 && viewMode !== 'list') { var rating = document.createElement('div'); rating.className = 'sa-card-rating'; rating.textContent = 'التقييم: ' + p.average_rating.toFixed(1) + (p.rating_count ? ' (' + p.rating_count + ')' : ''); info.appendChild(rating); }
-                if (p.price) {
-                    var price = document.createElement('div'); price.className = 'sa-card-price'; price.textContent = String(p.price);
-                    info.appendChild(price);
-                }
-                mediaTarget.appendChild(info);
-
-                var actions = document.createElement('div'); actions.className = 'sa-card-actions';
-                var cartURL = safeURL(p.cart_url);
-                if (cartURL) {
-                    var cart = document.createElement('a'); cart.className = 'sa-btn sa-btn-cart'; cart.href = cartURL; cart.textContent = String(p.cart_label || 'أضف للسلة');
-                    actions.appendChild(cart);
-                } else {
-                    var unavailable = document.createElement('span'); unavailable.className = 'sa-btn sa-btn-cart'; unavailable.textContent = String(p.cart_label || 'الإضافة بعد التأكيد');
-                    unavailable.style.background = '#eee'; unavailable.style.color = '#888';
-                    actions.appendChild(unavailable);
-                }
-
-                var wish = document.createElement('button'); wish.className = 'sa-btn sa-btn-wish'; wish.type = 'button';
-                wish.dataset.productId = String(p.id);
-
-                var list = getWishlist();
-                var saved = list.some(function(item){ return String(item.id) === String(p.id); });
-                wish.classList.toggle('is-saved', saved);
-                wish.textContent = saved ? 'في رغباتي' : 'رغباتي';
-                wish.setAttribute('aria-pressed', saved ? 'true' : 'false');
-
-                wish.addEventListener('click', function(){
-                    var current = getWishlist();
-                    var exists = current.some(function(item){ return String(item.id) === String(p.id); });
-                    if (exists) {
-                        removeFromWishlist(p.id); wish.classList.remove('is-saved'); wish.textContent = 'رغباتي'; wish.setAttribute('aria-pressed', 'false');
-                    } else {
-                        var success = addToWishlist(p);
-                        if (!success) { addText('bot', 'تعذر إضافة المنتج. قد تكون قائمة الرغبات ممتلئة.'); return; }
-                        wish.classList.add('is-saved'); wish.textContent = 'في رغباتي'; wish.setAttribute('aria-pressed', 'true');
-                    }
-                });
-
-                actions.appendChild(wish);
-                card.appendChild(actions);
-                wrap.appendChild(card);
+                wrap.appendChild(createStoreCard({
+                    cardType: 'product',
+                    product: p,
+                    viewMode: viewMode
+                }));
             });
         }
 
@@ -523,17 +574,23 @@
             var reply = String(data.reply || 'لا يوجد رد');
             addText('bot', reply);
             var catCard = (data.category_card && typeof data.category_card === 'object') ? data.category_card : null;
-            if (!catCard && (data.intent === 'CATEGORY_BROWSE' || data.intent === 'CATEGORY_LINK') && data.category_url && data.category_name) {
+            if (!catCard && (data.intent === 'CATEGORY_BROWSE' || data.intent === 'CATEGORY_LINK' || data.product_not_found) && data.category_url && data.category_name) {
                 catCard = {
+                    type: 'category_card',
+                    category_id: data.category_id || 0,
                     title: data.category_name,
                     subtitle: data.category_path || data.parent_category_name || '',
                     url: data.category_url,
                     image: data.category_image || '',
-                    cta_label: 'تصفح التصنيف'
+                    product_count: typeof data.alternatives_count === 'number' ? data.alternatives_count : 0,
+                    cta_label: 'عرض التصنيف'
                 };
             }
-            if (catCard) addCategoryCard(catCard);
-            if (Array.isArray(data.products) && data.products.length) addProducts(data.products);
+            if (catCard) addCategoryCard(catCard, !!data.product_not_found);
+            var displayProducts = (Array.isArray(data.products) && data.products.length)
+                ? data.products
+                : (Array.isArray(data.alternatives) ? data.alternatives : []);
+            if (displayProducts.length) addProducts(displayProducts);
             addHistory(message, reply);
         })
         .catch(function(err){

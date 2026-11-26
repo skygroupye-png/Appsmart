@@ -347,8 +347,7 @@ class AutoReplyEngine internal constructor(
         var finalOutcome: ReplyDispatcher.SendOutcome? = null
 
         val isCategoryImageCard = decision.categoryCard?.canSendAsImage() == true &&
-            (decision.responseType == ResponseType.CATEGORY_LINK ||
-                (decision.productNotFound && decision.products.isEmpty()))
+            (decision.responseType == ResponseType.CATEGORY_LINK || decision.productNotFound)
 
         if (decision.responseType == ResponseType.PRODUCT_IMAGE &&
             decision.productMessage?.canSendAsImage() == true

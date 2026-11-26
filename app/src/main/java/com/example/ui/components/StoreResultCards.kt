@@ -13,7 +13,6 @@ import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -26,13 +25,11 @@ import androidx.compose.material.icons.automirrored.filled.ViewList
 import androidx.compose.material.icons.filled.Category
 import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.GridView
-import androidx.compose.material.icons.filled.Inventory2
 import androidx.compose.material.icons.filled.ShoppingBag
 import androidx.compose.material.icons.filled.TextSnippet
 import androidx.compose.material.icons.filled.WarningAmber
 import androidx.compose.material3.AssistChip
 import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -51,8 +48,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Brush
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.platform.testTag
@@ -62,6 +57,28 @@ import androidx.compose.ui.unit.dp
 import coil.compose.AsyncImage
 import com.example.engine.CategoryCardPayload
 import com.example.engine.ProductMessage
+
+enum class StoreCardType {
+    PRODUCT,
+    CATEGORY
+}
+
+private data class StoreCardSpec(
+    val type: StoreCardType,
+    val badgeText: String,
+    val title: String,
+    val highlightText: String? = null,
+    val descriptionText: String? = null,
+    val imageUrl: String? = null,
+    val actionUrl: String? = null,
+    val ctaLabel: String,
+    val copyContentDescription: String,
+    val fallbackCopyText: String? = null,
+    val cardTestTag: String,
+    val thumbnailTestTag: String? = null,
+    val openButtonTestTag: String,
+    val copyButtonTestTag: String
+)
 
 enum class AlternativeDisplayMode(val labelAr: String) {
     CARDS("بطاقات"),
@@ -75,14 +92,15 @@ enum class AlternativeSortMode(val labelAr: String) {
 }
 
 @Composable
-fun MatchedProductCard(
-    product: ProductMessage,
+private fun StoreShowcaseCard(
+    spec: StoreCardSpec,
     onCopyUrl: (String) -> Unit,
     modifier: Modifier = Modifier
 ) {
     val uriHandler = LocalUriHandler.current
-    val priceLine = remember(product.price, product.currency) {
-        ProductMessage.formatPriceLine(product.price, product.currency)
+    val fallbackIcon = when (spec.type) {
+        StoreCardType.PRODUCT -> Icons.Filled.ShoppingBag
+        StoreCardType.CATEGORY -> Icons.Filled.Category
     }
 
     Surface(
@@ -92,7 +110,7 @@ fun MatchedProductCard(
         border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.30f)),
         modifier = modifier
             .fillMaxWidth()
-            .testTag("matched_product_card")
+            .testTag(spec.cardTestTag)
     ) {
         Column(
             modifier = Modifier.padding(12.dp),
@@ -103,23 +121,29 @@ fun MatchedProductCard(
                 horizontalArrangement = Arrangement.spacedBy(12.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
+                val thumbModifier = Modifier
+                    .size(72.dp)
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.4f))
+                    .let { base ->
+                        val tag = spec.thumbnailTestTag
+                        if (tag != null) base.testTag(tag) else base
+                    }
+
                 Box(
-                    modifier = Modifier
-                        .size(72.dp)
-                        .clip(RoundedCornerShape(12.dp))
-                        .background(MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.4f)),
+                    modifier = thumbModifier,
                     contentAlignment = Alignment.Center
                 ) {
                     Icon(
-                        imageVector = Icons.Filled.ShoppingBag,
-                        contentDescription = null,
+                        imageVector = fallbackIcon,
+                        contentDescription = if (spec.imageUrl.isNullOrBlank()) spec.title else null,
                         tint = MaterialTheme.colorScheme.primary,
                         modifier = Modifier.size(28.dp)
                     )
-                    if (!product.imageUrl.isNullOrBlank()) {
+                    if (!spec.imageUrl.isNullOrBlank()) {
                         AsyncImage(
-                            model = product.imageUrl,
-                            contentDescription = product.productName,
+                            model = spec.imageUrl,
+                            contentDescription = spec.title,
                             contentScale = ContentScale.Crop,
                             modifier = Modifier
                                 .size(72.dp)
@@ -137,7 +161,7 @@ fun MatchedProductCard(
                         shape = RoundedCornerShape(50.dp)
                     ) {
                         Text(
-                            text = product.storeName.ifBlank { "بطاقة المنتج المتوفر" },
+                            text = spec.badgeText,
                             style = MaterialTheme.typography.labelSmall,
                             fontWeight = FontWeight.SemiBold,
                             color = MaterialTheme.colorScheme.onPrimaryContainer,
@@ -148,7 +172,7 @@ fun MatchedProductCard(
                     }
 
                     Text(
-                        text = BidiDisplayFormatter.isolateTokensInRtlText(product.productName),
+                        text = BidiDisplayFormatter.isolateTokensInRtlText(spec.title),
                         style = MaterialTheme.typography.titleSmall,
                         fontWeight = FontWeight.Bold,
                         color = MaterialTheme.colorScheme.onSurface,
@@ -156,9 +180,10 @@ fun MatchedProductCard(
                         overflow = TextOverflow.Ellipsis
                     )
 
-                    if (!priceLine.isNullOrBlank()) {
+                    val highlight = spec.highlightText?.takeIf { it.isNotBlank() }
+                    if (highlight != null) {
                         Text(
-                            text = BidiDisplayFormatter.isolateTokensInRtlText(priceLine),
+                            text = BidiDisplayFormatter.isolateTokensInRtlText(highlight),
                             style = MaterialTheme.typography.labelLarge,
                             fontWeight = FontWeight.Bold,
                             color = MaterialTheme.colorScheme.primary
@@ -167,9 +192,10 @@ fun MatchedProductCard(
                 }
             }
 
-            if (!product.shortDescription.isNullOrBlank()) {
+            val description = spec.descriptionText?.takeIf { it.isNotBlank() }
+            if (description != null) {
                 Text(
-                    text = BidiDisplayFormatter.isolateTokensInRtlText(product.shortDescription),
+                    text = BidiDisplayFormatter.isolateTokensInRtlText(description),
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     maxLines = 2,
@@ -177,7 +203,7 @@ fun MatchedProductCard(
                 )
             }
 
-            val url = product.productUrl?.takeIf { ProductMessage.isValidWebUrl(it) }
+            val url = spec.actionUrl?.takeIf { ProductMessage.isValidWebUrl(it) }
             if (url != null) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
@@ -189,7 +215,7 @@ fun MatchedProductCard(
                         modifier = Modifier
                             .weight(1f)
                             .minimumInteractiveComponentSize()
-                            .testTag("matched_product_open_button")
+                            .testTag(spec.openButtonTestTag)
                     ) {
                         Icon(
                             imageVector = Icons.AutoMirrored.Filled.OpenInNew,
@@ -197,25 +223,77 @@ fun MatchedProductCard(
                             modifier = Modifier.size(16.dp)
                         )
                         Spacer(modifier = Modifier.width(6.dp))
-                        Text("عرض المنتج", maxLines = 1)
+                        Text(
+                            text = spec.ctaLabel,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
                     }
                     OutlinedButton(
                         onClick = { onCopyUrl(url) },
                         contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
                         modifier = Modifier
                             .minimumInteractiveComponentSize()
-                            .testTag("matched_product_copy_button")
+                            .testTag(spec.copyButtonTestTag)
                     ) {
                         Icon(
                             imageVector = Icons.Filled.ContentCopy,
-                            contentDescription = "نسخ رابط المنتج",
+                            contentDescription = spec.copyContentDescription,
                             modifier = Modifier.size(16.dp)
                         )
                     }
                 }
+            } else if (!spec.fallbackCopyText.isNullOrBlank()) {
+                OutlinedButton(
+                    onClick = { onCopyUrl(spec.fallbackCopyText) },
+                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .minimumInteractiveComponentSize()
+                        .testTag(spec.copyButtonTestTag)
+                ) {
+                    Icon(
+                        imageVector = Icons.Filled.ContentCopy,
+                        contentDescription = spec.copyContentDescription,
+                        modifier = Modifier.size(16.dp)
+                    )
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text("نسخ الاسم", maxLines = 1)
+                }
             }
         }
     }
+}
+
+@Composable
+fun MatchedProductCard(
+    product: ProductMessage,
+    onCopyUrl: (String) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val priceLine = remember(product.price, product.currency) {
+        ProductMessage.formatPriceLine(product.price, product.currency)
+    }
+
+    StoreShowcaseCard(
+        spec = StoreCardSpec(
+            type = StoreCardType.PRODUCT,
+            badgeText = product.storeName.ifBlank { "بطاقة المنتج المتوفر" },
+            title = product.productName,
+            highlightText = priceLine,
+            descriptionText = product.shortDescription,
+            imageUrl = product.imageUrl,
+            actionUrl = product.productUrl?.takeIf { ProductMessage.isValidWebUrl(it) },
+            ctaLabel = "عرض المنتج",
+            copyContentDescription = "نسخ رابط المنتج",
+            cardTestTag = "matched_product_card",
+            thumbnailTestTag = "matched_product_thumbnail",
+            openButtonTestTag = "matched_product_open_button",
+            copyButtonTestTag = "matched_product_copy_button"
+        ),
+        onCopyUrl = onCopyUrl,
+        modifier = modifier
+    )
 }
 
 @Composable
@@ -226,7 +304,9 @@ fun CategoryIntroCard(
     onCopyUrl: (String) -> Unit,
     modifier: Modifier = Modifier
 ) {
-    val uriHandler = LocalUriHandler.current
+    val resolvedCta = remember(card.ctaLabel) {
+        card.ctaLabel.trim().takeIf { it.isNotBlank() && it != "تصفح التصنيف" } ?: "عرض التصنيف"
+    }
 
     Column(
         modifier = modifier.fillMaxWidth(),
@@ -264,191 +344,28 @@ fun CategoryIntroCard(
             }
         }
 
-        val hasCustomImage = !card.imageUrl.isNullOrBlank()
-
-        Surface(
-            shape = RoundedCornerShape(16.dp),
-            color = MaterialTheme.colorScheme.surface,
-            tonalElevation = 2.dp,
-            border = BorderStroke(1.2.dp, MaterialTheme.colorScheme.secondary.copy(alpha = 0.45f)),
-            modifier = Modifier
-                .fillMaxWidth()
-                .testTag("category_intro_card")
-        ) {
-            Column(modifier = Modifier.fillMaxWidth()) {
-                if (hasCustomImage) {
-                    Box(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(160.dp)
-                            .background(MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.55f))
-                            .testTag("category_intro_card_image_banner")
-                    ) {
-                        Icon(
-                            imageVector = Icons.Filled.Category,
-                            contentDescription = null,
-                            tint = MaterialTheme.colorScheme.secondary.copy(alpha = 0.55f),
-                            modifier = Modifier
-                                .size(36.dp)
-                                .align(Alignment.Center)
-                        )
-                        AsyncImage(
-                            model = card.imageUrl,
-                            contentDescription = card.title,
-                            contentScale = ContentScale.Crop,
-                            modifier = Modifier.matchParentSize()
-                        )
-                        Box(
-                            modifier = Modifier
-                                .matchParentSize()
-                                .background(
-                                    Brush.verticalGradient(
-                                        colors = listOf(
-                                            Color.Transparent,
-                                            Color.Black.copy(alpha = 0.35f)
-                                        )
-                                    )
-                                )
-                        )
-                        Surface(
-                            color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.94f),
-                            shape = RoundedCornerShape(50.dp),
-                            modifier = Modifier
-                                .align(Alignment.TopStart)
-                                .padding(10.dp)
-                        ) {
-                            Text(
-                                text = if (productNotFound) "التصنيف ذو الصلة" else "بطاقة التصنيف",
-                                style = MaterialTheme.typography.labelSmall,
-                                fontWeight = FontWeight.SemiBold,
-                                color = MaterialTheme.colorScheme.onSecondaryContainer,
-                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
-                            )
-                        }
-                    }
-                }
-
-                Column(
-                    modifier = Modifier.padding(12.dp),
-                    verticalArrangement = Arrangement.spacedBy(10.dp)
-                ) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(10.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        if (!hasCustomImage) {
-                            Box(
-                                modifier = Modifier
-                                    .size(56.dp)
-                                    .clip(RoundedCornerShape(12.dp))
-                                    .background(MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.65f)),
-                                contentAlignment = Alignment.Center
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Filled.Category,
-                                    contentDescription = card.title,
-                                    tint = MaterialTheme.colorScheme.secondary,
-                                    modifier = Modifier.size(26.dp)
-                                )
-                            }
-                        }
-
-                        Column(
-                            modifier = Modifier.weight(1f),
-                            verticalArrangement = Arrangement.spacedBy(3.dp)
-                        ) {
-                            if (!hasCustomImage) {
-                                Surface(
-                                    color = MaterialTheme.colorScheme.secondaryContainer,
-                                    shape = RoundedCornerShape(50.dp)
-                                ) {
-                                    Text(
-                                        text = if (productNotFound) "التصنيف ذو الصلة" else "بطاقة التصنيف",
-                                        style = MaterialTheme.typography.labelSmall,
-                                        fontWeight = FontWeight.SemiBold,
-                                        color = MaterialTheme.colorScheme.onSecondaryContainer,
-                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
-                                    )
-                                }
-                            }
-
-                            Text(
-                                text = BidiDisplayFormatter.isolateTokensInRtlText(card.title),
-                                style = MaterialTheme.typography.titleMedium,
-                                fontWeight = FontWeight.Bold,
-                                color = MaterialTheme.colorScheme.onSurface,
-                                maxLines = 2,
-                                overflow = TextOverflow.Ellipsis
-                            )
-
-                            if (card.subtitle.isNotBlank() && card.subtitle != card.title) {
-                                Text(
-                                    text = BidiDisplayFormatter.isolateTokensInRtlText(card.subtitle),
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                            }
-
-                            if (card.productCount > 0) {
-                                Text(
-                                    text = "${card.productCount} منتج متاح في القسم",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = MaterialTheme.colorScheme.primary,
-                                    fontWeight = FontWeight.Medium
-                                )
-                            }
-                        }
-                    }
-
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        Button(
-                            onClick = { runCatching { uriHandler.openUri(card.url) } },
-                            colors = ButtonDefaults.buttonColors(
-                                containerColor = MaterialTheme.colorScheme.secondary,
-                                contentColor = MaterialTheme.colorScheme.onSecondary
-                            ),
-                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
-                            modifier = Modifier
-                                .weight(1f)
-                                .minimumInteractiveComponentSize()
-                                .testTag("category_card_open_button")
-                        ) {
-                            Icon(
-                                imageVector = Icons.AutoMirrored.Filled.OpenInNew,
-                                contentDescription = null,
-                                modifier = Modifier.size(16.dp)
-                            )
-                            Spacer(modifier = Modifier.width(6.dp))
-                            Text(
-                                text = card.ctaLabel.ifBlank { "تصفح التصنيف" },
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                        }
-
-                        OutlinedButton(
-                            onClick = { onCopyUrl(card.url) },
-                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
-                            modifier = Modifier
-                                .minimumInteractiveComponentSize()
-                                .testTag("category_card_copy_button")
-                        ) {
-                            Icon(
-                                imageVector = Icons.Filled.ContentCopy,
-                                contentDescription = "نسخ رابط التصنيف",
-                                modifier = Modifier.size(16.dp)
-                            )
-                        }
-                    }
-                }
-            }
-        }
+        StoreShowcaseCard(
+            spec = StoreCardSpec(
+                type = StoreCardType.CATEGORY,
+                badgeText = if (productNotFound) "التصنيف ذو الصلة" else "بطاقة التصنيف",
+                title = card.title,
+                highlightText = if (card.productCount > 0) {
+                    "${card.productCount} منتج متاح في القسم"
+                } else {
+                    "قسم متاح في المتجر"
+                },
+                descriptionText = card.subtitle.takeIf { it.isNotBlank() && it != card.title },
+                imageUrl = card.imageUrl,
+                actionUrl = card.url.takeIf { ProductMessage.isValidWebUrl(it) },
+                ctaLabel = resolvedCta,
+                copyContentDescription = "نسخ رابط التصنيف",
+                cardTestTag = "category_intro_card",
+                thumbnailTestTag = "category_card_thumbnail",
+                openButtonTestTag = "category_card_open_button",
+                copyButtonTestTag = "category_card_copy_button"
+            ),
+            onCopyUrl = onCopyUrl
+        )
     }
 }
 
@@ -684,110 +601,36 @@ private fun AlternativeProductCardItem(
     onCopyUrl: (String) -> Unit,
     index: Int
 ) {
-    val uriHandler = LocalUriHandler.current
     val priceLine = remember(product.price, product.currency) {
         ProductMessage.formatPriceLine(product.price, product.currency)
     }
-
-    Surface(
-        color = MaterialTheme.colorScheme.surface,
-        shape = RoundedCornerShape(12.dp),
-        border = BorderStroke(0.75.dp, MaterialTheme.colorScheme.outlineVariant),
-        modifier = Modifier
-            .fillMaxWidth()
-            .testTag("alt_product_card_$index")
-    ) {
-        Row(
-            modifier = Modifier.padding(10.dp),
-            horizontalArrangement = Arrangement.spacedBy(10.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Box(
-                modifier = Modifier
-                    .size(54.dp)
-                    .clip(RoundedCornerShape(10.dp))
-                    .background(MaterialTheme.colorScheme.surfaceVariant),
-                contentAlignment = Alignment.Center
-            ) {
-                Icon(
-                    imageVector = Icons.Filled.Inventory2,
-                    contentDescription = null,
-                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.size(22.dp)
-                )
-                if (!product.imageUrl.isNullOrBlank()) {
-                    AsyncImage(
-                        model = product.imageUrl,
-                        contentDescription = product.productName,
-                        contentScale = ContentScale.Crop,
-                        modifier = Modifier
-                            .size(54.dp)
-                            .clip(RoundedCornerShape(10.dp))
-                    )
-                }
-            }
-
-            Column(
-                modifier = Modifier.weight(1f),
-                verticalArrangement = Arrangement.spacedBy(3.dp)
-            ) {
-                if (showAlternativeTag) {
-                    val reasonText = product.alternativeReasons.firstOrNull() ?: "بديل متوفر"
-                    Text(
-                        text = BidiDisplayFormatter.isolateTokensInRtlText(reasonText),
-                        style = MaterialTheme.typography.labelSmall,
-                        fontWeight = FontWeight.SemiBold,
-                        color = MaterialTheme.colorScheme.primary,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                }
-                Text(
-                    text = BidiDisplayFormatter.isolateTokensInRtlText(product.productName),
-                    style = MaterialTheme.typography.bodyMedium,
-                    fontWeight = FontWeight.SemiBold,
-                    color = MaterialTheme.colorScheme.onSurface,
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis
-                )
-                if (!priceLine.isNullOrBlank()) {
-                    Text(
-                        text = BidiDisplayFormatter.isolateTokensInRtlText(priceLine),
-                        style = MaterialTheme.typography.labelMedium,
-                        fontWeight = FontWeight.Bold,
-                        color = MaterialTheme.colorScheme.secondary
-                    )
-                }
-            }
-
-            val url = product.productUrl?.takeIf { ProductMessage.isValidWebUrl(it) }
-            if (url != null) {
-                Column(horizontalAlignment = Alignment.End) {
-                    IconButton(
-                        onClick = { runCatching { uriHandler.openUri(url) } },
-                        modifier = Modifier.minimumInteractiveComponentSize()
-                    ) {
-                        Icon(
-                            imageVector = Icons.AutoMirrored.Filled.OpenInNew,
-                            contentDescription = "عرض ${product.productName}",
-                            tint = MaterialTheme.colorScheme.primary
-                        )
-                    }
-                }
-            } else {
-                IconButton(
-                    onClick = { onCopyUrl(product.productName) },
-                    modifier = Modifier.minimumInteractiveComponentSize()
-                ) {
-                    Icon(
-                        imageVector = Icons.Filled.ContentCopy,
-                        contentDescription = "نسخ اسم المنتج",
-                        tint = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                }
-            }
+    val badgeText = remember(product.alternativeReasons, showAlternativeTag, product.storeName) {
+        if (showAlternativeTag) {
+            product.alternativeReasons.firstOrNull() ?: "بديل متاح"
+        } else {
+            product.storeName.ifBlank { "بطاقة المنتج المتوفر" }
         }
     }
+
+    StoreShowcaseCard(
+        spec = StoreCardSpec(
+            type = StoreCardType.PRODUCT,
+            badgeText = badgeText,
+            title = product.productName,
+            highlightText = priceLine,
+            descriptionText = product.shortDescription,
+            imageUrl = product.imageUrl,
+            actionUrl = product.productUrl?.takeIf { ProductMessage.isValidWebUrl(it) },
+            ctaLabel = "عرض المنتج",
+            copyContentDescription = "نسخ رابط ${product.productName}",
+            fallbackCopyText = product.productName,
+            cardTestTag = "alt_product_card_$index",
+            thumbnailTestTag = "alt_product_thumbnail_$index",
+            openButtonTestTag = "alt_product_open_button_$index",
+            copyButtonTestTag = "alt_product_copy_button_$index"
+        ),
+        onCopyUrl = onCopyUrl
+    )
 }
 
 @Composable

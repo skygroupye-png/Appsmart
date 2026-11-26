@@ -670,10 +670,12 @@ $sa_test_term_meta[300] = [ 'category_image' => 'https://shop.example.test/place
 $placeholder_rejected = SA_Taxonomy_Tree_Resolver::resolve_term_image( 300, [] );
 
 sa_assert_659(
-    '7. Category link/browse cards emit custom category image, inherit parent image when child lacks one, and reject placeholders',
+    '7. Category link/browse cards emit custom category image, inherit parent image when child lacks one, reject placeholders, and use عرض التصنيف CTA',
     SA_Category_Intent_Service::INTENT_CATEGORY_LINK === ( $r_cat_link['intent'] ?? '' )
     && 'https://shop.example.test/wp-content/uploads/img-7001.jpg' === ( $r_cat_link['category_card']['image'] ?? '' )
     && 'https://shop.example.test/wp-content/uploads/img-7001.jpg' === ( $r_cat_link['category_image'] ?? '' )
+    && 'عرض التصنيف' === ( $r_cat_link['category_card']['cta_label'] ?? '' )
+    && 'عرض التصنيف' === ( $wc_nf['category_card']['cta_label'] ?? '' )
     && ! empty( $wc_cat_browse['category_card'] )
     && 'https://shop.example.test/wp-content/uploads/img-7000.jpg' === ( $wc_cat_browse['category_card']['image'] ?? '' )
     && 'https://shop.example.test/wp-content/uploads/img-7000.jpg' === $inherited_img

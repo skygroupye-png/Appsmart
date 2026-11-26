@@ -459,8 +459,7 @@ class NotificationCoordinator internal constructor(
                 val selectedProduct = if (isProductImage) parsedSa?.selectedProduct else null
                 val categoryCard = if (!isProductImage &&
                     parsedSa?.categoryCard?.canSendAsImage() == true &&
-                    (parsedSa.responseType == ResponseType.CATEGORY_LINK ||
-                        (parsedSa.productNotFound && parsedSa.products.isEmpty()))
+                    (parsedSa.responseType == ResponseType.CATEGORY_LINK || parsedSa.productNotFound)
                 ) {
                     parsedSa.categoryCard
                 } else {

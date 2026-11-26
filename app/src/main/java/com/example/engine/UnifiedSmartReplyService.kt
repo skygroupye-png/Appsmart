@@ -424,8 +424,7 @@ class UnifiedSmartReplyService internal constructor(
                         collab.productMessage?.canSendAsImage() == true
                     val isCategoryImageCard = !isProductImage &&
                         collab.categoryCard?.canSendAsImage() == true &&
-                        (collab.responseType == ResponseType.CATEGORY_LINK ||
-                            (collab.productNotFound && collab.products.isEmpty()))
+                        (collab.responseType == ResponseType.CATEGORY_LINK || collab.productNotFound)
                     val finalReplyText = when {
                         isProductImage -> collab.productMessage!!.buildCaption().ifBlank { collab.replyText }
                         isCategoryImageCard -> collab.replyText.ifBlank {
@@ -853,8 +852,7 @@ class UnifiedSmartReplyService internal constructor(
                             )
                         }
                         val isCatImageCard = parsed.categoryCard?.canSendAsImage() == true &&
-                            (parsed.responseType == ResponseType.CATEGORY_LINK ||
-                                (parsed.productNotFound && parsed.products.isEmpty()))
+                            (parsed.responseType == ResponseType.CATEGORY_LINK || parsed.productNotFound)
                         val resolvedSkillText = parsed.replyText.ifBlank {
                             if (isCatImageCard) parsed.categoryCard?.buildCaption(parsed.storeName).orEmpty() else ""
                         }

@@ -242,7 +242,7 @@ object SmartAdvisorResponseParser {
                 url = categoryUrl,
                 imageUrl = resolvedCardImage,
                 productCount = 0,
-                ctaLabel = "تصفح $categoryName"
+                ctaLabel = "عرض التصنيف"
             )
             else -> null
         }
@@ -502,7 +502,8 @@ object SmartAdvisorResponseParser {
             str(obj["thumbnail"])
         ).takeIf { ProductMessage.isValidProductImageUrl(it) }
         val count = obj["product_count"]?.jsonPrimitive?.intOrNull ?: 0
-        val ctaLabel = firstNonBlank(str(obj["cta_label"]), "تصفح $title")
+        val rawCta = str(obj["cta_label"])
+        val ctaLabel = if (rawCta.isBlank() || rawCta == "تصفح التصنيف") "عرض التصنيف" else rawCta
         return CategoryCardPayload(
             categoryId = catId,
             title = ProductMessage.normalizeInlineText(title),

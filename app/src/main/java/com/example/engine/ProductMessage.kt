@@ -13,7 +13,7 @@ data class CategoryCardPayload(
     val url: String = "",
     val imageUrl: String? = null,
     val productCount: Int = 0,
-    val ctaLabel: String = "تصفح التصنيف"
+    val ctaLabel: String = "عرض التصنيف"
 ) {
     fun isValid(): Boolean = title.isNotBlank() && ProductMessage.isValidWebUrl(url)
 
@@ -32,7 +32,7 @@ data class CategoryCardPayload(
         }
         val subLine = cleanSub.takeIf { it.isNotEmpty() && it != cleanTitle }
         val countLine = productCount.takeIf { it > 0 }?.let { "عدد المنتجات المتوفرة: $it" }
-        val cleanCta = ProductMessage.normalizeInlineText(ctaLabel).ifBlank { "تصفح التصنيف" }
+        val cleanCta = ProductMessage.normalizeInlineText(ctaLabel).ifBlank { "عرض التصنيف" }
         val urlBlock = url.trim().takeIf { ProductMessage.isValidWebUrl(it) }?.let {
             "$cleanCta:\n$it"
         }
