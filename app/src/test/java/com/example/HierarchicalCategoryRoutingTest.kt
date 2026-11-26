@@ -27,6 +27,11 @@ import com.example.network.security.SecretVault
 import com.example.network.smartadvisor.SmartAdvisorClient
 import com.example.network.smartadvisor.SmartAdvisorResponseParser
 import com.example.worker.MemoryOutboxCoordinator
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.OkHttpClient
+import okhttp3.Protocol
+import okhttp3.Response
+import okhttp3.ResponseBody.Companion.toResponseBody
 import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.booleanOrNull
@@ -994,12 +999,19 @@ class HierarchicalCategoryRoutingTest {
             0x05, 0xFE.toByte(), 0x02, 0xFE.toByte(), 0xDC.toByte(), 0xCC.toByte(), 0x59, 0xE7.toByte(),
             0x00, 0x00, 0x00, 0x00, 0x49, 0x45, 0x4E, 0x44, 0xAE.toByte(), 0x42, 0x60, 0x82.toByte()
         )
-        val imgTransport = object : HttpTransport() {
-            override suspend fun downloadBinary(url: String, timeoutSeconds: Int): BinaryResult {
-                return BinaryResult.Success(validPngBytes, "image/png", 200)
+        val mockOkHttp = OkHttpClient.Builder()
+            .addInterceptor { chain ->
+                Response.Builder()
+                    .request(chain.request())
+                    .protocol(Protocol.HTTP_1_1)
+                    .code(200)
+                    .message("OK")
+                    .header("Content-Type", "image/png")
+                    .body(validPngBytes.toResponseBody("image/png".toMediaType()))
+                    .build()
             }
-        }
-        val cacheManager = ProductImageCacheManager(context, imgTransport)
+            .build()
+        val cacheManager = ProductImageCacheManager(context, mockOkHttp)
         val pendingCoord = PendingReplyCoordinator()
         val idempotency = IdempotencyGuard(db.dedupKeyDao())
         val dispatcher = ReplyDispatcher(context, pendingCoord, idempotency, cacheManager)

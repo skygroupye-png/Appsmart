@@ -1109,7 +1109,7 @@ private fun ChatMessageBubble(
                             product = message.productMessage,
                             onCopyUrl = copyWithToast
                         )
-                    } else if (!message.imageUri.isNullOrBlank()) {
+                    } else if (!message.imageUri.isNullOrBlank() && message.categoryCard == null) {
                         Surface(
                             color = MaterialTheme.colorScheme.surface.copy(alpha = 0.55f),
                             shape = RoundedCornerShape(8.dp)
@@ -1164,7 +1164,10 @@ private fun ChatMessageBubble(
                         if (message.productNotFound) TraceMiniChip("المنتج غير متوفر")
                         when (message.responseType) {
                             ResponseType.PRODUCT_IMAGE -> TraceMiniChip("رسالة صورة + وصف", icon = Icons.Filled.Image)
-                            ResponseType.CATEGORY_LINK -> TraceMiniChip("بطاقة تصنيف")
+                            ResponseType.CATEGORY_LINK -> TraceMiniChip(
+                                text = if (message.categoryCard?.canSendAsImage() == true) "بطاقة تصنيف بالصورة" else "بطاقة تصنيف",
+                                icon = if (message.categoryCard?.canSendAsImage() == true) Icons.Filled.Image else null
+                            )
                             ResponseType.PRODUCT_LIST -> TraceMiniChip(if (message.productNotFound) "بدائل مقترحة" else "قائمة منتجات")
                             ResponseType.PRODUCT_COMPARISON -> TraceMiniChip("مقارنة منتجات")
                             ResponseType.TEXT_MESSAGE -> Unit
