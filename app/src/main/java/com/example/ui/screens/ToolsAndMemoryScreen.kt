@@ -27,6 +27,7 @@ import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.automirrored.filled.Chat
 import androidx.compose.material.icons.filled.Analytics
 import androidx.compose.material.icons.filled.Cloud
+import androidx.compose.material.icons.filled.Dashboard
 import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.Memory
 import androidx.compose.material.icons.filled.Psychology
@@ -94,6 +95,7 @@ fun ToolsAndMemoryScreen(
     onNavigateToTestReply: () -> Unit,
     onNavigateToLogs: () -> Unit,
     onNavigateToStatistics: () -> Unit,
+    onNavigateToDashboard: () -> Unit = {},
     modifier: Modifier = Modifier,
     aiViewModel: AISettingsViewModel = hiltViewModel(),
     saViewModel: SaSettingsViewModel = hiltViewModel()
@@ -528,6 +530,13 @@ fun ToolsAndMemoryScreen(
                                 subtitle = "عرض وبحث جميع الرسائل وحالات التسليم",
                                 onClick = onNavigateToLogs,
                                 testTag = "tools_nav_logs_card"
+                            )
+                            ToolsNavigationCard(
+                                icon = Icons.Filled.Dashboard,
+                                title = "لوحة تحليلات الردود",
+                                subtitle = "رسوم بيانية تفاعلية لعدد الردود التلقائية حسب اليوم والأسبوع والشهر",
+                                onClick = onNavigateToDashboard,
+                                testTag = "tools_nav_dashboard_card"
                             )
                             ToolsNavigationCard(
                                 icon = Icons.Filled.Analytics,

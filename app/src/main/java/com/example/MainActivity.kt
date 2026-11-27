@@ -14,9 +14,11 @@ import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Rule
 import androidx.compose.material.icons.automirrored.outlined.Rule
+import androidx.compose.material.icons.filled.Dashboard
 import androidx.compose.material.icons.filled.Home
 import androidx.compose.material.icons.filled.Memory
 import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material.icons.outlined.Dashboard
 import androidx.compose.material.icons.outlined.Home
 import androidx.compose.material.icons.outlined.Memory
 import androidx.compose.material.icons.outlined.Settings
@@ -65,6 +67,7 @@ import androidx.navigation.toRoute
 import com.example.security.BiometricLockHelper
 import com.example.ui.navigation.AISettingsRoute
 import com.example.ui.navigation.ContactsFilterRoute
+import com.example.ui.navigation.DashboardRoute
 import com.example.ui.navigation.DiagnosticsRoute
 import com.example.ui.navigation.FollowUpRoute
 import com.example.ui.navigation.HomeRoute
@@ -81,6 +84,7 @@ import com.example.ui.navigation.ToolsAndMemoryRoute
 import com.example.ui.screens.AISettingsScreen
 import com.example.ui.screens.BiometricLockScreen
 import com.example.ui.screens.ContactsFilterScreen
+import com.example.ui.screens.DashboardScreen
 import com.example.ui.screens.DiagnosticsScreen
 import com.example.ui.screens.FollowUpScreen
 import com.example.ui.screens.HomeScreen
@@ -189,6 +193,13 @@ fun AutoMateRootApp(
                 selectedIcon = Icons.Filled.Home,
                 unselectedIcon = Icons.Outlined.Home,
                 testTag = "nav_home_item"
+            ),
+            TopLevelNavItem(
+                route = DashboardRoute,
+                labelRes = R.string.nav_dashboard,
+                selectedIcon = Icons.Filled.Dashboard,
+                unselectedIcon = Icons.Outlined.Dashboard,
+                testTag = "nav_dashboard_item"
             ),
             TopLevelNavItem(
                 route = RulesRoute,
@@ -324,7 +335,16 @@ fun AutoMateRootApp(
                             onNavigateToSettings = { navigateTopLevel(SettingsRoute) },
                             onNavigateToLogs = { navController.navigate(LogsRoute) },
                             onNavigateToStatistics = { navController.navigate(StatisticsRoute) },
+                            onNavigateToDashboard = { navigateTopLevel(DashboardRoute) },
                             onNavigateToTestReply = { navController.navigate(TestReplyRoute()) }
+                        )
+                    }
+
+                    composable<DashboardRoute> {
+                        DashboardScreen(
+                            onNavigateToStatistics = { navController.navigate(StatisticsRoute) },
+                            onNavigateToTestReply = { navController.navigate(TestReplyRoute()) },
+                            onNavigateToLogs = { navController.navigate(LogsRoute) }
                         )
                     }
 
@@ -361,7 +381,8 @@ fun AutoMateRootApp(
                             onNavigateToServer = { navController.navigate(ServerRoute) },
                             onNavigateToTestReply = { navController.navigate(TestReplyRoute()) },
                             onNavigateToLogs = { navController.navigate(LogsRoute) },
-                            onNavigateToStatistics = { navController.navigate(StatisticsRoute) }
+                            onNavigateToStatistics = { navController.navigate(StatisticsRoute) },
+                            onNavigateToDashboard = { navigateTopLevel(DashboardRoute) }
                         )
                     }
 

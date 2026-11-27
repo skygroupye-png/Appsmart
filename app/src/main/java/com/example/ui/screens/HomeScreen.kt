@@ -36,6 +36,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Chat
 import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.filled.AccessibilityNew
+import androidx.compose.material.icons.filled.BarChart
 import androidx.compose.material.icons.filled.Bolt
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.DeleteSweep
@@ -107,6 +108,7 @@ fun HomeScreen(
     onNavigateToSettings: () -> Unit,
     onNavigateToLogs: () -> Unit = {},
     onNavigateToStatistics: () -> Unit = {},
+    onNavigateToDashboard: () -> Unit = {},
     onNavigateToTestReply: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
@@ -141,6 +143,17 @@ fun HomeScreen(
                     )
                 },
                 actions = {
+                    IconButton(
+                        onClick = onNavigateToDashboard,
+                        modifier = Modifier
+                            .minimumInteractiveComponentSize()
+                            .testTag("home_topbar_dashboard_btn")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.BarChart,
+                            contentDescription = "لوحة تحليلات الردود"
+                        )
+                    }
                     TextButton(
                         onClick = onNavigateToTestReply,
                         modifier = Modifier
