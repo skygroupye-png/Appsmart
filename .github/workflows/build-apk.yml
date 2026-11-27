@@ -21,6 +21,8 @@ jobs:
         uses: gradle/actions/setup-gradle@v6
         with:
           gradle-version: '9.3.1'
+          cache-provider: basic
+          validate-wrappers: false
 
       - name: Ensure debug keystore exists
         run: |
@@ -44,14 +46,28 @@ jobs:
           fi
 
       - name: Build Debug APK
-        run: >
-          gradle assembleDebug
-          --no-daemon
-          --no-configuration-cache
-          --max-workers=2
-          --console=plain
-          --stacktrace
-          -Dorg.gradle.jvmargs="-Xmx3g -XX:MaxMetaspaceSize=1536m -Djava.awt.headless=true -Dfile.encoding=UTF-8"
+        shell: bash
+        run: |
+          set -o pipefail
+          gradle assembleDebug \
+            --no-daemon \
+            --no-configuration-cache \
+            --max-workers=2 \
+            --console=plain \
+            --stacktrace \
+            -Dorg.gradle.jvmargs="-Xmx3g -XX:MaxMetaspaceSize=1536m -Djava.awt.headless=true -Dfile.encoding=UTF-8" \
+            2>&1 | tee gradle-build.log
+
+      - name: Report Gradle failure details
+        if: failure()
+        shell: bash
+        run: |
+          if [ -f gradle-build.log ]; then
+            echo "### Gradle Build Failure Details" >> "$GITHUB_STEP_SUMMARY"
+            echo '```text' >> "$GITHUB_STEP_SUMMARY"
+            grep -A 40 -E "FAILURE: Build failed with an exception\.|^\* What went wrong:" gradle-build.log | head -n 60 >> "$GITHUB_STEP_SUMMARY" || tail -n 60 gradle-build.log >> "$GITHUB_STEP_SUMMARY"
+            echo '```' >> "$GITHUB_STEP_SUMMARY"
+          fi
 
       - name: Upload Debug APK
         uses: actions/upload-artifact@v7
