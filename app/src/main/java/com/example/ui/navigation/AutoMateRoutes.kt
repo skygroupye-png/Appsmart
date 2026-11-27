@@ -51,5 +51,8 @@ data class TestReplyRoute(
 data object ReplyTemplatesRoute
 
 @Serializable
+data object TemplateSuggestionsRoute
+
+@Serializable
 data object DiagnosticsRoute
 

@@ -26,6 +26,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.automirrored.filled.Chat
 import androidx.compose.material.icons.filled.Analytics
+import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.Cloud
 import androidx.compose.material.icons.filled.Dashboard
 import androidx.compose.material.icons.filled.History
@@ -96,6 +97,7 @@ fun ToolsAndMemoryScreen(
     onNavigateToLogs: () -> Unit,
     onNavigateToStatistics: () -> Unit,
     onNavigateToDashboard: () -> Unit = {},
+    onNavigateToTemplateSuggestions: () -> Unit = {},
     modifier: Modifier = Modifier,
     aiViewModel: AISettingsViewModel = hiltViewModel(),
     saViewModel: SaSettingsViewModel = hiltViewModel()
@@ -482,6 +484,13 @@ fun ToolsAndMemoryScreen(
                     // Integration navigation cards
                     item {
                         Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                            ToolsNavigationCard(
+                                icon = Icons.Filled.AutoAwesome,
+                                title = "اقتراح قوالب الرد عبر Gemini",
+                                subtitle = "استخراج الكلمات المفتاحية من الرسائل الواردة وتوليد قوالب مخصصة تلقائياً",
+                                onClick = onNavigateToTemplateSuggestions,
+                                testTag = "tools_nav_template_suggestions_card"
+                            )
                             ToolsNavigationCard(
                                 icon = Icons.Filled.Psychology,
                                 title = "محرك الذكاء والأسلوب (AI Settings)",

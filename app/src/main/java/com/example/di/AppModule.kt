@@ -3,6 +3,8 @@ package com.example.di
 import android.content.Context
 import androidx.room.Room
 import androidx.work.WorkManager
+import com.example.data.ai.GeminiTemplateSuggestionService
+import com.example.data.ai.TemplateSuggestionEngine
 import com.example.data.local.AutoMateDatabase
 import com.example.data.local.dao.ContactFilterDao
 import com.example.data.local.dao.ConversationContextDao
@@ -136,4 +138,10 @@ object AppModule {
     @Singleton
     fun provideWorkManager(@ApplicationContext context: Context): WorkManager =
         WorkManager.getInstance(context)
+
+    @Provides
+    @Singleton
+    fun provideTemplateSuggestionEngine(
+        impl: GeminiTemplateSuggestionService
+    ): TemplateSuggestionEngine = impl
 }

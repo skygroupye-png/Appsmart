@@ -25,6 +25,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.BookmarkAdded
 import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.Delete
@@ -81,6 +82,7 @@ fun ReplyTemplatesScreen(
     onDuplicateTemplate: (ReplyTemplateEntity) -> Unit,
     onDeleteTemplate: (Long) -> Unit,
     onBack: () -> Unit,
+    onNavigateToAiSuggestions: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     var searchQuery by remember { mutableStateOf("") }
@@ -118,6 +120,22 @@ fun ReplyTemplatesScreen(
                             imageVector = Icons.AutoMirrored.Filled.ArrowBack,
                             contentDescription = "رجوع"
                         )
+                    }
+                },
+                actions = {
+                    TextButton(
+                        onClick = onNavigateToAiSuggestions,
+                        modifier = Modifier
+                            .minimumInteractiveComponentSize()
+                            .testTag("templates_gemini_suggest_btn")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.AutoAwesome,
+                            contentDescription = "اقتراحات Gemini",
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Spacer(modifier = Modifier.width(4.dp))
+                        Text("اقتراحات Gemini")
                     }
                 }
             )

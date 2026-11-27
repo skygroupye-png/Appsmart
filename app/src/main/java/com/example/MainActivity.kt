@@ -65,6 +65,7 @@ import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
 import androidx.navigation.toRoute
 import com.example.security.BiometricLockHelper
+import com.example.security.configureAppCheck
 import com.example.ui.navigation.AISettingsRoute
 import com.example.ui.navigation.ContactsFilterRoute
 import com.example.ui.navigation.DashboardRoute
@@ -79,6 +80,7 @@ import com.example.ui.navigation.SaSettingsRoute
 import com.example.ui.navigation.ServerRoute
 import com.example.ui.navigation.SettingsRoute
 import com.example.ui.navigation.StatisticsRoute
+import com.example.ui.navigation.TemplateSuggestionsRoute
 import com.example.ui.navigation.TestReplyRoute
 import com.example.ui.navigation.ToolsAndMemoryRoute
 import com.example.ui.screens.AISettingsScreen
@@ -96,6 +98,7 @@ import com.example.ui.screens.SaSettingsScreen
 import com.example.ui.screens.ServerScreen
 import com.example.ui.screens.SettingsScreen
 import com.example.ui.screens.StatisticsScreen
+import com.example.ui.screens.TemplateSuggestionsScreen
 import com.example.ui.screens.TestReplyScreen
 import com.example.ui.screens.ToolsAndMemoryScreen
 import com.example.ui.theme.AutoMateTheme
@@ -111,6 +114,7 @@ class MainActivity : FragmentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        configureAppCheck(this, intent)
         enableEdgeToEdge()
         setContent {
             CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Rtl) {
@@ -236,6 +240,7 @@ fun AutoMateRootApp(
         currentDestination?.hasRoute(MenuReplyRoute::class) == true ||
         currentDestination?.hasRoute(FollowUpRoute::class) == true ||
         currentDestination?.hasRoute(ReplyTemplatesRoute::class) == true ||
+        currentDestination?.hasRoute(TemplateSuggestionsRoute::class) == true ||
         currentDestination?.hasRoute(TestReplyRoute::class) == true ||
         currentDestination?.hasRoute(DiagnosticsRoute::class) == true
 
@@ -382,7 +387,8 @@ fun AutoMateRootApp(
                             onNavigateToTestReply = { navController.navigate(TestReplyRoute()) },
                             onNavigateToLogs = { navController.navigate(LogsRoute) },
                             onNavigateToStatistics = { navController.navigate(StatisticsRoute) },
-                            onNavigateToDashboard = { navigateTopLevel(DashboardRoute) }
+                            onNavigateToDashboard = { navigateTopLevel(DashboardRoute) },
+                            onNavigateToTemplateSuggestions = { navController.navigate(TemplateSuggestionsRoute) }
                         )
                     }
 
@@ -481,6 +487,13 @@ fun AutoMateRootApp(
                             onSaveTemplate = viewModel::saveTemplate,
                             onDuplicateTemplate = viewModel::duplicateTemplate,
                             onDeleteTemplate = viewModel::deleteTemplate,
+                            onNavigateToAiSuggestions = { navController.navigate(TemplateSuggestionsRoute) },
+                            onBack = { navController.popBackStack() }
+                        )
+                    }
+
+                    composable<TemplateSuggestionsRoute> {
+                        TemplateSuggestionsScreen(
                             onBack = { navController.popBackStack() }
                         )
                     }
