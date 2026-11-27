@@ -28,6 +28,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Rule
 import androidx.compose.material.icons.automirrored.filled.ScheduleSend
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.BookmarkAdded
 import androidx.compose.material.icons.filled.Bookmarks
 import androidx.compose.material.icons.filled.CloudSync
@@ -108,12 +109,14 @@ fun RulesScreen(
     onPushWordPressRules: (() -> Unit)? = null,
     onSaveWordPressSyncConfig: ((String, WordPressSyncAuthMode, String, String) -> Unit)? = null,
     onNavigateToSaSettings: (() -> Unit)? = null,
+    onNavigateToAiSuggestions: (() -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
     var searchQuery by remember { mutableStateOf("") }
     var selectedTab by remember { mutableStateOf(RuleFilterTab.ALL) }
     var editingRule by remember { mutableStateOf<ReplyRuleEntity?>(null) }
     var showEditor by remember { mutableStateOf(false) }
+    var pendingDeleteRule by remember { mutableStateOf<ReplyRuleEntity?>(null) }
     var showWpSyncDialog by remember { mutableStateOf(false) }
 
     val templatesById = remember(templates) { templates.associateBy { it.id } }
@@ -297,6 +300,28 @@ fun RulesScreen(
                                             .testTag("rules_manage_followups_btn")
                                     )
                                 }
+                                if (onNavigateToAiSuggestions != null) {
+                                    AssistChip(
+                                        onClick = onNavigateToAiSuggestions,
+                                        leadingIcon = {
+                                            Icon(
+                                                imageVector = Icons.Filled.AutoAwesome,
+                                                contentDescription = "اقتراح قوالب Gemini",
+                                                modifier = Modifier.size(18.dp)
+                                            )
+                                        },
+                                        label = {
+                                            Text(
+                                                text = "اقتراحات Gemini",
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                        },
+                                        modifier = Modifier
+                                            .minimumInteractiveComponentSize()
+                                            .testTag("rules_gemini_suggestions_btn")
+                                    )
+                                }
                             }
                         }
 
@@ -316,12 +341,22 @@ fun RulesScreen(
                                 .testTag("rules_search_input")
                         )
 
+                        val enabledCount = remember(rules) { rules.count { it.isEnabled } }
+                        val disabledCount = rules.size - enabledCount
                         FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             RuleFilterTab.entries.forEach { tab ->
+                                val count = when (tab) {
+                                    RuleFilterTab.ALL -> rules.size
+                                    RuleFilterTab.ENABLED -> enabledCount
+                                    RuleFilterTab.DISABLED -> disabledCount
+                                }
                                 FilterChip(
                                     selected = selectedTab == tab,
                                     onClick = { selectedTab = tab },
-                                    label = { Text(tab.label) }
+                                    label = { Text("${tab.label} ($count)") },
+                                    modifier = Modifier
+                                        .minimumInteractiveComponentSize()
+                                        .testTag("rules_filter_${tab.name.lowercase()}")
                                 )
                             }
                         }
@@ -358,6 +393,23 @@ fun RulesScreen(
                                     style = MaterialTheme.typography.bodyMedium,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant
                                 )
+                                Button(
+                                    onClick = {
+                                        editingRule = null
+                                        showEditor = true
+                                    },
+                                    modifier = Modifier
+                                        .minimumInteractiveComponentSize()
+                                        .testTag("rules_empty_add_btn")
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Filled.Add,
+                                        contentDescription = null,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                    Spacer(modifier = Modifier.width(6.dp))
+                                    Text("إضافة قاعدة جديدة")
+                                }
                             }
                         }
                     }
@@ -371,7 +423,7 @@ fun RulesScreen(
                                 editingRule = rule
                                 showEditor = true
                             },
-                            onDelete = { onDeleteRule(rule.id) },
+                            onDelete = { pendingDeleteRule = rule },
                             onTestRule = onTestRulesWithAi?.let { callback ->
                                 {
                                     val sample = rule.keyword
@@ -418,6 +470,39 @@ fun RulesScreen(
             onOpenSaSettings = onNavigateToSaSettings
         )
     }
+
+    pendingDeleteRule?.let { targetRule ->
+        AlertDialog(
+            onDismissRequest = { pendingDeleteRule = null },
+            title = { Text("تأكيد حذف القاعدة", fontWeight = FontWeight.Bold) },
+            text = {
+                Text("هل أنت متأكد من حذف قاعدة «${targetRule.keyword}» نهائياً؟")
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        onDeleteRule(targetRule.id)
+                        pendingDeleteRule = null
+                    },
+                    modifier = Modifier
+                        .minimumInteractiveComponentSize()
+                        .testTag("delete_rule_confirm_btn")
+                ) {
+                    Text("حذف")
+                }
+            },
+            dismissButton = {
+                TextButton(
+                    onClick = { pendingDeleteRule = null },
+                    modifier = Modifier
+                        .minimumInteractiveComponentSize()
+                        .testTag("delete_rule_cancel_btn")
+                ) {
+                    Text("إلغاء")
+                }
+            }
+        )
+    }
 }
 
 @Composable
@@ -434,7 +519,9 @@ private fun RuleCard(
     val displayImageUri = linkedTemplate?.imageUri ?: rule.imageUri
 
     Card(
-        modifier = Modifier.fillMaxWidth(),
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("rule_card_${rule.id}"),
         shape = MaterialTheme.shapes.medium,
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
     ) {
@@ -478,7 +565,8 @@ private fun RuleCard(
 
                 Switch(
                     checked = rule.isEnabled,
-                    onCheckedChange = onToggle
+                    onCheckedChange = onToggle,
+                    modifier = Modifier.testTag("rule_toggle_switch_${rule.id}")
                 )
             }
 
@@ -563,14 +651,24 @@ private fun RuleCard(
                             )
                         }
                     }
-                    IconButton(onClick = onEdit) {
+                    IconButton(
+                        onClick = onEdit,
+                        modifier = Modifier
+                            .minimumInteractiveComponentSize()
+                            .testTag("rule_edit_btn_${rule.id}")
+                    ) {
                         Icon(
                             imageVector = Icons.Filled.Edit,
                             contentDescription = "تعديل القاعدة",
                             tint = MaterialTheme.colorScheme.secondary
                         )
                     }
-                    IconButton(onClick = onDelete) {
+                    IconButton(
+                        onClick = onDelete,
+                        modifier = Modifier
+                            .minimumInteractiveComponentSize()
+                            .testTag("rule_delete_btn_${rule.id}")
+                    ) {
                         Icon(
                             imageVector = Icons.Filled.Delete,
                             contentDescription = "حذف القاعدة",
@@ -630,11 +728,27 @@ private fun RuleEditorDialog(
                 modifier = Modifier.verticalScroll(rememberScrollState()),
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
+                val regexValidationError = remember(keyword, matchType) {
+                    if (matchType == MatchType.REGEX && keyword.isNotBlank()) {
+                        try {
+                            Regex(keyword.trim())
+                            null
+                        } catch (e: Exception) {
+                            "صيغة التعبير النمطي (Regex) غير صالحة"
+                        }
+                    } else {
+                        null
+                    }
+                }
                 OutlinedTextField(
                     value = keyword,
                     onValueChange = { keyword = it },
                     label = { Text("الكلمة المفتاحية (افصل بفاصلة أو استخدم *)") },
                     placeholder = { Text("مثال: السلام عليكم, مرحبا") },
+                    isError = regexValidationError != null,
+                    supportingText = regexValidationError?.let { msg ->
+                        { Text(text = msg) }
+                    },
                     modifier = Modifier
                         .fillMaxWidth()
                         .testTag("rule_keyword_input")
@@ -860,6 +974,11 @@ private fun RuleEditorDialog(
                     else -> effectiveReplyText.isNotBlank()
                 }
             }
+            val isRegexValid = if (matchType == MatchType.REGEX) {
+                runCatching { Regex(keyword.trim()) }.isSuccess
+            } else {
+                true
+            }
             Button(
                 onClick = {
                     val finalReplyText = if (effectiveReplyType == ReplyRuleEntity.REPLY_TYPE_IMAGE) {
@@ -881,7 +1000,7 @@ private fun RuleEditorDialog(
                     )
                     onSave(entity)
                 },
-                enabled = keyword.isNotBlank() && isValidContent,
+                enabled = keyword.isNotBlank() && isValidContent && isRegexValid,
                 modifier = Modifier.testTag("save_rule_button")
             ) {
                 Text("حفظ القاعدة")

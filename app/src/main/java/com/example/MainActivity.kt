@@ -375,7 +375,8 @@ fun AutoMateRootApp(
                             onPullWordPressRules = viewModel::pullWordPressRules,
                             onPushWordPressRules = viewModel::pushWordPressRules,
                             onSaveWordPressSyncConfig = viewModel::updateWordPressSyncConfig,
-                            onNavigateToSaSettings = { navController.navigate(SaSettingsRoute) }
+                            onNavigateToSaSettings = { navController.navigate(SaSettingsRoute) },
+                            onNavigateToAiSuggestions = { navController.navigate(TemplateSuggestionsRoute) }
                         )
                     }
 
