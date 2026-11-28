@@ -15,6 +15,7 @@ import com.example.data.security.SmartAdvisorPrefs
 import com.example.network.HttpTransport
 import com.example.network.TokenBucketRateLimiter
 import com.example.network.WebhookClient
+import com.example.network.smartadvisor.SmartAdvisorAuthResolver
 import com.example.network.smartadvisor.SmartAdvisorClient
 import com.example.network.smartadvisor.SmartAdvisorResponseParser
 import com.example.worker.MessageQueueWorker
@@ -397,11 +398,65 @@ class NotificationCoordinator internal constructor(
             return CoordinatorResult(msgKey, "NO_MATCH")
         }
 
+        val contextWindowPairs = aiSettingsPrefs?.current()?.contextWindowPairs ?: 6
+        val memCtx = conversationMemoryManager?.recordIncomingUserMessage(
+            conversationKey = convKey,
+            packageName = payload.packageName,
+            isGroup = payload.isGroup,
+            displayName = payload.senderName,
+            phone = payload.phone,
+            messageText = payload.messageText,
+            contextWindowPairs = contextWindowPairs,
+            isSandbox = false
+        )
+        val activeSaCtx = conversationMemoryManager?.getActiveKnowledgeContext(convKey)
+        val activeProduct = memCtx?.lastProductDiscussed.orEmpty()
+        val hasActiveContext = memCtx?.let {
+            conversationMemoryManager.hasActiveContextualHistory(it, excludeLastUserMessage = true)
+        } == true || activeSaCtx != null
+        val preEval = ExternalReplyQualityGuard.evaluatePreExternal(
+            userMessage = payload.messageText,
+            activeProduct = activeProduct,
+            hasActiveContext = hasActiveContext,
+            waitingForCategoryClarification = activeSaCtx?.clarificationNeeded == true
+        )
+        val effectiveProductHint = preEval.activeProductHint.ifBlank { activeProduct }
+
+        if (preEval.shortCircuitReply != null) {
+            val shortCircuitText = preEval.shortCircuitReply
+            val sendOutcome = replyDispatcher.dispatchReply(
+                msgKey = msgKey,
+                targetPackage = payload.packageName,
+                senderName = payload.senderName,
+                replyText = shortCircuitText,
+                replyAction = payload.replyAction,
+                contentIntent = payload.contentIntent,
+                useAccessibilityFallback = useAccessibilityFallback,
+                directMethodLabel = if (webhookEnabled) "Webhook-DirectReply" else "SmartAdvisor-DirectReply",
+                accessibilityMethodLabel = if (webhookEnabled) "Webhook-Accessibility" else "SmartAdvisor-Accessibility",
+                directSendInvoker = payload.directSendInvoker,
+                contentSendInvoker = payload.contentSendInvoker
+            )
+            return handleExternalSendOutcome(
+                sendOutcome = sendOutcome,
+                payload = payload,
+                msgKey = msgKey,
+                convKey = convKey,
+                webhookEnabled = webhookEnabled,
+                loggedReply = shortCircuitText,
+                activeProductHint = effectiveProductHint,
+                contextWindowPairs = contextWindowPairs,
+                externalTraceId = DiagnosticTraceContext.newTraceId(),
+                now = now
+            )
+        }
+
+        val outboundText = preEval.rewrittenOutboundQuery?.takeIf { it.isNotBlank() } ?: payload.messageText
         val msg = IncomingMessage(
             app = payload.packageName,
             sender = payload.senderName,
             senderName = payload.senderName,
-            message = payload.messageText,
+            message = outboundText,
             phone = payload.phone,
             groupName = payload.groupName.orEmpty(),
             isGroup = payload.isGroup,
@@ -423,7 +478,8 @@ class NotificationCoordinator internal constructor(
                     msg = msg,
                     idempotencyKey = msgKey,
                     excludeProductIds = excludeIds,
-                    traceId = externalTraceId
+                    traceId = externalTraceId,
+                    activeContext = activeSaCtx
                 )
             }
             else -> {
@@ -439,7 +495,9 @@ class NotificationCoordinator internal constructor(
                 } else {
                     "reply"
                 }
-                val parsedSa = if (!webhookEnabled && saEnabled) {
+                val isSaEndpoint = saEnabled ||
+                    (webhookEnabled && serverConfig != null && SmartAdvisorAuthResolver.isSmartAdvisorUrl(serverConfig.url))
+                val parsedSa = if (isSaEndpoint) {
                     SmartAdvisorResponseParser.parseReplyEndpoint(
                         body = result.body,
                         preferredReplyKey = replyKey
@@ -447,17 +505,11 @@ class NotificationCoordinator internal constructor(
                 } else {
                     null
                 }
-                if (parsedSa != null) {
-                    val shownIds = parsedSa.products.mapNotNull { it.productId }
-                    if (shownIds.isNotEmpty()) {
-                        conversationMemoryManager?.recordShownProductIds(convKey, shownIds)
-                    }
-                }
 
-                val isProductImage = parsedSa?.responseType == ResponseType.PRODUCT_IMAGE &&
+                val isProductImageCandidate = parsedSa?.responseType == ResponseType.PRODUCT_IMAGE &&
                     parsedSa.selectedProduct?.canSendAsImage() == true
-                val selectedProduct = if (isProductImage) parsedSa?.selectedProduct else null
-                val categoryCard = if (!isProductImage &&
+                val candidateProduct = if (isProductImageCandidate) parsedSa?.selectedProduct else null
+                val candidateCategoryCard = if (!isProductImageCandidate &&
                     parsedSa?.categoryCard?.canSendAsImage() == true &&
                     (parsedSa.responseType == ResponseType.CATEGORY_LINK || parsedSa.productNotFound)
                 ) {
@@ -465,29 +517,57 @@ class NotificationCoordinator internal constructor(
                 } else {
                     null
                 }
-                val reply = when {
-                    isProductImage && selectedProduct != null -> selectedProduct.buildCaption()
-                    categoryCard != null -> parsedSa?.replyText?.takeIf { it.isNotBlank() }
-                        ?: categoryCard.buildCaption(parsedSa?.storeName.orEmpty())
+                val rawCandidateReply = when {
+                    isProductImageCandidate && candidateProduct != null -> candidateProduct.buildCaption()
+                    candidateCategoryCard != null -> parsedSa?.replyText?.takeIf { it.isNotBlank() }
+                        ?: candidateCategoryCard.buildCaption(parsedSa?.storeName.orEmpty())
                     else -> parsedSa?.replyText?.takeIf { it.isNotBlank() }
                         ?: VariableEngine.extractReply(result.body, replyKey)
                 }
 
-                if (reply.isNullOrBlank() && selectedProduct == null && categoryCard == null) {
+                if (rawCandidateReply.isNullOrBlank() && candidateProduct == null && candidateCategoryCard == null) {
                     idempotencyGuard.markCompleted(msgKey)
                     CoordinatorResult(msgKey, "WEBHOOK_NO_REPLY")
                 } else {
+                    val guarded = ExternalReplyQualityGuard.guardExternalPayload(
+                        userMessage = payload.messageText,
+                        activeProduct = effectiveProductHint,
+                        followUpKind = preEval.followUpKind,
+                        rawReplyText = rawCandidateReply.orEmpty(),
+                        parsedPayload = parsedSa
+                    )
+                    val selectedProduct = if (guarded.suppressedProductCard) null else candidateProduct
+                    val categoryCard = if (guarded.suppressedCategoryCard) null else candidateCategoryCard
+
+                    if (parsedSa != null && !guarded.suppressedProductCard && !guarded.suppressedCategoryCard) {
+                        val shownIds = parsedSa.products.mapNotNull { it.productId }
+                        if (shownIds.isNotEmpty()) {
+                            conversationMemoryManager?.recordShownProductIds(convKey, shownIds)
+                        }
+                        parsedSa.activeContext?.let { ctx ->
+                            conversationMemoryManager?.recordActiveKnowledgeContext(convKey, ctx)
+                        }
+                    }
+
+                    val finalCaptionOrReply = when {
+                        selectedProduct != null -> selectedProduct.buildCaption()
+                        categoryCard != null -> guarded.replyText.ifBlank {
+                            categoryCard.buildCaption(parsedSa?.storeName.orEmpty())
+                        }
+                        else -> guarded.replyText
+                    }
                     val textFallback = when {
                         selectedProduct != null -> parsedSa?.replyText?.takeIf { it.isNotBlank() }
                             ?: selectedProduct.buildTextFallbackReply()
-                        categoryCard != null -> parsedSa?.replyText?.takeIf { it.isNotBlank() }
-                            ?: categoryCard.buildTextFallbackReply(parsedSa?.storeName.orEmpty())
-                        else -> reply.orEmpty()
+                        categoryCard != null -> guarded.replyText.ifBlank {
+                            categoryCard.buildTextFallbackReply(parsedSa?.storeName.orEmpty())
+                        }
+                        else -> finalCaptionOrReply
                     }
                     val loggedReply = when {
                         selectedProduct != null -> "[صورة منتج]\n${selectedProduct.buildCaption()}"
-                        categoryCard != null -> "[صورة تصنيف]\n${reply.orEmpty()}"
-                        else -> reply.orEmpty()
+                        categoryCard != null -> "[صورة تصنيف]\n$finalCaptionOrReply"
+                        else -> finalCaptionOrReply
                     }
 
                     val sendOutcome = when {
@@ -512,7 +592,7 @@ class NotificationCoordinator internal constructor(
                             targetPackage = payload.packageName,
                             senderName = payload.senderName,
                             categoryCard = categoryCard,
-                            captionText = reply.orEmpty(),
+                            captionText = finalCaptionOrReply,
                             fallbackTextReply = textFallback,
                             storeName = parsedSa?.storeName.orEmpty(),
                             replyAction = payload.replyAction,
@@ -532,102 +612,24 @@ class NotificationCoordinator internal constructor(
                             replyAction = payload.replyAction,
                             contentIntent = payload.contentIntent,
                             useAccessibilityFallback = useAccessibilityFallback,
-                            directMethodLabel = "Webhook-DirectReply",
-                            accessibilityMethodLabel = "Webhook-Accessibility",
+                            directMethodLabel = if (webhookEnabled) "Webhook-DirectReply" else "SmartAdvisor-DirectReply",
+                            accessibilityMethodLabel = if (webhookEnabled) "Webhook-Accessibility" else "SmartAdvisor-Accessibility",
                             directSendInvoker = payload.directSendInvoker,
                             contentSendInvoker = payload.contentSendInvoker
                         )
                     }
-                    when (sendOutcome) {
-                        is ReplyDispatcher.SendOutcome.Sent -> {
-                            diagnosticLogger?.logTrace(
-                                traceId = externalTraceId,
-                                operationType = "external_reply_dispatch",
-                                stage = DiagnosticStage.STAGE_12_REPLY_DISPLAYED_TO_USER,
-                                outcome = DiagnosticOutcome.SUCCESS,
-                                category = DiagnosticCategory.STAGE_PIPELINE,
-                                description = "تم إرسال الرد الخارجي للمستخدم عبر ${sendOutcome.deliveryMethod}",
-                                isVerboseStep = true
-                            )
-                            recordOutgoingReplyByKey(convKey, loggedReply)
-                            if (!sendOutcome.isHandoff) {
-                                idempotencyGuard.markCompleted(msgKey)
-                            }
-                            repository.recordReplyLog(
-                                ReplyLogEntity(
-                                    senderName = payload.senderName,
-                                    packageName = payload.packageName,
-                                    incomingMessage = payload.messageText,
-                                    sentReply = loggedReply,
-                                    isGroup = payload.isGroup,
-                                    deliveryMethod = sendOutcome.deliveryMethod,
-                                    timestamp = now,
-                                    msgKey = msgKey,
-                                    conversationKey = convKey,
-                                    sourceCategory = if (webhookEnabled) {
-                                        ReplySourceCategory.WEBHOOK.name
-                                    } else {
-                                        ReplySourceCategory.SMART_ADVISOR.name
-                                    }
-                                )
-                            )
-                            CoordinatorResult(msgKey, sendOutcome.deliveryMethod, loggedReply, isHandled = true)
-                        }
-                        is ReplyDispatcher.SendOutcome.FailedConfirmed -> {
-                            diagnosticLogger?.logTrace(
-                                traceId = externalTraceId,
-                                operationType = "external_reply_dispatch",
-                                stage = DiagnosticStage.STAGE_12_REPLY_DISPLAYED_TO_USER,
-                                outcome = DiagnosticOutcome.FAILURE,
-                                category = DiagnosticCategory.REPLY_ANOMALY,
-                                errorCode = "reply_not_displayed_in_ui",
-                                description = "وصل الرد من الخادم ولم يظهر/يُرسل للمستخدم: ${sendOutcome.error}",
-                                anomalies = listOf(DiagnosticAnomaly.REPLY_NOT_DISPLAYED_IN_UI)
-                            )
-                            idempotencyGuard.markFailedConfirmed(msgKey)
-                            repository.recordReplyLog(
-                                ReplyLogEntity(
-                                    senderName = payload.senderName,
-                                    packageName = payload.packageName,
-                                    incomingMessage = payload.messageText,
-                                    sentReply = sendOutcome.error,
-                                    isGroup = payload.isGroup,
-                                    deliveryMethod = MessageQueueWorker.STATUS_FAILED_CONFIRMED,
-                                    timestamp = now,
-                                    msgKey = msgKey,
-                                    conversationKey = convKey
-                                )
-                            )
-                            CoordinatorResult(msgKey, MessageQueueWorker.STATUS_FAILED_CONFIRMED)
-                        }
-                        is ReplyDispatcher.SendOutcome.DeliveryUnknown -> {
-                            diagnosticLogger?.logTrace(
-                                traceId = externalTraceId,
-                                operationType = "external_reply_dispatch",
-                                stage = DiagnosticStage.STAGE_12_REPLY_DISPLAYED_TO_USER,
-                                outcome = DiagnosticOutcome.UNKNOWN,
-                                category = DiagnosticCategory.REPLY_ANOMALY,
-                                errorCode = "reply_delivery_unknown",
-                                description = "حالة عرض الرد الخارجي للمستخدم غير مؤكدة: ${sendOutcome.error}",
-                                anomalies = listOf(DiagnosticAnomaly.REPLY_NOT_DISPLAYED_IN_UI)
-                            )
-                            idempotencyGuard.markDeliveryUnknown(msgKey)
-                            repository.recordReplyLog(
-                                ReplyLogEntity(
-                                    senderName = payload.senderName,
-                                    packageName = payload.packageName,
-                                    incomingMessage = payload.messageText,
-                                    sentReply = sendOutcome.error,
-                                    isGroup = payload.isGroup,
-                                    deliveryMethod = MessageQueueWorker.STATUS_DELIVERY_UNKNOWN,
-                                    timestamp = now,
-                                    msgKey = msgKey,
-                                    conversationKey = convKey
-                                )
-                            )
-                            CoordinatorResult(msgKey, MessageQueueWorker.STATUS_DELIVERY_UNKNOWN)
-                        }
-                    }
+                    handleExternalSendOutcome(
+                        sendOutcome = sendOutcome,
+                        payload = payload,
+                        msgKey = msgKey,
+                        convKey = convKey,
+                        webhookEnabled = webhookEnabled,
+                        loggedReply = loggedReply,
+                        activeProductHint = effectiveProductHint,
+                        contextWindowPairs = contextWindowPairs,
+                        externalTraceId = externalTraceId,
+                        now = now
+                    )
                 }
             }
             is HttpTransport.Result.Conflict -> {
@@ -704,6 +706,124 @@ class NotificationCoordinator internal constructor(
                         CoordinatorResult(msgKey, MessageQueueWorker.STATUS_FAILED_CONFIRMED)
                     }
                 }
+            }
+        }
+    }
+
+    private suspend fun handleExternalSendOutcome(
+        sendOutcome: ReplyDispatcher.SendOutcome,
+        payload: NotificationPayload,
+        msgKey: String,
+        convKey: String,
+        webhookEnabled: Boolean,
+        loggedReply: String,
+        activeProductHint: String,
+        contextWindowPairs: Int,
+        externalTraceId: String,
+        now: Long
+    ): CoordinatorResult {
+        return when (sendOutcome) {
+            is ReplyDispatcher.SendOutcome.Sent -> {
+                diagnosticLogger?.logTrace(
+                    traceId = externalTraceId,
+                    operationType = "external_reply_dispatch",
+                    stage = DiagnosticStage.STAGE_12_REPLY_DISPLAYED_TO_USER,
+                    outcome = DiagnosticOutcome.SUCCESS,
+                    category = DiagnosticCategory.STAGE_PIPELINE,
+                    description = "تم إرسال الرد الخارجي للمستخدم عبر ${sendOutcome.deliveryMethod}",
+                    isVerboseStep = true
+                )
+                recordOutgoingReplyByKey(convKey, loggedReply)
+                if (sendOutcome.isHandoff) {
+                    conversationMemoryManager?.stagePendingAssistantTurn(
+                        msgKey = msgKey,
+                        conversationKey = convKey,
+                        assistantReply = loggedReply,
+                        isSandbox = false
+                    )
+                } else {
+                    idempotencyGuard.markCompleted(msgKey)
+                    conversationMemoryManager?.commitAssistantTurnImmediately(
+                        conversationKey = convKey,
+                        assistantReply = loggedReply,
+                        contextWindowPairs = contextWindowPairs,
+                        productOverride = activeProductHint,
+                        isSandbox = false
+                    )
+                }
+                repository.recordReplyLog(
+                    ReplyLogEntity(
+                        senderName = payload.senderName,
+                        packageName = payload.packageName,
+                        incomingMessage = payload.messageText,
+                        sentReply = loggedReply,
+                        isGroup = payload.isGroup,
+                        deliveryMethod = sendOutcome.deliveryMethod,
+                        timestamp = now,
+                        msgKey = msgKey,
+                        conversationKey = convKey,
+                        sourceCategory = if (webhookEnabled) {
+                            ReplySourceCategory.WEBHOOK.name
+                        } else {
+                            ReplySourceCategory.SMART_ADVISOR.name
+                        }
+                    )
+                )
+                CoordinatorResult(msgKey, sendOutcome.deliveryMethod, loggedReply, isHandled = true)
+            }
+            is ReplyDispatcher.SendOutcome.FailedConfirmed -> {
+                diagnosticLogger?.logTrace(
+                    traceId = externalTraceId,
+                    operationType = "external_reply_dispatch",
+                    stage = DiagnosticStage.STAGE_12_REPLY_DISPLAYED_TO_USER,
+                    outcome = DiagnosticOutcome.FAILURE,
+                    category = DiagnosticCategory.REPLY_ANOMALY,
+                    errorCode = "reply_not_displayed_in_ui",
+                    description = "وصل الرد من الخادم ولم يظهر/يُرسل للمستخدم: ${sendOutcome.error}",
+                    anomalies = listOf(DiagnosticAnomaly.REPLY_NOT_DISPLAYED_IN_UI)
+                )
+                idempotencyGuard.markFailedConfirmed(msgKey)
+                repository.recordReplyLog(
+                    ReplyLogEntity(
+                        senderName = payload.senderName,
+                        packageName = payload.packageName,
+                        incomingMessage = payload.messageText,
+                        sentReply = sendOutcome.error,
+                        isGroup = payload.isGroup,
+                        deliveryMethod = MessageQueueWorker.STATUS_FAILED_CONFIRMED,
+                        timestamp = now,
+                        msgKey = msgKey,
+                        conversationKey = convKey
+                    )
+                )
+                CoordinatorResult(msgKey, MessageQueueWorker.STATUS_FAILED_CONFIRMED)
+            }
+            is ReplyDispatcher.SendOutcome.DeliveryUnknown -> {
+                diagnosticLogger?.logTrace(
+                    traceId = externalTraceId,
+                    operationType = "external_reply_dispatch",
+                    stage = DiagnosticStage.STAGE_12_REPLY_DISPLAYED_TO_USER,
+                    outcome = DiagnosticOutcome.UNKNOWN,
+                    category = DiagnosticCategory.REPLY_ANOMALY,
+                    errorCode = "reply_delivery_unknown",
+                    description = "حالة عرض الرد الخارجي للمستخدم غير مؤكدة: ${sendOutcome.error}",
+                    anomalies = listOf(DiagnosticAnomaly.REPLY_NOT_DISPLAYED_IN_UI)
+                )
+                idempotencyGuard.markDeliveryUnknown(msgKey)
+                repository.recordReplyLog(
+                    ReplyLogEntity(
+                        senderName = payload.senderName,
+                        packageName = payload.packageName,
+                        incomingMessage = payload.messageText,
+                        sentReply = sendOutcome.error,
+                        isGroup = payload.isGroup,
+                        deliveryMethod = MessageQueueWorker.STATUS_DELIVERY_UNKNOWN,
+                        timestamp = now,
+                        msgKey = msgKey,
+                        conversationKey = convKey
+                    )
+                )
+                CoordinatorResult(msgKey, MessageQueueWorker.STATUS_DELIVERY_UNKNOWN)
             }
         }
     }

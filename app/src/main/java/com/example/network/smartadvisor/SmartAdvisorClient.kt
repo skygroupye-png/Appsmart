@@ -273,24 +273,45 @@ class SmartAdvisorClient internal constructor(
 
     fun buildBody(
         msg: IncomingMessage,
-        excludeProductIds: List<Long> = emptyList()
+        excludeProductIds: List<Long> = emptyList(),
+        activeContext: SaActiveContext? = null
     ): String {
+        val mergedShownIds = (activeContext?.shownProductIds.orEmpty() + excludeProductIds)
+            .filter { it > 0L }
+            .distinct()
         return buildJsonObject {
             put("app", JsonPrimitive(msg.app))
             put("sender", JsonPrimitive(msg.sender))
             put("message", JsonPrimitive(msg.message))
             put("group_name", JsonPrimitive(msg.groupName))
             put("phone", JsonPrimitive(msg.phone))
-            if (excludeProductIds.isNotEmpty()) {
+            if (activeContext != null || mergedShownIds.isNotEmpty()) {
                 put(
                     "active_context",
                     buildJsonObject {
-                        put(
-                            "shown_product_ids",
-                            buildJsonArray {
-                                excludeProductIds.distinct().forEach { add(JsonPrimitive(it)) }
-                            }
-                        )
+                        if (activeContext?.categoryId != null) {
+                            put("category_id", JsonPrimitive(activeContext.categoryId))
+                        }
+                        if (activeContext?.categoryName?.isNotBlank() == true) {
+                            put("category_name", JsonPrimitive(activeContext.categoryName))
+                        }
+                        if (activeContext?.categoryUrl?.isNotBlank() == true) {
+                            put("category_url", JsonPrimitive(activeContext.categoryUrl))
+                        }
+                        if (activeContext?.productType?.isNotBlank() == true) {
+                            put("product_type", JsonPrimitive(activeContext.productType))
+                        }
+                        if (activeContext?.conceptKey?.isNotBlank() == true) {
+                            put("concept_key", JsonPrimitive(activeContext.conceptKey))
+                        }
+                        if (mergedShownIds.isNotEmpty()) {
+                            put(
+                                "shown_product_ids",
+                                buildJsonArray {
+                                    mergedShownIds.forEach { add(JsonPrimitive(it)) }
+                                }
+                            )
+                        }
                     }
                 )
             }
@@ -301,7 +322,8 @@ class SmartAdvisorClient internal constructor(
         msg: IncomingMessage,
         idempotencyKey: String? = null,
         excludeProductIds: List<Long> = emptyList(),
-        traceId: String = DiagnosticTraceContext.newTraceId()
+        traceId: String = DiagnosticTraceContext.newTraceId(),
+        activeContext: SaActiveContext? = null
     ): HttpTransport.Result {
         val url = endpoint()
         if (url.isBlank()) {
@@ -348,7 +370,7 @@ class SmartAdvisorClient internal constructor(
             url = url,
             method = "POST",
             headers = headers,
-            body = buildBody(msg, excludeProductIds),
+            body = buildBody(msg, excludeProductIds, activeContext),
             contentType = "JSON",
             maxAttempts = effectiveAttempts(),
             timeoutSeconds = effectiveTimeoutSeconds(),

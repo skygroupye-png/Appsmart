@@ -42,7 +42,8 @@ object SmartAdvisorResponseParser {
         val categoryCard: CategoryCardPayload? = null,
         val apiVersion: String = "",
         val serverResponseType: String = "",
-        val structuredQuestion: SmartAdvisorClient.SaStructuredQuestion? = null
+        val structuredQuestion: SmartAdvisorClient.SaStructuredQuestion? = null,
+        val activeContext: SmartAdvisorClient.SaActiveContext? = null
     )
 
     private val json = Json { ignoreUnknownKeys = true }
@@ -137,8 +138,9 @@ object SmartAdvisorResponseParser {
         val structuredQuestion = parseStructuredQuestion(
             (root["question"] as? JsonObject) ?: (dataObj["question"] as? JsonObject)
         )
+        val ctxObj = (root["active_context"] as? JsonObject) ?: (dataObj["active_context"] as? JsonObject)
 
-        return classifyPayload(
+        val classified = classifyPayload(
             intent = intent,
             products = rawProducts,
             replyText = directReply,
@@ -161,6 +163,48 @@ object SmartAdvisorResponseParser {
             apiVersion = apiVersion,
             serverResponseType = serverResponseType,
             structuredQuestion = structuredQuestion
+        )
+        val parsedActiveCtx = buildActiveContextFromReply(
+            ctxObj = ctxObj,
+            classified = classified
+        )
+        return if (parsedActiveCtx != null) classified.copy(activeContext = parsedActiveCtx) else classified
+    }
+
+    private fun buildActiveContextFromReply(
+        ctxObj: JsonObject?,
+        classified: ParsedPayload
+    ): SmartAdvisorClient.SaActiveContext? {
+        val ctxCatName = ctxObj?.get("category_name")?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
+        val ctxCatUrl = ctxObj?.get("category_url")?.jsonPrimitive?.contentOrNull?.trim()
+            ?.takeIf { ProductMessage.isValidWebUrl(it) }
+        val isCtxJunk = com.example.engine.ExternalReplyQualityGuard.isUncategorizedTextOrUrl(ctxCatName) ||
+            com.example.engine.ExternalReplyQualityGuard.isUncategorizedTextOrUrl(ctxCatUrl)
+        val effCatName = if (isCtxJunk) classified.categoryName else ctxCatName.ifBlank { classified.categoryName }
+        val effCatUrl = if (isCtxJunk) classified.categoryUrl else (ctxCatUrl ?: classified.categoryUrl)
+        val effCatId = ctxObj?.get("category_id")?.jsonPrimitive?.longOrNull ?: classified.categoryId
+        val effClarify = ctxObj?.get("clarification_needed")?.jsonPrimitive?.booleanOrNull ?: classified.clarificationNeeded
+        val effProductType = ctxObj?.get("product_type")?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
+        val effConceptKey = ctxObj?.get("concept_key")?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
+        val shownIds = (ctxObj?.get("shown_product_ids") as? JsonArray)
+            ?.mapNotNull { it.jsonPrimitive.longOrNull }
+            ?: classified.products.mapNotNull { it.productId }
+
+        val hasData = !isCtxJunk && (effCatId != null || effCatName.isNotBlank() || effProductType.isNotBlank() || shownIds.isNotEmpty() || effClarify)
+        if (!hasData) return null
+        return SmartAdvisorClient.SaActiveContext(
+            rawJson = ctxObj?.toString() ?: "{}",
+            categoryId = effCatId,
+            categoryName = effCatName,
+            categoryUrl = effCatUrl,
+            productType = effProductType,
+            shownProductIds = shownIds,
+            parentCategoryId = classified.parentCategoryId,
+            parentCategoryName = classified.parentCategoryName,
+            categoryPath = classified.categoryPath,
+            categoryLevel = classified.categoryLevel,
+            conceptKey = effConceptKey,
+            clarificationNeeded = effClarify
         )
     }
 
@@ -246,9 +290,16 @@ object SmartAdvisorResponseParser {
         structuredQuestion: SmartAdvisorClient.SaStructuredQuestion? = null
     ): ParsedPayload {
         val normalizedIntent = intent.trim().uppercase()
+        val isJunkCategory = com.example.engine.ExternalReplyQualityGuard.isUncategorizedTextOrUrl(categoryName) ||
+            com.example.engine.ExternalReplyQualityGuard.isUncategorizedTextOrUrl(categoryUrl) ||
+            com.example.engine.ExternalReplyQualityGuard.isUncategorizedTextOrUrl(categoryCard?.title) ||
+            com.example.engine.ExternalReplyQualityGuard.isUncategorizedTextOrUrl(categoryCard?.url)
+        val safeCategoryName = if (isJunkCategory) "" else categoryName
+        val safeCategoryUrl = if (isJunkCategory) null else categoryUrl
         val resolvedCardImage = categoryCard?.imageUrl?.takeIf { ProductMessage.isValidProductImageUrl(it) }
             ?: categoryImage?.takeIf { ProductMessage.isValidProductImageUrl(it) }
         val effectiveCategoryCard = when {
+            isJunkCategory -> null
             clarificationNeeded -> null
             exactProductMatched && !productNotFound -> null
             categoryCard != null && categoryCard.isValid() -> {
@@ -259,13 +310,13 @@ object SmartAdvisorResponseParser {
                 }
             }
             (productNotFound || normalizedIntent in CATEGORY_INTENTS) &&
-                categoryUrl != null &&
-                ProductMessage.isValidWebUrl(categoryUrl) &&
-                categoryName.isNotBlank() -> CategoryCardPayload(
+                safeCategoryUrl != null &&
+                ProductMessage.isValidWebUrl(safeCategoryUrl) &&
+                safeCategoryName.isNotBlank() -> CategoryCardPayload(
                 categoryId = categoryId,
-                title = categoryName,
+                title = safeCategoryName,
                 subtitle = categoryPath.ifBlank { parentCategoryName },
-                url = categoryUrl,
+                url = safeCategoryUrl,
                 imageUrl = resolvedCardImage,
                 productCount = 0,
                 ctaLabel = "عرض التصنيف"
@@ -276,7 +327,7 @@ object SmartAdvisorResponseParser {
         // 1. Category browse / link MUST never turn into product images.
         // If clarification is needed without a resolved URL, keep as TEXT_MESSAGE so we don't emit empty link payloads.
         if (normalizedIntent in CATEGORY_INTENTS) {
-            val catResponseType = if (clarificationNeeded && categoryUrl == null) {
+            val catResponseType = if (clarificationNeeded && safeCategoryUrl == null) {
                 ResponseType.TEXT_MESSAGE
             } else {
                 ResponseType.CATEGORY_LINK
@@ -290,8 +341,8 @@ object SmartAdvisorResponseParser {
                 storeName = storeName,
                 intent = intent,
                 categoryId = categoryId,
-                categoryName = categoryName,
-                categoryUrl = categoryUrl,
+                categoryName = safeCategoryName,
+                categoryUrl = safeCategoryUrl,
                 parentCategoryId = parentCategoryId,
                 parentCategoryName = parentCategoryName,
                 categoryPath = categoryPath,
@@ -318,8 +369,8 @@ object SmartAdvisorResponseParser {
                 storeName = storeName,
                 intent = intent,
                 categoryId = categoryId,
-                categoryName = categoryName,
-                categoryUrl = categoryUrl,
+                categoryName = safeCategoryName,
+                categoryUrl = safeCategoryUrl,
                 parentCategoryId = parentCategoryId,
                 parentCategoryName = parentCategoryName,
                 categoryPath = categoryPath,
@@ -349,8 +400,8 @@ object SmartAdvisorResponseParser {
                     storeName = storeName,
                     intent = intent,
                     categoryId = categoryId,
-                    categoryName = categoryName,
-                    categoryUrl = categoryUrl,
+                    categoryName = safeCategoryName,
+                    categoryUrl = safeCategoryUrl,
                     parentCategoryId = parentCategoryId,
                     parentCategoryName = parentCategoryName,
                     categoryPath = categoryPath,
@@ -380,8 +431,8 @@ object SmartAdvisorResponseParser {
                     storeName = storeName,
                     intent = intent,
                     categoryId = categoryId,
-                    categoryName = categoryName,
-                    categoryUrl = categoryUrl,
+                    categoryName = safeCategoryName,
+                    categoryUrl = safeCategoryUrl,
                     parentCategoryId = parentCategoryId,
                     parentCategoryName = parentCategoryName,
                     categoryPath = categoryPath,
@@ -405,8 +456,8 @@ object SmartAdvisorResponseParser {
                 storeName = storeName,
                 intent = intent,
                 categoryId = categoryId,
-                categoryName = categoryName,
-                categoryUrl = categoryUrl,
+                categoryName = safeCategoryName,
+                categoryUrl = safeCategoryUrl,
                 parentCategoryId = parentCategoryId,
                 parentCategoryName = parentCategoryName,
                 categoryPath = categoryPath,
@@ -433,8 +484,8 @@ object SmartAdvisorResponseParser {
                 storeName = storeName,
                 intent = intent,
                 categoryId = categoryId,
-                categoryName = categoryName,
-                categoryUrl = categoryUrl,
+                categoryName = safeCategoryName,
+                categoryUrl = safeCategoryUrl,
                 parentCategoryId = parentCategoryId,
                 parentCategoryName = parentCategoryName,
                 categoryPath = categoryPath,
@@ -460,8 +511,8 @@ object SmartAdvisorResponseParser {
             storeName = storeName,
             intent = intent,
             categoryId = categoryId,
-            categoryName = categoryName,
-            categoryUrl = categoryUrl,
+            categoryName = safeCategoryName,
+            categoryUrl = safeCategoryUrl,
             parentCategoryId = parentCategoryId,
             parentCategoryName = parentCategoryName,
             categoryPath = categoryPath,

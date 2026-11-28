@@ -132,6 +132,12 @@ class ConversationMemoryManager(
 
         val newProduct = when {
             productTopicShifted -> extractedProduct
+            extractedProduct.isNotBlank() &&
+                current.lastProductDiscussed.isNotBlank() &&
+                current.lastProductDiscussed.length > extractedProduct.length &&
+                ExternalReplyQualityGuard.extractMeaningfulProductTokens(extractedProduct)
+                    .all { tok -> tok in ExternalReplyQualityGuard.extractMeaningfulProductTokens(current.lastProductDiscussed) } ->
+                current.lastProductDiscussed
             extractedProduct.isNotBlank() -> extractedProduct
             else -> refineProductWithFollowUp(current.lastProductDiscussed, cleanText, extractedPrefs)
         }
@@ -492,7 +498,10 @@ class ConversationMemoryManager(
             Triple("ملابس", true, listOf("ثوب", "قميص", "جاكيت", "ملابس", "فستان", "تيشيرت")),
             Triple("إلكترونيات", true, listOf("جوال", "هاتف", "لابتوب", "سماعة", "ساعة ذكية", "شاحن", "كاميرا")),
             Triple("ساعات", true, listOf("ساعة", "ساعات", "watch")),
-            Triple("العناية والتجميل", true, listOf("كريم", "سيروم", "شامبو", "تجميل", "بشرة")),
+            Triple("العناية والتجميل", true, listOf(
+                "كريم", "سيروم", "شامبو", "تجميل", "بشرة",
+                "صابون", "صابونة", "صوابين", "غسول", "مقشر", "لوشن", "مرطب", "واقي", "تفتيح", "الورس", "ورس", "soap"
+            )),
             Triple("الأثاث والمنزل", true, listOf("طاولة", "كرسي", "مفرش", "أثاث", "مصباح")),
             Triple("الشحن والتوصيل", false, listOf("شحن", "توصيل", "شركة الشحن", "مدة التوصيل")),
             Triple("الاسترجاع والاستبدال", false, listOf("استرجاع", "استبدال", "ارجاع", "مرتجع")),
@@ -512,12 +521,16 @@ class ConversationMemoryManager(
         )
 
         private val PRODUCT_INTENT_PREFIX_REGEX = Regex(
-            """^(?:أبحث عن|ابحث عن|أريد|اريد|أبي|ابي|ابغى|أبغى|عندكم|هل يوجد|بكم|كم سعر)\s+(.+)$"""
+            """^(?:أبحث عن|ابحث عن|أريد|اريد|أبي|ابي|ابغى|أبغى|أشتي|اشتي|طلبي|في عندكم|هل يوجد|هل يتوفر|عندكم|بكم|كم سعر)\s+(.+)$"""
         )
 
         private val NON_PRODUCT_FOLLOWUPS = setOf(
-            "كم سعره", "كم سعره؟", "كم السعر", "كم السعر؟", "بكم", "بكم؟",
-            "هل متوفر", "هل متوفر؟", "السعر", "التوصيل", "الشحن"
+            "كم سعره", "كم سعره؟", "كم السعر", "كم السعر؟", "بكم", "بكم؟", "بكم سعره", "بكم سعره؟",
+            "هل متوفر", "هل متوفر؟", "السعر", "التوصيل", "الشحن",
+            "ارسلي صورته", "ارسل صورته", "ممكن صورته", "صورته", "صور له",
+            "تم", "تمام", "طيب", "شكراً", "شكرا", "ماشي", "اوكي", "أوكي",
+            "متى", "متي", "ومتى", "ومتي", "بيتوفر عندكم طيب او لا", "طيب متي بيتوفر",
+            "بس يتوفر عندكم كلموني", "كلموني"
         )
 
         fun detectTopicCategory(text: String): String {
@@ -539,18 +552,38 @@ class ConversationMemoryManager(
 
         private fun extractProductHint(text: String, topicInfo: Pair<String, Boolean>?): String {
             val clean = text.trim()
-            if (clean.isEmpty() || clean.length > 70) return ""
+            if (clean.isEmpty() || clean.length > 180) return ""
             val normLower = clean.lowercase()
             if (normLower in NON_PRODUCT_FOLLOWUPS) return ""
+            val preEval = ExternalReplyQualityGuard.evaluatePreExternal(
+                userMessage = clean,
+                activeProduct = "",
+                hasActiveContext = false
+            )
+            if (preEval.followUpKind == ExternalReplyQualityGuard.FollowUpKind.ACKNOWLEDGMENT ||
+                preEval.followUpKind == ExternalReplyQualityGuard.FollowUpKind.RESTOCK_NOTIFY_REQUEST ||
+                preEval.followUpKind == ExternalReplyQualityGuard.FollowUpKind.IMAGE_FOLLOWUP ||
+                preEval.followUpKind == ExternalReplyQualityGuard.FollowUpKind.PRICE_FOLLOWUP
+            ) {
+                return ""
+            }
+            if (preEval.followUpKind == ExternalReplyQualityGuard.FollowUpKind.RESTOCK_TIMING_OR_AVAILABILITY &&
+                ExternalReplyQualityGuard.extractMeaningfulProductTokens(clean).isEmpty()
+            ) {
+                return ""
+            }
             if (clean.contains("بسعر مناسب") || clean.startsWith("هل يوجد لون") || clean.startsWith("أريده")) {
                 if (topicInfo?.second != true) return ""
             }
+            val candidate = ExternalReplyQualityGuard.extractCleanProductCandidate(clean)
             if (topicInfo != null && topicInfo.second) {
+                if (candidate.isNotBlank()) return candidate
                 return PRODUCT_INTENT_PREFIX_REGEX.find(clean)?.groupValues?.getOrNull(1)?.trim()
-                    ?.takeIf { it.isNotBlank() } ?: clean
+                    ?.takeIf { it.isNotBlank() && it.length <= 80 } ?: clean.take(80)
             }
             // Dynamic product noun extraction for arbitrary catalog queries ("أبحث عن خلاط للمطبخ")
             if (topicInfo == null) {
+                if (candidate.isNotBlank()) return candidate
                 val match = PRODUCT_INTENT_PREFIX_REGEX.find(clean)
                 val extracted = match?.groupValues?.getOrNull(1)?.trim().orEmpty()
                 if (extracted.length in 2..45 && !extracted.startsWith("سعره")) {

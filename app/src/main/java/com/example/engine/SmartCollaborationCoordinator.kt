@@ -1182,7 +1182,8 @@ class SmartCollaborationCoordinator(
                 parsedPayload = parsedKnowledge,
                 webhookDataSnippet = webhookDataSnippet,
                 anomalies = composedAnomalies,
-                containsEphemeralLink = deliveryContainsEphemeralLink
+                containsEphemeralLink = deliveryContainsEphemeralLink,
+                userMessage = input.messageText
             )
             detailed.copy(
                 text = AIReplyEngine.enforceToneAndLength(detailed.text, aiSettings)
@@ -1643,6 +1644,8 @@ class SmartCollaborationCoordinator(
             append("- إذا كانت الرسالة غير مفهومة أو عشوائية أو غامضة بلا دليل كافٍ حتى مع السياق: لا تخمّن نية العميل، ولا تطلب منتجات أو تصنيفات غير مرتبطة (اجعل needs_store_data=false و needs_webhook_data=false)، ولا تعِد إجابة قديمة غير مرتبطة؛ بل أعد intent=\"UNKNOWN_INTENT\" و confidence أقل من 0.45 و reply=\"\".\n")
             append("- يمكنك استدعاء Smart Advisor فقط أو Webhook فقط أو كليهما معاً أو عدم استدعاء أي أداة إذا كانت الرسالة محادثة عامة.\n")
             append("- لا تخترع أسعاراً أو توفر منتجات أو روابط تصنيفات أو حالات طلبات؛ إذا احتجت بيانات المتجر اجعل needs_store_data=true، وإذا احتجت النظام الخارجي اجعل needs_webhook_data=true.\n")
+            append("- لا تبحث في المتجر أو الويبهوك بكلمات تأكيد أو توقيت قصيرة مثل «تم» أو «ومتى» أو «كلموني» أو «ارسلي صورته» بمفردها؛ اربط أسئلة الصورة والسعر والتوفر بالمنتج النشط في السياق، وأجب على عبارات الشكر والتنبيه عند التوفر مباشرة بلباقة دون استدعاء البحث عن كلمات مثل «تم» أو «ومتى».\n")
+            append("- لا تقترح أبداً تصنيفاً باسم «لا يوجد تصنيف» أو رابطاً غير مصنف (without-dashtabandi)، ولا تطابق طلبات الصابون والعناية بالبشرة مع «أطباق الصابون» أو الأدوات المنزلية.\n")
             if (!saAvailable || capabilities?.accountActionsEnabled != true) {
                 append("- إجراءات الحساب غير متاحة حالياً.\n")
             }
@@ -1758,7 +1761,9 @@ class SmartCollaborationCoordinator(
         val tokens = listOf(
             "سعره", "كم سعره", "بكم", "لونه", "لون ", "مقاسه", "مقاس ",
             "متوفر", "موجود", "تفاصيله", "مواصفاته", "أبيض", "اسود", "أسود",
-            "رجالي", "نسائي", "price", "color", "size", "available"
+            "رجالي", "نسائي", "صورته", "صورة", "ومتي", "ومتى", "متي", "متى",
+            "بيتوفر", "يتوفر", "توفروه", "كلموني", "طيب او لا", "طيب أو لا",
+            "price", "color", "size", "available", "photo", "image"
         )
         return tokens.any { clean.contains(it) }
     }

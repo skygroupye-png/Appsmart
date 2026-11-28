@@ -79,14 +79,14 @@ class AutoMateRepository @Inject constructor(
                     keyword = "السلام عليكم, مرحبا, أهلا",
                     replyText = "وعليكم السلام ورحمة الله، أهلاً بك! أنا مشغول حالياً وسأرد عليك في أقرب وقت.",
                     matchType = MatchType.CONTAINS,
-                    isEnabled = true,
+                    isEnabled = false,
                     priority = 10
                 ),
                 ReplyRuleEntity(
                     keyword = "السعر, بكم, تفاصيل",
                     replyText = "أهلاً بك! شكراً لتواصلك، سأزودك بكافة التفاصيل والأسعار فور تفرغي.",
                     matchType = MatchType.CONTAINS,
-                    isEnabled = true,
+                    isEnabled = false,
                     priority = 8
                 ),
                 ReplyRuleEntity(

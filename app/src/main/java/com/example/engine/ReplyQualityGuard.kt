@@ -147,7 +147,8 @@ object ReplyQualityGuard {
         parsedPayload: SmartAdvisorResponseParser.ParsedPayload?,
         webhookDataSnippet: String,
         anomalies: List<DiagnosticAnomaly>,
-        containsEphemeralLink: Boolean
+        containsEphemeralLink: Boolean,
+        userMessage: String = ""
     ): String = polishAndGroundReplyDetailed(
         candidateReply = candidateReply,
         saIntent = saIntent,
@@ -156,7 +157,8 @@ object ReplyQualityGuard {
         parsedPayload = parsedPayload,
         webhookDataSnippet = webhookDataSnippet,
         anomalies = anomalies,
-        containsEphemeralLink = containsEphemeralLink
+        containsEphemeralLink = containsEphemeralLink,
+        userMessage = userMessage
     ).text
 
     fun polishAndGroundReplyDetailed(
@@ -167,7 +169,8 @@ object ReplyQualityGuard {
         parsedPayload: SmartAdvisorResponseParser.ParsedPayload?,
         webhookDataSnippet: String,
         anomalies: List<DiagnosticAnomaly>,
-        containsEphemeralLink: Boolean
+        containsEphemeralLink: Boolean,
+        userMessage: String = ""
     ): PolishResult {
         val repairs = mutableListOf<String>()
         val formatted = formatForWhatsApp(candidateReply)
@@ -237,12 +240,13 @@ object ReplyQualityGuard {
             }
 
             // Ensure resolved category browse / category link / unfound-product category card responses never drop the verified WooCommerce category link.
-            // Skip appending if the turn is asking a clarifying disambiguation question with no chosen category yet.
+            // Skip appending if the turn is asking a clarifying disambiguation question with no chosen category yet or if category is uncategorized.
             val catUrl = if (verifiedKnowledge.clarificationNeeded) {
                 null
             } else {
-                verifiedKnowledge.categoryUrl?.trim()?.takeIf { it.isNotEmpty() }
-                    ?: parsedPayload?.categoryUrl?.trim()?.takeIf { it.isNotEmpty() }
+                (verifiedKnowledge.categoryUrl?.trim()?.takeIf { it.isNotEmpty() }
+                    ?: parsedPayload?.categoryUrl?.trim()?.takeIf { it.isNotEmpty() })
+                    ?.takeUnless { ExternalReplyQualityGuard.isUncategorizedTextOrUrl(it) }
             }
             if ((upperIntent == "CATEGORY_BROWSE" || upperIntent == "CATEGORY_LINK" || verifiedKnowledge.productNotFound) &&
                 catUrl != null &&
@@ -288,6 +292,21 @@ object ReplyQualityGuard {
                     working = stripped
                 }
             }
+        }
+
+        val queryAnchor = listOf(userMessage, verifiedKnowledge?.requestedProductName.orEmpty())
+            .filter { it.isNotBlank() }
+            .joinToString(" ")
+        val postGuarded = ExternalReplyQualityGuard.guardExternalPayload(
+            userMessage = queryAnchor,
+            activeProduct = verifiedKnowledge?.requestedProductName.orEmpty(),
+            followUpKind = ExternalReplyQualityGuard.FollowUpKind.NONE,
+            rawReplyText = working,
+            parsedPayload = parsedPayload
+        )
+        if (postGuarded.repairReason.isNotBlank() && postGuarded.replyText != working) {
+            working = postGuarded.replyText
+            repairs += postGuarded.repairReason
         }
 
         return PolishResult(text = working, appliedRepairs = repairs.distinct())
