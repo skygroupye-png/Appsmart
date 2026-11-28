@@ -39,9 +39,15 @@ class BootReceiver : BroadcastReceiver() {
         val pendingResult = runCatching { goAsync() }.getOrNull()
         CoroutineScope(SupervisorJob() + Dispatchers.IO).launch {
             try {
-                if (settingsDataStore.autoReplyEnabled.first()) {
-                    val serviceIntent = Intent(appContext, AutoReplyKeepAliveService::class.java)
-                    ContextCompat.startForegroundService(appContext, serviceIntent)
+                val settings = settingsDataStore.currentSettings()
+                if (settings.keepAliveForegroundEnabled &&
+                    (settings.isAutoReplyEnabled || settings.isDrivingModeEnabled)
+                ) {
+                    AutoReplyKeepAliveService.syncState(
+                        context = appContext,
+                        active = true,
+                        drivingMode = settings.isDrivingModeEnabled
+                    )
                 }
             } finally {
                 pendingResult?.finish()

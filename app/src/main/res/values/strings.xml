@@ -17,6 +17,19 @@
     <string name="notif_service_title">AutoMate AI نشط</string>
     <string name="notif_service_body_auto">الرد التلقائي قيد التشغيل ويراقب التطبيقات المحددة.</string>
     <string name="notif_service_body_driving">وضع القيادة نشط — يتم الرد تلقائياً أثناء القيادة.</string>
+    <string name="notif_action_pause">إيقاف مؤقت</string>
+    <string name="notif_worker_title">معالجة الرد التلقائي</string>
+    <string name="notif_worker_body_queue">جارٍ إرسال الردود التلقائية المجدولة في الخلفية…</string>
+    <string name="notif_worker_body_followup">جارٍ إرسال رسالة المتابعة المجدولة…</string>
+    <string name="settings_keep_alive_title">حماية الخدمة بإشعار مستمر</string>
+    <string name="settings_keep_alive_subtitle">يُبقي خدمة الرد التلقائي وعامل الخلفية نشطين لمنع النظام من إيقافهما لتوفير البطارية.</string>
+    <string name="settings_foreground_active_badge">الخدمة الأمامية تعمل</string>
+    <string name="settings_foreground_inactive_badge">الخدمة الأمامية متوقفة</string>
+    <string name="settings_battery_title">تحسين البطارية في النظام</string>
+    <string name="settings_battery_exempt">مستثنى من قيود البطارية — الحماية القصوى مفعّلة</string>
+    <string name="settings_battery_restricted">خاضع لتحسين البطارية — افتح الإعدادات للاستثناء وضمان الاستمرارية</string>
+    <string name="settings_battery_open_btn">إعدادات البطارية</string>
+    <string name="settings_battery_exempt_badge">مستثنى</string>
 
     <!-- Unified Test Reply Screen -->
     <string name="test_reply_title">اختبار الرد الموحد</string>

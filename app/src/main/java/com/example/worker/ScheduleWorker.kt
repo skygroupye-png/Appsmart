@@ -27,7 +27,7 @@ class ScheduleWorker @AssistedInject constructor(
         repository.setAutoReplyEnabled(targetEnable)
         AutoReplyKeepAliveService.syncState(
             context = applicationContext,
-            active = targetEnable || settings.isDrivingModeEnabled,
+            active = settings.keepAliveForegroundEnabled && (targetEnable || settings.isDrivingModeEnabled),
             drivingMode = settings.isDrivingModeEnabled
         )
 

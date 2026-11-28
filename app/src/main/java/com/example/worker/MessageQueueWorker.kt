@@ -4,7 +4,9 @@ import android.app.PendingIntent
 import android.content.Context
 import androidx.hilt.work.HiltWorker
 import androidx.work.CoroutineWorker
+import androidx.work.ForegroundInfo
 import androidx.work.WorkerParameters
+import com.example.R
 import com.example.data.local.dao.DedupKeyDao
 import com.example.data.local.dao.ReplyLogDao
 import com.example.data.local.entity.DedupKeyEntity
@@ -19,6 +21,7 @@ import com.example.engine.VariableEngine
 import com.example.network.HttpTransport
 import com.example.network.WebhookClient
 import com.example.network.smartadvisor.SmartAdvisorClient
+import com.example.service.AutoReplyKeepAliveService
 import dagger.assisted.Assisted
 import dagger.assisted.AssistedInject
 
@@ -36,7 +39,17 @@ class MessageQueueWorker @AssistedInject constructor(
     private val replyDispatcher: ReplyDispatcher
 ) : CoroutineWorker(appContext, params) {
 
+    override suspend fun getForegroundInfo(): ForegroundInfo {
+        return AutoReplyKeepAliveService.buildWorkerForegroundInfo(
+            context = applicationContext,
+            notificationId = AutoReplyKeepAliveService.WORKER_QUEUE_NOTIFICATION_ID,
+            title = applicationContext.getString(R.string.notif_worker_title),
+            body = applicationContext.getString(R.string.notif_worker_body_queue)
+        )
+    }
+
     override suspend fun doWork(): Result {
+        runCatching { setForeground(getForegroundInfo()) }
         executeQueueRetryWithDispatcher(
             logDao = logDao,
             dedupKeyDao = dedupKeyDao,

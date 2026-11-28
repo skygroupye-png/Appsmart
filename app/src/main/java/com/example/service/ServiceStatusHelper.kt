@@ -6,7 +6,9 @@ import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.net.Uri
 import android.os.Build
+import android.os.PowerManager
 import android.provider.Settings
 import android.view.accessibility.AccessibilityManager
 import androidx.core.app.NotificationManagerCompat
@@ -16,7 +18,8 @@ data class SystemPermissionsState(
     val isNotificationListenerEnabled: Boolean = false,
     val isAccessibilityEnabled: Boolean = false,
     val isPostNotificationsGranted: Boolean = true,
-    val isActivityRecognitionGranted: Boolean = false
+    val isActivityRecognitionGranted: Boolean = false,
+    val isBatteryOptimizationIgnored: Boolean = true
 )
 
 object ServiceStatusHelper {
@@ -55,11 +58,19 @@ object ServiceStatusHelper {
             true
         }
 
+        val batteryOptimizationIgnored = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+            val pm = context.getSystemService(Context.POWER_SERVICE) as? PowerManager
+            pm?.isIgnoringBatteryOptimizations(context.packageName) ?: true
+        } else {
+            true
+        }
+
         return SystemPermissionsState(
             isNotificationListenerEnabled = listenerEnabled,
             isAccessibilityEnabled = accessibilityEnabled,
             isPostNotificationsGranted = postNotifGranted,
-            isActivityRecognitionGranted = activityRecognitionGranted
+            isActivityRecognitionGranted = activityRecognitionGranted,
+            isBatteryOptimizationIgnored = batteryOptimizationIgnored
         )
     }
 
@@ -75,5 +86,22 @@ object ServiceStatusHelper {
             addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         }
         context.startActivity(intent)
+    }
+
+    fun openBatteryOptimizationSettings(context: Context) {
+        val primaryIntent = Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS).apply {
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        val fallbackIntent = Intent(
+            Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+            Uri.fromParts("package", context.packageName, null)
+        ).apply {
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        runCatching {
+            context.startActivity(primaryIntent)
+        }.onFailure {
+            runCatching { context.startActivity(fallbackIntent) }
+        }
     }
 }

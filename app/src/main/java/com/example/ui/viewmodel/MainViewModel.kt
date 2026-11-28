@@ -48,7 +48,8 @@ data class MainUiState(
     val statusMessage: String? = null,
     val isSettingsLoaded: Boolean = false,
     val diagnosticEventsCount: Int = 0,
-    val diagnosticErrorsCount: Int = 0
+    val diagnosticErrorsCount: Int = 0,
+    val isKeepAliveRunning: Boolean = false
 )
 
 @HiltViewModel
@@ -80,9 +81,10 @@ class MainViewModel @Inject constructor(
     private val combinedDiagnostics = combine(
         permissionsFlow,
         statusMessageFlow,
-        diagnosticLogger.traceRecords
-    ) { perms, msg, traces ->
-        Triple(perms, msg, traces)
+        diagnosticLogger.traceRecords,
+        AutoReplyKeepAliveService.isRunning
+    ) { perms, msg, traces, keepAliveRunning ->
+        DiagBundle(perms, msg, traces, keepAliveRunning)
     }
 
     val uiState: StateFlow<MainUiState> = combine(
@@ -90,8 +92,7 @@ class MainViewModel @Inject constructor(
         repository.observeTodayRepliesCount(),
         pendingReplyCoordinator.connectionStatus,
         combinedDiagnostics
-    ) { core, todayCount, conn, diagTriple ->
-        val (perms, msg, traces) = diagTriple
+    ) { core, todayCount, conn, diag ->
         MainUiState(
             settings = core.settings,
             rules = core.rules,
@@ -100,23 +101,29 @@ class MainViewModel @Inject constructor(
             recentLogs = core.logs,
             todayRepliesCount = todayCount,
             serviceConnection = conn,
-            permissions = perms,
-            statusMessage = msg,
+            permissions = diag.permissions,
+            statusMessage = diag.statusMessage,
             isSettingsLoaded = true,
-            diagnosticEventsCount = traces.size,
-            diagnosticErrorsCount = traces.count {
+            diagnosticEventsCount = diag.traces.size,
+            diagnosticErrorsCount = diag.traces.count {
                 it.outcome != DiagnosticOutcome.SUCCESS || it.anomalies.isNotEmpty()
-            }
+            },
+            isKeepAliveRunning = diag.keepAliveRunning
         )
     }.stateIn(
         scope = viewModelScope,
         started = SharingStarted.Eagerly,
-        initialValue = MainUiState(permissions = ServiceStatusHelper.inspectPermissions(context))
+        initialValue = MainUiState(
+            permissions = ServiceStatusHelper.inspectPermissions(context),
+            isKeepAliveRunning = AutoReplyKeepAliveService.isRunning.value
+        )
     )
 
     init {
         viewModelScope.launch {
             repository.ensureStarterRulesIfEmpty()
+            val current = repository.getCurrentSettings()
+            AutoReplyKeepAliveService.syncWithSettings(context, current)
         }
     }
 
@@ -128,11 +135,7 @@ class MainViewModel @Inject constructor(
         viewModelScope.launch {
             repository.setAutoReplyEnabled(enabled)
             val current = repository.getCurrentSettings()
-            AutoReplyKeepAliveService.syncState(
-                context = context,
-                active = enabled || current.isDrivingModeEnabled,
-                drivingMode = current.isDrivingModeEnabled
-            )
+            AutoReplyKeepAliveService.syncWithSettings(context, current)
             statusMessageFlow.value = if (enabled) {
                 "تم تشغيل الرد التلقائي بنجاح"
             } else {
@@ -145,15 +148,24 @@ class MainViewModel @Inject constructor(
         viewModelScope.launch {
             repository.setDrivingModeEnabled(enabled)
             val current = repository.getCurrentSettings()
-            AutoReplyKeepAliveService.syncState(
-                context = context,
-                active = current.isAutoReplyEnabled || enabled,
-                drivingMode = enabled
-            )
+            AutoReplyKeepAliveService.syncWithSettings(context, current)
             statusMessageFlow.value = if (enabled) {
                 "تم تفعيل وضع القيادة الذكي"
             } else {
                 "تم إيقاف وضع القيادة"
+            }
+        }
+    }
+
+    fun setKeepAliveForegroundEnabled(enabled: Boolean) {
+        viewModelScope.launch {
+            repository.setKeepAliveForegroundEnabled(enabled)
+            val current = repository.getCurrentSettings()
+            AutoReplyKeepAliveService.syncWithSettings(context, current)
+            statusMessageFlow.value = if (enabled) {
+                "تم تفعيل حماية الخدمة بإشعار مستمر"
+            } else {
+                "تم إيقاف الإشعار المستمر للحماية"
             }
         }
     }
@@ -432,5 +444,12 @@ class MainViewModel @Inject constructor(
         val filters: List<ContactFilterEntity>,
         val logs: List<ReplyLogEntity>,
         val todayCount: Int
+    )
+
+    private data class DiagBundle(
+        val permissions: SystemPermissionsState,
+        val statusMessage: String?,
+        val traces: List<com.example.engine.DiagnosticTraceRecord>,
+        val keepAliveRunning: Boolean
     )
 }

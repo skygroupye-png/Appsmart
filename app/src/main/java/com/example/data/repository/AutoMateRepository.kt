@@ -281,6 +281,9 @@ class AutoMateRepository @Inject constructor(
     suspend fun setDiagnosticLoggingEnabled(enabled: Boolean) =
         settingsDataStore.setDiagnosticLoggingEnabled(enabled)
 
+    suspend fun setKeepAliveForegroundEnabled(enabled: Boolean) =
+        settingsDataStore.setKeepAliveForegroundEnabled(enabled)
+
     // Local JSON Backup
     suspend fun exportBackup(uri: Uri): Result<Int> {
         val rules = replyRuleDao.getAllRulesOnce()

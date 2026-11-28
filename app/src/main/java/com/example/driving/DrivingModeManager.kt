@@ -46,11 +46,7 @@ class DrivingModeManager @Inject constructor(
         settingsDataStore.clearPendingVehicleTransition()
         settingsDataStore.setDrivingModeEnabled(enabled)
         val current = settingsDataStore.currentSettings()
-        AutoReplyKeepAliveService.syncState(
-            context = context,
-            active = current.isAutoReplyEnabled || enabled,
-            drivingMode = enabled
-        )
+        AutoReplyKeepAliveService.syncWithSettings(context, current)
     }
 
     suspend fun handleVehicleTransition(

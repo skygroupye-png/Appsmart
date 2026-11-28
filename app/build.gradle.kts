@@ -7,7 +7,21 @@ plugins {
   alias(libs.plugins.secrets)
   alias(libs.plugins.hilt.android)
   alias(libs.plugins.kotlin.serialization)
-  alias(libs.plugins.google.services)
+  alias(libs.plugins.google.services) apply false
+}
+
+val hasGoogleServicesJson = listOf(
+  "google-services.json",
+  "src/google-services.json",
+  "src/debug/google-services.json",
+  "src/Debug/google-services.json",
+  "src/release/google-services.json"
+).any { file(it).exists() }
+
+if (hasGoogleServicesJson) {
+  apply(plugin = libs.plugins.google.services.get().pluginId)
+} else {
+  logger.lifecycle("google-services.json not found; skipping com.google.gms.google-services plugin for this build.")
 }
 
 android {

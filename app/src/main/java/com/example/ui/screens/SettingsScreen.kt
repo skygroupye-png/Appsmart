@@ -33,6 +33,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.AccessibilityNew
 import androidx.compose.material.icons.filled.Apps
+import androidx.compose.material.icons.filled.BatteryChargingFull
 import androidx.compose.material.icons.filled.BugReport
 import androidx.compose.material.icons.filled.DeleteSweep
 import androidx.compose.material.icons.filled.DirectionsCar
@@ -40,6 +41,7 @@ import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.Fingerprint
 import androidx.compose.material.icons.filled.Groups
 import androidx.compose.material.icons.filled.MonitorHeart
+import androidx.compose.material.icons.filled.NotificationsActive
 import androidx.compose.material.icons.filled.People
 import androidx.compose.material.icons.filled.PowerSettingsNew
 import androidx.compose.material.icons.filled.Schedule
@@ -47,6 +49,7 @@ import androidx.compose.material.icons.filled.Sync
 import androidx.compose.material.icons.filled.Timer
 import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material.icons.filled.Upload
+import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
@@ -119,7 +122,11 @@ fun SettingsScreen(
     onClearDiagnosticLogs: () -> Unit = {},
     onToggleAutoReply: (Boolean) -> Unit = {},
     onToggleDrivingMode: (Boolean) -> Unit = {},
-    onSetDrivingModeSensitivity: (DrivingModeSensitivity) -> Unit = {}
+    onSetDrivingModeSensitivity: (DrivingModeSensitivity) -> Unit = {},
+    isKeepAliveRunning: Boolean = false,
+    isBatteryOptimizationIgnored: Boolean = true,
+    onSetKeepAliveForeground: (Boolean) -> Unit = {},
+    onOpenBatteryOptimizationSettings: () -> Unit = {}
 ) {
     var pickingStartTime by remember { mutableStateOf(false) }
     var pickingEndTime by remember { mutableStateOf(false) }
@@ -180,7 +187,12 @@ fun SettingsScreen(
                     AutoReplyMasterSettingsCard(
                         isAutoReplyEnabled = settings.isAutoReplyEnabled,
                         isDrivingModeEnabled = settings.isDrivingModeEnabled,
-                        onToggleAutoReply = onToggleAutoReply
+                        keepAliveForegroundEnabled = settings.keepAliveForegroundEnabled,
+                        isKeepAliveRunning = isKeepAliveRunning,
+                        isBatteryOptimizationIgnored = isBatteryOptimizationIgnored,
+                        onToggleAutoReply = onToggleAutoReply,
+                        onSetKeepAliveForeground = onSetKeepAliveForeground,
+                        onOpenBatteryOptimizationSettings = onOpenBatteryOptimizationSettings
                     )
                 }
 
@@ -904,7 +916,12 @@ fun SettingsScreen(
 private fun AutoReplyMasterSettingsCard(
     isAutoReplyEnabled: Boolean,
     isDrivingModeEnabled: Boolean,
-    onToggleAutoReply: (Boolean) -> Unit
+    keepAliveForegroundEnabled: Boolean,
+    isKeepAliveRunning: Boolean,
+    isBatteryOptimizationIgnored: Boolean,
+    onToggleAutoReply: (Boolean) -> Unit,
+    onSetKeepAliveForeground: (Boolean) -> Unit,
+    onOpenBatteryOptimizationSettings: () -> Unit
 ) {
     val active = isAutoReplyEnabled || isDrivingModeEnabled
     val containerColor by animateColorAsState(
@@ -1037,6 +1054,156 @@ private fun AutoReplyMasterSettingsCard(
                     onCheckedChange = onToggleAutoReply,
                     modifier = Modifier.testTag("settings_auto_reply_switch")
                 )
+            }
+
+            HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.2f))
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Icon(
+                        imageVector = Icons.Filled.NotificationsActive,
+                        contentDescription = stringResource(R.string.settings_keep_alive_title),
+                        tint = if (keepAliveForegroundEnabled) {
+                            MaterialTheme.colorScheme.primary
+                        } else {
+                            MaterialTheme.colorScheme.onSurfaceVariant
+                        }
+                    )
+                    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        Text(
+                            text = stringResource(R.string.settings_keep_alive_title),
+                            style = MaterialTheme.typography.titleMedium
+                        )
+                        Text(
+                            text = stringResource(R.string.settings_keep_alive_subtitle),
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
+                Spacer(modifier = Modifier.width(8.dp))
+                Switch(
+                    checked = keepAliveForegroundEnabled,
+                    onCheckedChange = onSetKeepAliveForeground,
+                    modifier = Modifier.testTag("keep_alive_foreground_switch")
+                )
+            }
+
+            Surface(
+                color = MaterialTheme.colorScheme.surface.copy(alpha = 0.7f),
+                shape = MaterialTheme.shapes.small,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("foreground_service_status_badge")
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(8.dp)
+                            .clip(CircleShape)
+                            .background(
+                                if (isKeepAliveRunning) {
+                                    MaterialTheme.colorScheme.primary
+                                } else {
+                                    MaterialTheme.colorScheme.onSurfaceVariant
+                                }
+                            )
+                    )
+                    Text(
+                        text = if (isKeepAliveRunning) {
+                            stringResource(R.string.settings_foreground_active_badge)
+                        } else {
+                            stringResource(R.string.settings_foreground_inactive_badge)
+                        },
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = FontWeight.SemiBold,
+                        color = if (isKeepAliveRunning) {
+                            MaterialTheme.colorScheme.primary
+                        } else {
+                            MaterialTheme.colorScheme.onSurfaceVariant
+                        }
+                    )
+                }
+            }
+
+            HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.2f))
+
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("battery_optimization_status_row"),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Icon(
+                        imageVector = Icons.Filled.BatteryChargingFull,
+                        contentDescription = stringResource(R.string.settings_battery_title),
+                        tint = if (isBatteryOptimizationIgnored) {
+                            MaterialTheme.colorScheme.primary
+                        } else {
+                            MaterialTheme.colorScheme.tertiary
+                        }
+                    )
+                    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        Text(
+                            text = stringResource(R.string.settings_battery_title),
+                            style = MaterialTheme.typography.titleMedium
+                        )
+                        Text(
+                            text = if (isBatteryOptimizationIgnored) {
+                                stringResource(R.string.settings_battery_exempt)
+                            } else {
+                                stringResource(R.string.settings_battery_restricted)
+                            },
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
+                Spacer(modifier = Modifier.width(8.dp))
+                if (isBatteryOptimizationIgnored) {
+                    Surface(
+                        color = MaterialTheme.colorScheme.primary.copy(alpha = 0.14f),
+                        shape = CircleShape
+                    ) {
+                        Text(
+                            text = stringResource(R.string.settings_battery_exempt_badge),
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.primary,
+                            maxLines = 1,
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
+                        )
+                    }
+                } else {
+                    FilledTonalButton(
+                        onClick = onOpenBatteryOptimizationSettings,
+                        modifier = Modifier
+                            .minimumInteractiveComponentSize()
+                            .testTag("open_battery_settings_btn")
+                    ) {
+                        Text(
+                            text = stringResource(R.string.settings_battery_open_btn),
+                            maxLines = 1
+                        )
+                    }
+                }
             }
 
             Surface(

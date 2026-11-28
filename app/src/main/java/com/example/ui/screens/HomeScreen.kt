@@ -37,6 +37,7 @@ import androidx.compose.material.icons.automirrored.filled.Chat
 import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.filled.AccessibilityNew
 import androidx.compose.material.icons.filled.BarChart
+import androidx.compose.material.icons.filled.BatteryChargingFull
 import androidx.compose.material.icons.filled.Bolt
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.DeleteSweep
@@ -250,6 +251,7 @@ fun HomeScreen(
                         notifListenerGranted = uiState.permissions.isNotificationListenerEnabled,
                         accessibilityGranted = uiState.permissions.isAccessibilityEnabled,
                         postNotifGranted = uiState.permissions.isPostNotificationsGranted,
+                        batteryOptimizationIgnored = uiState.permissions.isBatteryOptimizationIgnored,
                         isAllReady = isSystemReady,
                         onGrantNotifListener = {
                             ServiceStatusHelper.openNotificationListenerSettings(context)
@@ -261,6 +263,9 @@ fun HomeScreen(
                             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
                                 notifPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
                             }
+                        },
+                        onOpenBatterySettings = {
+                            ServiceStatusHelper.openBatteryOptimizationSettings(context)
                         }
                     )
                 }
@@ -700,10 +705,12 @@ private fun PermissionsHealthCard(
     notifListenerGranted: Boolean,
     accessibilityGranted: Boolean,
     postNotifGranted: Boolean,
+    batteryOptimizationIgnored: Boolean,
     isAllReady: Boolean,
     onGrantNotifListener: () -> Unit,
     onGrantAccessibility: () -> Unit,
-    onRequestPostNotif: () -> Unit
+    onRequestPostNotif: () -> Unit,
+    onOpenBatterySettings: () -> Unit
 ) {
     var expandedWhenReady by rememberSaveable(isAllReady) { mutableStateOf(!isAllReady) }
     val showDetails = !isAllReady || expandedWhenReady
@@ -790,6 +797,20 @@ private fun PermissionsHealthCard(
                             onAction = onRequestPostNotif
                         )
                     }
+
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.25f))
+                    PermissionRowItem(
+                        title = "تحسين البطارية (حماية العمل في الخلفية)",
+                        subtitle = if (batteryOptimizationIgnored) {
+                            "مستثنى — يعمل الرد التلقائي والعامل الخلفي بثبات"
+                        } else {
+                            "خاضع للتحسين — استثنِ التطبيق لمنع إيقافه"
+                        },
+                        icon = Icons.Filled.BatteryChargingFull,
+                        isGranted = batteryOptimizationIgnored,
+                        buttonTag = "open_battery_settings_home_btn",
+                        onAction = onOpenBatterySettings
+                    )
                 }
             }
         }

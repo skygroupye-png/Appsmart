@@ -4,9 +4,12 @@ import android.app.PendingIntent
 import android.content.Context
 import androidx.hilt.work.HiltWorker
 import androidx.work.CoroutineWorker
+import androidx.work.ForegroundInfo
 import androidx.work.WorkerParameters
+import com.example.R
 import com.example.engine.IdempotencyGuard
 import com.example.engine.ReplyDispatcher
+import com.example.service.AutoReplyKeepAliveService
 import dagger.assisted.Assisted
 import dagger.assisted.AssistedInject
 
@@ -18,7 +21,17 @@ class FollowUpWorker @AssistedInject constructor(
     private val idempotencyGuard: IdempotencyGuard
 ) : CoroutineWorker(appContext, params) {
 
+    override suspend fun getForegroundInfo(): ForegroundInfo {
+        return AutoReplyKeepAliveService.buildWorkerForegroundInfo(
+            context = applicationContext,
+            notificationId = AutoReplyKeepAliveService.WORKER_FOLLOWUP_NOTIFICATION_ID,
+            title = applicationContext.getString(R.string.notif_worker_title),
+            body = applicationContext.getString(R.string.notif_worker_body_followup)
+        )
+    }
+
     override suspend fun doWork(): Result {
+        runCatching { setForeground(getForegroundInfo()) }
         val recipient = inputData.getString(KEY_RECIPIENT) ?: return Result.failure()
         val app = inputData.getString(KEY_APP) ?: return Result.failure()
         val message = inputData.getString(KEY_MESSAGE) ?: return Result.failure()

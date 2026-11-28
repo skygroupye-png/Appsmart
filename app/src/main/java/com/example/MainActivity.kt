@@ -66,6 +66,7 @@ import androidx.navigation.compose.rememberNavController
 import androidx.navigation.toRoute
 import com.example.security.BiometricLockHelper
 import com.example.security.configureAppCheck
+import com.example.service.ServiceStatusHelper
 import com.example.ui.navigation.AISettingsRoute
 import com.example.ui.navigation.ContactsFilterRoute
 import com.example.ui.navigation.DashboardRoute
@@ -420,7 +421,13 @@ fun AutoMateRootApp(
                             onClearDiagnosticLogs = viewModel::clearDiagnosticLogs,
                             onToggleAutoReply = viewModel::toggleAutoReply,
                             onToggleDrivingMode = viewModel::toggleDrivingMode,
-                            onSetDrivingModeSensitivity = viewModel::setDrivingModeSensitivity
+                            onSetDrivingModeSensitivity = viewModel::setDrivingModeSensitivity,
+                            isKeepAliveRunning = uiState.isKeepAliveRunning,
+                            isBatteryOptimizationIgnored = uiState.permissions.isBatteryOptimizationIgnored,
+                            onSetKeepAliveForeground = viewModel::setKeepAliveForegroundEnabled,
+                            onOpenBatteryOptimizationSettings = {
+                                ServiceStatusHelper.openBatteryOptimizationSettings(context)
+                            }
                         )
                     }
 

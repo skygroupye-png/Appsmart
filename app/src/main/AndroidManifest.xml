@@ -80,6 +80,12 @@
             android:exported="false"
             android:foregroundServiceType="dataSync" />
 
+        <!-- WorkManager Foreground Worker Service (Android 14+ dataSync) -->
+        <service
+            android:name="androidx.work.impl.foreground.SystemForegroundService"
+            android:foregroundServiceType="dataSync"
+            tools:node="merge" />
+
         <!-- 4. Driving Mode Activity Transition Receiver -->
         <receiver
             android:name=".driving.DrivingTransitionReceiver"

@@ -84,7 +84,8 @@ data class AutoMateSettings(
     ),
     val useAccessibilityFallback: Boolean = true,
     val isBiometricLockEnabled: Boolean = false,
-    val diagnosticLoggingEnabled: Boolean = false
+    val diagnosticLoggingEnabled: Boolean = false,
+    val keepAliveForegroundEnabled: Boolean = true
 )
 
 @Singleton
@@ -112,6 +113,7 @@ class SettingsDataStore @Inject constructor(
         val USE_ACCESSIBILITY_FALLBACK = booleanPreferencesKey("use_accessibility_fallback")
         val BIOMETRIC_LOCK_ENABLED = booleanPreferencesKey("biometric_lock_enabled")
         val DIAGNOSTIC_LOGGING_ENABLED = booleanPreferencesKey("diagnostic_logging_enabled")
+        val KEEP_ALIVE_FOREGROUND_ENABLED = booleanPreferencesKey("keep_alive_foreground_enabled")
     }
 
     val settingsFlow: Flow<AutoMateSettings> = context.autoMateDataStore.data.map { prefs ->
@@ -143,7 +145,8 @@ class SettingsDataStore @Inject constructor(
             ),
             useAccessibilityFallback = prefs[Keys.USE_ACCESSIBILITY_FALLBACK] ?: true,
             isBiometricLockEnabled = prefs[Keys.BIOMETRIC_LOCK_ENABLED] ?: false,
-            diagnosticLoggingEnabled = prefs[Keys.DIAGNOSTIC_LOGGING_ENABLED] ?: false
+            diagnosticLoggingEnabled = prefs[Keys.DIAGNOSTIC_LOGGING_ENABLED] ?: false,
+            keepAliveForegroundEnabled = prefs[Keys.KEEP_ALIVE_FOREGROUND_ENABLED] ?: true
         )
     }
 
@@ -249,5 +252,9 @@ class SettingsDataStore @Inject constructor(
 
     suspend fun setDiagnosticLoggingEnabled(enabled: Boolean) {
         context.autoMateDataStore.edit { it[Keys.DIAGNOSTIC_LOGGING_ENABLED] = enabled }
+    }
+
+    suspend fun setKeepAliveForegroundEnabled(enabled: Boolean) {
+        context.autoMateDataStore.edit { it[Keys.KEEP_ALIVE_FOREGROUND_ENABLED] = enabled }
     }
 }

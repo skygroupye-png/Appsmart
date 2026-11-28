@@ -40,7 +40,7 @@ class DrivingConfirmationWorker @AssistedInject constructor(
         settingsDataStore.setDrivingModeEnabled(targetDriving)
         AutoReplyKeepAliveService.syncState(
             context = applicationContext,
-            active = settings.isAutoReplyEnabled || targetDriving,
+            active = settings.keepAliveForegroundEnabled && (settings.isAutoReplyEnabled || targetDriving),
             drivingMode = targetDriving
         )
         return Result.success()
