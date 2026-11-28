@@ -49,6 +49,7 @@ import androidx.compose.material.icons.filled.Memory
 import androidx.compose.material.icons.filled.NotificationsActive
 import androidx.compose.material.icons.filled.Schedule
 import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.WarningAmber
 import androidx.compose.material.icons.outlined.Notifications
 import androidx.compose.material3.Button
@@ -123,6 +124,7 @@ fun HomeScreen(
     val clipboard = LocalClipboardManager.current
     val copiedSingleMsg = stringResource(R.string.logs_copied_single)
     val copiedAllMsg = stringResource(R.string.logs_copied_all, uiState.recentLogs.size)
+    val shareUnavailableMsg = stringResource(R.string.logs_share_unavailable)
 
     val notifPermissionLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestPermission()
@@ -370,6 +372,25 @@ fun HomeScreen(
                                         val formatted = uiState.recentLogs.joinToString("\n\n---\n\n") {
                                             LogsViewModel.formatReplyLogForCopy(it)
                                         }
+                                        if (!LogsViewModel.launchShareLogsIntent(context, formatted)) {
+                                            onNotifyMessage(shareUnavailableMsg)
+                                        }
+                                    },
+                                    modifier = Modifier
+                                        .minimumInteractiveComponentSize()
+                                        .testTag("home_share_logs_button")
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Filled.Share,
+                                        contentDescription = stringResource(R.string.home_share_recent_logs_desc),
+                                        tint = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                                IconButton(
+                                    onClick = {
+                                        val formatted = uiState.recentLogs.joinToString("\n\n---\n\n") {
+                                            LogsViewModel.formatReplyLogForCopy(it)
+                                        }
                                         clipboard.setText(AnnotatedString(formatted))
                                         onNotifyMessage(copiedAllMsg)
                                     },
@@ -411,6 +432,12 @@ fun HomeScreen(
                             onCopy = {
                                 clipboard.setText(AnnotatedString(LogsViewModel.formatReplyLogForCopy(log)))
                                 onNotifyMessage(copiedSingleMsg)
+                            },
+                            onShare = {
+                                val text = LogsViewModel.formatReplyLogForCopy(log)
+                                if (!LogsViewModel.launchShareLogsIntent(context, text)) {
+                                    onNotifyMessage(shareUnavailableMsg)
+                                }
                             }
                         )
                     }
@@ -917,7 +944,8 @@ private fun PermissionRowItem(
 @Composable
 private fun ReplyLogCard(
     log: ReplyLogEntity,
-    onCopy: () -> Unit = {}
+    onCopy: () -> Unit = {},
+    onShare: () -> Unit = {}
 ) {
     val timeFormat = remember { SimpleDateFormat("hh:mm a", Locale.getDefault()) }
     Card(
@@ -949,6 +977,19 @@ private fun ReplyLogCard(
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     maxLines = 1
                 )
+                IconButton(
+                    onClick = onShare,
+                    modifier = Modifier
+                        .minimumInteractiveComponentSize()
+                        .testTag("home_share_log_button_${log.id}")
+                ) {
+                    Icon(
+                        imageVector = Icons.Filled.Share,
+                        contentDescription = stringResource(R.string.logs_share_single_desc),
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.size(18.dp)
+                    )
+                }
                 IconButton(
                     onClick = onCopy,
                     modifier = Modifier

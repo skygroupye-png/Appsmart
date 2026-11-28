@@ -1,7 +1,9 @@
 package com.example
 
+import android.app.Application
 import android.content.ClipboardManager
 import android.content.Context
+import android.content.Intent
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.test.assertIsDisplayed
@@ -30,6 +32,7 @@ import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
+import org.robolectric.Shadows
 import org.robolectric.annotation.Config
 
 @RunWith(RobolectricTestRunner::class)
@@ -164,6 +167,9 @@ class LogsCopyFeatureTest {
         composeRule.onNodeWithTag("logs_copy_all_button")
             .assertIsDisplayed()
             .assertIsNotEnabled()
+        composeRule.onNodeWithTag("logs_share_all_button")
+            .assertIsDisplayed()
+            .assertIsNotEnabled()
     }
 
     @Test
@@ -226,5 +232,155 @@ class LogsCopyFeatureTest {
             .performClick()
         composeRule.waitForIdle()
         assertEquals(2, notifications.size)
+    }
+
+    @Test
+    fun `buildShareIntent and launchShareLogsIntent create ACTION_CHOOSER with text_plain payload`() {
+        val app = ApplicationProvider.getApplicationContext<Application>()
+        while (Shadows.shadowOf(app).nextStartedActivity != null) {
+            // Drain any previously started activities
+        }
+
+        val shareText = "المرسل: خالد\nالرد: أهلاً بك"
+        val chooser = LogsViewModel.buildShareIntent(app, shareText)
+        assertEquals(Intent.ACTION_CHOOSER, chooser.action)
+
+        @Suppress("DEPRECATION")
+        val target = chooser.getParcelableExtra<Intent>(Intent.EXTRA_INTENT)
+        assertEquals(Intent.ACTION_SEND, target?.action)
+        assertEquals("text/plain", target?.type)
+        assertEquals(shareText, target?.getStringExtra(Intent.EXTRA_TEXT))
+        assertEquals(app.getString(R.string.logs_share_subject), target?.getStringExtra(Intent.EXTRA_SUBJECT))
+
+        val launched = LogsViewModel.launchShareLogsIntent(app, shareText)
+        assertTrue(launched)
+        val started = Shadows.shadowOf(app).nextStartedActivity
+        assertEquals(Intent.ACTION_CHOOSER, started?.action)
+
+        val emptyLaunched = LogsViewModel.launchShareLogsIntent(app, "   ")
+        org.junit.Assert.assertFalse(emptyLaunched)
+    }
+
+    @Test
+    fun `LogsScreenContent share buttons invoke callbacks and disable when empty`() {
+        val sampleLogs = listOf(
+            RedactedLogItem(
+                id = 20L,
+                senderName = "خالد",
+                packageName = "com.whatsapp",
+                incomingMessage = "تفاصيل الطلب",
+                sentReply = "تم الشحن",
+                isGroup = false,
+                deliveryMethod = "SUCCESS",
+                timestamp = 1_700_000_000_000L,
+                retryCount = 0,
+                isSuccess = true
+            )
+        )
+        var shareAllClicks = 0
+        var sharedSingleId: Long? = null
+
+        composeRule.setContent {
+            CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Rtl) {
+                AutoMateTheme {
+                    LogsScreenContent(
+                        logs = sampleLogs,
+                        searchQuery = "",
+                        selectedFilter = LogFilter.ALL,
+                        retryingLogIds = emptySet(),
+                        onBack = {},
+                        onSearchQueryChange = {},
+                        onSelectFilter = {},
+                        onManualRetry = {},
+                        onClearLogs = {},
+                        onCopyAllLogs = {},
+                        onCopySingleLog = {},
+                        onShareAllLogs = {
+                            shareAllClicks++
+                            true
+                        },
+                        onShareSingleLog = { item ->
+                            sharedSingleId = item.id
+                            true
+                        }
+                    )
+                }
+            }
+        }
+
+        composeRule.onNodeWithTag("logs_share_all_button")
+            .assertIsDisplayed()
+            .assertIsEnabled()
+            .performClick()
+        composeRule.waitForIdle()
+        assertEquals(1, shareAllClicks)
+
+        composeRule.onNodeWithTag("share_log_button_20")
+            .assertIsDisplayed()
+            .performClick()
+        composeRule.waitForIdle()
+        assertEquals(20L, sharedSingleId)
+    }
+
+    @Test
+    fun `HomeScreen share buttons launch external share Intent chooser`() {
+        val app = ApplicationProvider.getApplicationContext<Application>()
+        while (Shadows.shadowOf(app).nextStartedActivity != null) {
+            // Drain any previously started activities
+        }
+        val recentLog = ReplyLogEntity(
+            id = 77L,
+            senderName = "مستخدم للمشاركة",
+            packageName = "com.whatsapp",
+            incomingMessage = "كيف أطلب؟",
+            sentReply = "عبر الرابط التالي",
+            isGroup = false,
+            deliveryMethod = "DirectReply",
+            timestamp = 1_700_000_000_000L
+        )
+
+        composeRule.setContent {
+            CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Rtl) {
+                AutoMateTheme {
+                    HomeScreen(
+                        uiState = MainUiState(
+                            recentLogs = listOf(recentLog),
+                            isSettingsLoaded = true
+                        ),
+                        onToggleAutoReply = {},
+                        onToggleDrivingMode = {},
+                        onRefreshPermissions = {},
+                        onClearLogs = {},
+                        onNavigateToRules = {},
+                        onNavigateToToolsAndMemory = {},
+                        onNavigateToSettings = {}
+                    )
+                }
+            }
+        }
+
+        composeRule.onNode(hasScrollToNodeAction())
+            .performScrollToNode(hasTestTag("home_share_logs_button"))
+        composeRule.waitForIdle()
+
+        composeRule.onNodeWithTag("home_share_logs_button")
+            .assertIsDisplayed()
+            .performClick()
+        composeRule.waitForIdle()
+
+        val shareAllIntent = Shadows.shadowOf(app).nextStartedActivity
+        assertEquals(Intent.ACTION_CHOOSER, shareAllIntent?.action)
+
+        composeRule.onNode(hasScrollToNodeAction())
+            .performScrollToNode(hasTestTag("home_share_log_button_77"))
+        composeRule.waitForIdle()
+
+        composeRule.onNodeWithTag("home_share_log_button_77")
+            .assertIsDisplayed()
+            .performClick()
+        composeRule.waitForIdle()
+
+        val shareSingleIntent = Shadows.shadowOf(app).nextStartedActivity
+        assertEquals(Intent.ACTION_CHOOSER, shareSingleIntent?.action)
     }
 }

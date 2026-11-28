@@ -75,4 +75,10 @@
     <string name="logs_copied_single">تم نسخ سجل الرسالة</string>
     <string name="logs_copied_all">تم نسخ %1$d من سجلات الرسائل</string>
     <string name="home_copy_recent_logs_desc">نسخ آخر الردود التلقائية</string>
+    <string name="logs_share_all_desc">مشاركة جميع سجلات الرسائل</string>
+    <string name="logs_share_single_desc">مشاركة سجل الرسالة</string>
+    <string name="logs_share_chooser_title">مشاركة سجل الرسائل عبر</string>
+    <string name="logs_share_subject">سجل رسائل AutoMate AI</string>
+    <string name="home_share_recent_logs_desc">مشاركة آخر الردود التلقائية</string>
+    <string name="logs_share_unavailable">لا يوجد تطبيق متاح لمشاركة النص</string>
 </resources>

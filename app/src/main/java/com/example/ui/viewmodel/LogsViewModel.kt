@@ -2,8 +2,10 @@ package com.example.ui.viewmodel
 
 import android.app.PendingIntent
 import android.content.Context
+import android.content.Intent
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import com.example.R
 import com.example.data.local.dao.ReplyLogDao
 import com.example.data.local.entity.DedupKeyEntity
 import com.example.data.local.entity.ReplyLogEntity
@@ -360,6 +362,31 @@ class LogsViewModel @Inject constructor(
                 appendLine("الوارد: ${log.incomingMessage}")
                 append("الرد: ${log.sentReply}")
             }
+        }
+
+        fun buildShareIntent(context: Context, shareText: String): Intent {
+            val sendIntent = Intent(Intent.ACTION_SEND).apply {
+                type = "text/plain"
+                putExtra(Intent.EXTRA_SUBJECT, context.getString(R.string.logs_share_subject))
+                putExtra(Intent.EXTRA_TEXT, shareText)
+            }
+            return Intent.createChooser(
+                sendIntent,
+                context.getString(R.string.logs_share_chooser_title)
+            )
+        }
+
+        fun launchShareLogsIntent(context: Context, shareText: String): Boolean {
+            if (shareText.isBlank()) return false
+            val chooserIntent = buildShareIntent(context, shareText).apply {
+                if (context !is android.app.Activity) {
+                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                }
+            }
+            return runCatching {
+                context.startActivity(chooserIntent)
+                true
+            }.getOrDefault(false)
         }
     }
 }

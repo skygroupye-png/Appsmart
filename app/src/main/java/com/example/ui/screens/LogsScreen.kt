@@ -28,6 +28,7 @@ import androidx.compose.material.icons.filled.Error
 import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.filled.Share
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -57,6 +58,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.AnnotatedString
@@ -85,6 +87,7 @@ fun LogsScreen(
     val selectedFilter by viewModel.selectedFilter.collectAsStateWithLifecycle()
     val retryingLogIds by viewModel.retryingLogIds.collectAsStateWithLifecycle()
     val clipboard = LocalClipboardManager.current
+    val context = LocalContext.current
 
     LogsScreenContent(
         logs = logs,
@@ -101,6 +104,18 @@ fun LogsScreen(
         },
         onCopySingleLog = { item ->
             clipboard.setText(AnnotatedString(LogsViewModel.formatLogForCopy(item)))
+        },
+        onShareAllLogs = {
+            LogsViewModel.launchShareLogsIntent(
+                context = context,
+                shareText = LogsViewModel.formatLogsForCopy(logs)
+            )
+        },
+        onShareSingleLog = { item ->
+            LogsViewModel.launchShareLogsIntent(
+                context = context,
+                shareText = LogsViewModel.formatLogForCopy(item)
+            )
         },
         modifier = modifier
     )
@@ -120,6 +135,8 @@ fun LogsScreenContent(
     onClearLogs: () -> Unit,
     onCopyAllLogs: () -> Unit,
     onCopySingleLog: (RedactedLogItem) -> Unit,
+    onShareAllLogs: () -> Boolean = { true },
+    onShareSingleLog: (RedactedLogItem) -> Boolean = { true },
     modifier: Modifier = Modifier
 ) {
     BackHandler(onBack = onBack)
@@ -129,6 +146,7 @@ fun LogsScreenContent(
     val scope = rememberCoroutineScope()
     val copiedSingleMsg = stringResource(R.string.logs_copied_single)
     val copiedAllMsg = stringResource(R.string.logs_copied_all, logs.size)
+    val shareUnavailableMsg = stringResource(R.string.logs_share_unavailable)
 
     Scaffold(
         modifier = modifier.fillMaxSize(),
@@ -150,6 +168,24 @@ fun LogsScreenContent(
                     }
                 },
                 actions = {
+                    IconButton(
+                        onClick = {
+                            if (!onShareAllLogs()) {
+                                scope.launch {
+                                    snackbarHostState.showSnackbar(shareUnavailableMsg)
+                                }
+                            }
+                        },
+                        enabled = logs.isNotEmpty(),
+                        modifier = Modifier
+                            .minimumInteractiveComponentSize()
+                            .testTag("logs_share_all_button")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.Share,
+                            contentDescription = stringResource(R.string.logs_share_all_desc)
+                        )
+                    }
                     IconButton(
                         onClick = {
                             onCopyAllLogs()
@@ -265,6 +301,13 @@ fun LogsScreenContent(
                                 scope.launch {
                                     snackbarHostState.showSnackbar(copiedSingleMsg)
                                 }
+                            },
+                            onShareLog = {
+                                if (!onShareSingleLog(item)) {
+                                    scope.launch {
+                                        snackbarHostState.showSnackbar(shareUnavailableMsg)
+                                    }
+                                }
                             }
                         )
                     }
@@ -308,7 +351,8 @@ private fun LogItemCard(
     item: RedactedLogItem,
     isRetrying: Boolean,
     onManualRetry: () -> Unit,
-    onCopyLog: () -> Unit
+    onCopyLog: () -> Unit,
+    onShareLog: () -> Unit
 ) {
     val formatter = remember { SimpleDateFormat("dd/MM hh:mm a", Locale.getDefault()) }
 
@@ -408,6 +452,19 @@ private fun LogItemCard(
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
+                    IconButton(
+                        onClick = onShareLog,
+                        modifier = Modifier
+                            .minimumInteractiveComponentSize()
+                            .testTag("share_log_button_${item.id}")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.Share,
+                            contentDescription = stringResource(R.string.logs_share_single_desc),
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.size(18.dp)
+                        )
+                    }
                     IconButton(
                         onClick = onCopyLog,
                         modifier = Modifier
