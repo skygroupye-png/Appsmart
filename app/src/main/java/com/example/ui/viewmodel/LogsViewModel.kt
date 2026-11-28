@@ -319,4 +319,47 @@ class LogsViewModel @Inject constructor(
             method == MessageQueueWorker.STATUS_FAILED_CONFIRMED ||
             method == MessageQueueWorker.STATUS_PERMANENTLY_FAILED
     }
+
+    companion object {
+        fun formatLogForCopy(item: RedactedLogItem): String {
+            val formatter = java.text.SimpleDateFormat("yyyy-MM-dd hh:mm a", java.util.Locale.getDefault())
+            val senderLabel = if (item.isGroup) "${item.senderName} (مجموعة)" else item.senderName
+            val statusLabel = when {
+                item.isSkipped -> "سبب التخطي"
+                item.isDeliveryUnknown -> "غير مؤكد"
+                item.isSuccess -> "الرد"
+                else -> "الخطأ"
+            }
+            return buildString {
+                appendLine("المرسل: $senderLabel")
+                appendLine("الوقت: ${formatter.format(java.util.Date(item.timestamp))}")
+                appendLine("التطبيق: ${item.packageName}")
+                appendLine("الحالة: ${item.deliveryMethod}")
+                appendLine("الوارد: ${item.incomingMessage}")
+                append("$statusLabel: ${item.sentReply}")
+                if (item.retryCount > 0) {
+                    appendLine()
+                    append("المحاولات: ${item.retryCount}")
+                }
+            }
+        }
+
+        fun formatLogsForCopy(items: List<RedactedLogItem>): String {
+            if (items.isEmpty()) return ""
+            return items.joinToString(separator = "\n\n---\n\n") { formatLogForCopy(it) }
+        }
+
+        fun formatReplyLogForCopy(log: ReplyLogEntity): String {
+            val formatter = java.text.SimpleDateFormat("yyyy-MM-dd hh:mm a", java.util.Locale.getDefault())
+            val senderLabel = if (log.isGroup) "${log.senderName} (مجموعة)" else log.senderName
+            return buildString {
+                appendLine("المرسل: $senderLabel")
+                appendLine("الوقت: ${formatter.format(java.util.Date(log.timestamp))}")
+                appendLine("التطبيق: ${log.packageName}")
+                appendLine("الحالة: ${log.deliveryMethod}")
+                appendLine("الوارد: ${log.incomingMessage}")
+                append("الرد: ${log.sentReply}")
+            }
+        }
+    }
 }

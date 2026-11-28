@@ -342,7 +342,8 @@ fun AutoMateRootApp(
                             onNavigateToLogs = { navController.navigate(LogsRoute) },
                             onNavigateToStatistics = { navController.navigate(StatisticsRoute) },
                             onNavigateToDashboard = { navigateTopLevel(DashboardRoute) },
-                            onNavigateToTestReply = { navController.navigate(TestReplyRoute()) }
+                            onNavigateToTestReply = { navController.navigate(TestReplyRoute()) },
+                            onNotifyMessage = viewModel::notifyStatus
                         )
                     }
 

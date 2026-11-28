@@ -22,6 +22,7 @@ import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.HelpOutline
 import androidx.compose.material.icons.filled.Block
 import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.DeleteSweep
 import androidx.compose.material.icons.filled.Error
 import androidx.compose.material.icons.filled.History
@@ -40,54 +41,107 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.example.R
 import com.example.ui.viewmodel.LogFilter
 import com.example.ui.viewmodel.LogsViewModel
 import com.example.ui.viewmodel.RedactedLogItem
 import com.example.worker.MessageQueueWorker
+import kotlinx.coroutines.launch
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 
-@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
 fun LogsScreen(
     onBack: () -> Unit,
     modifier: Modifier = Modifier,
     viewModel: LogsViewModel = hiltViewModel()
 ) {
-    BackHandler(onBack = onBack)
-
     val logs by viewModel.filteredLogs.collectAsStateWithLifecycle()
     val searchQuery by viewModel.searchQuery.collectAsStateWithLifecycle()
     val selectedFilter by viewModel.selectedFilter.collectAsStateWithLifecycle()
     val retryingLogIds by viewModel.retryingLogIds.collectAsStateWithLifecycle()
+    val clipboard = LocalClipboardManager.current
+
+    LogsScreenContent(
+        logs = logs,
+        searchQuery = searchQuery,
+        selectedFilter = selectedFilter,
+        retryingLogIds = retryingLogIds,
+        onBack = onBack,
+        onSearchQueryChange = viewModel::updateSearchQuery,
+        onSelectFilter = viewModel::selectFilter,
+        onManualRetry = viewModel::manualRetry,
+        onClearLogs = viewModel::clearAllLogs,
+        onCopyAllLogs = {
+            clipboard.setText(AnnotatedString(LogsViewModel.formatLogsForCopy(logs)))
+        },
+        onCopySingleLog = { item ->
+            clipboard.setText(AnnotatedString(LogsViewModel.formatLogForCopy(item)))
+        },
+        modifier = modifier
+    )
+}
+
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
+@Composable
+fun LogsScreenContent(
+    logs: List<RedactedLogItem>,
+    searchQuery: String,
+    selectedFilter: LogFilter,
+    retryingLogIds: Set<Long>,
+    onBack: () -> Unit,
+    onSearchQueryChange: (String) -> Unit,
+    onSelectFilter: (LogFilter) -> Unit,
+    onManualRetry: (Long) -> Unit,
+    onClearLogs: () -> Unit,
+    onCopyAllLogs: () -> Unit,
+    onCopySingleLog: (RedactedLogItem) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    BackHandler(onBack = onBack)
+
     var showClearDialog by remember { mutableStateOf(false) }
+    val snackbarHostState = remember { SnackbarHostState() }
+    val scope = rememberCoroutineScope()
+    val copiedSingleMsg = stringResource(R.string.logs_copied_single)
+    val copiedAllMsg = stringResource(R.string.logs_copied_all, logs.size)
 
     Scaffold(
         modifier = modifier.fillMaxSize(),
+        snackbarHost = { SnackbarHost(hostState = snackbarHostState) },
         topBar = {
             TopAppBar(
                 title = { Text("سجل الرسائل") },
                 navigationIcon = {
                     IconButton(
                         onClick = onBack,
-                        modifier = Modifier.testTag("logs_back_button")
+                        modifier = Modifier
+                            .minimumInteractiveComponentSize()
+                            .testTag("logs_back_button")
                     ) {
                         Icon(
                             imageVector = Icons.AutoMirrored.Filled.ArrowBack,
@@ -97,8 +151,27 @@ fun LogsScreen(
                 },
                 actions = {
                     IconButton(
+                        onClick = {
+                            onCopyAllLogs()
+                            scope.launch {
+                                snackbarHostState.showSnackbar(copiedAllMsg)
+                            }
+                        },
+                        enabled = logs.isNotEmpty(),
+                        modifier = Modifier
+                            .minimumInteractiveComponentSize()
+                            .testTag("logs_copy_all_button")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.ContentCopy,
+                            contentDescription = stringResource(R.string.logs_copy_all_desc)
+                        )
+                    }
+                    IconButton(
                         onClick = { showClearDialog = true },
-                        modifier = Modifier.testTag("logs_clear_button")
+                        modifier = Modifier
+                            .minimumInteractiveComponentSize()
+                            .testTag("logs_clear_button")
                     ) {
                         Icon(
                             imageVector = Icons.Filled.DeleteSweep,
@@ -126,7 +199,7 @@ fun LogsScreen(
                 item {
                     OutlinedTextField(
                         value = searchQuery,
-                        onValueChange = viewModel::updateSearchQuery,
+                        onValueChange = onSearchQueryChange,
                         label = { Text("بحث بالاسم أو الرسالة") },
                         leadingIcon = {
                             Icon(
@@ -146,7 +219,7 @@ fun LogsScreen(
                         LogFilter.entries.forEach { filter ->
                             FilterChip(
                                 selected = selectedFilter == filter,
-                                onClick = { viewModel.selectFilter(filter) },
+                                onClick = { onSelectFilter(filter) },
                                 label = { Text(filter.labelAr) }
                             )
                         }
@@ -186,7 +259,13 @@ fun LogsScreen(
                         LogItemCard(
                             item = item,
                             isRetrying = item.id in retryingLogIds,
-                            onManualRetry = { viewModel.manualRetry(item.id) }
+                            onManualRetry = { onManualRetry(item.id) },
+                            onCopyLog = {
+                                onCopySingleLog(item)
+                                scope.launch {
+                                    snackbarHostState.showSnackbar(copiedSingleMsg)
+                                }
+                            }
                         )
                     }
                 }
@@ -204,7 +283,7 @@ fun LogsScreen(
             confirmButton = {
                 Button(
                     onClick = {
-                        viewModel.clearAllLogs()
+                        onClearLogs()
                         showClearDialog = false
                     },
                     colors = ButtonDefaults.buttonColors(
@@ -228,7 +307,8 @@ fun LogsScreen(
 private fun LogItemCard(
     item: RedactedLogItem,
     isRetrying: Boolean,
-    onManualRetry: () -> Unit
+    onManualRetry: () -> Unit,
+    onCopyLog: () -> Unit
 ) {
     val formatter = remember { SimpleDateFormat("dd/MM hh:mm a", Locale.getDefault()) }
 
@@ -319,11 +399,29 @@ private fun LogItemCard(
                         overflow = TextOverflow.Ellipsis
                     )
                 }
-                Text(
-                    text = formatter.format(Date(item.timestamp)),
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    Text(
+                        text = formatter.format(Date(item.timestamp)),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    IconButton(
+                        onClick = onCopyLog,
+                        modifier = Modifier
+                            .minimumInteractiveComponentSize()
+                            .testTag("copy_log_button_${item.id}")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.ContentCopy,
+                            contentDescription = stringResource(R.string.logs_copy_single_desc),
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.size(18.dp)
+                        )
+                    }
+                }
             }
 
             Text(

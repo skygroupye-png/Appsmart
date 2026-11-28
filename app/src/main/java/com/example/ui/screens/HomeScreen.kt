@@ -40,6 +40,7 @@ import androidx.compose.material.icons.filled.BarChart
 import androidx.compose.material.icons.filled.BatteryChargingFull
 import androidx.compose.material.icons.filled.Bolt
 import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.DeleteSweep
 import androidx.compose.material.icons.filled.DirectionsCar
 import androidx.compose.material.icons.filled.ExpandLess
@@ -82,15 +83,19 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.R
 import com.example.data.local.entity.ReplyLogEntity
 import com.example.service.ServiceStatusHelper
+import com.example.ui.viewmodel.LogsViewModel
 import com.example.ui.viewmodel.MainUiState
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -111,9 +116,13 @@ fun HomeScreen(
     onNavigateToStatistics: () -> Unit = {},
     onNavigateToDashboard: () -> Unit = {},
     onNavigateToTestReply: () -> Unit = {},
+    onNotifyMessage: (String) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
+    val clipboard = LocalClipboardManager.current
+    val copiedSingleMsg = stringResource(R.string.logs_copied_single)
+    val copiedAllMsg = stringResource(R.string.logs_copied_all, uiState.recentLogs.size)
 
     val notifPermissionLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestPermission()
@@ -357,6 +366,24 @@ fun HomeScreen(
                             }
                             if (uiState.recentLogs.isNotEmpty()) {
                                 IconButton(
+                                    onClick = {
+                                        val formatted = uiState.recentLogs.joinToString("\n\n---\n\n") {
+                                            LogsViewModel.formatReplyLogForCopy(it)
+                                        }
+                                        clipboard.setText(AnnotatedString(formatted))
+                                        onNotifyMessage(copiedAllMsg)
+                                    },
+                                    modifier = Modifier
+                                        .minimumInteractiveComponentSize()
+                                        .testTag("home_copy_logs_button")
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Filled.ContentCopy,
+                                        contentDescription = stringResource(R.string.home_copy_recent_logs_desc),
+                                        tint = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                                IconButton(
                                     onClick = onClearLogs,
                                     modifier = Modifier
                                         .minimumInteractiveComponentSize()
@@ -379,7 +406,13 @@ fun HomeScreen(
                     }
                 } else {
                     items(recentPreviewLogs, key = { it.id }) { log ->
-                        ReplyLogCard(log = log)
+                        ReplyLogCard(
+                            log = log,
+                            onCopy = {
+                                clipboard.setText(AnnotatedString(LogsViewModel.formatReplyLogForCopy(log)))
+                                onNotifyMessage(copiedSingleMsg)
+                            }
+                        )
                     }
                 }
 
@@ -882,7 +915,10 @@ private fun PermissionRowItem(
 }
 
 @Composable
-private fun ReplyLogCard(log: ReplyLogEntity) {
+private fun ReplyLogCard(
+    log: ReplyLogEntity,
+    onCopy: () -> Unit = {}
+) {
     val timeFormat = remember { SimpleDateFormat("hh:mm a", Locale.getDefault()) }
     Card(
         modifier = Modifier.fillMaxWidth(),
@@ -913,6 +949,19 @@ private fun ReplyLogCard(log: ReplyLogEntity) {
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     maxLines = 1
                 )
+                IconButton(
+                    onClick = onCopy,
+                    modifier = Modifier
+                        .minimumInteractiveComponentSize()
+                        .testTag("home_copy_log_button_${log.id}")
+                ) {
+                    Icon(
+                        imageVector = Icons.Filled.ContentCopy,
+                        contentDescription = stringResource(R.string.logs_copy_single_desc),
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.size(18.dp)
+                    )
+                }
             }
             Text(
                 text = "الوارد: ${log.incomingMessage}",

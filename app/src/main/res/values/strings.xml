@@ -68,4 +68,11 @@
     <string name="settings_driving_sensitivity_low">منخفضة</string>
     <string name="settings_driving_sensitivity_medium">متوسطة</string>
     <string name="settings_driving_sensitivity_high">عالية</string>
+
+    <!-- Message Logs Copy -->
+    <string name="logs_copy_all_desc">نسخ جميع سجلات الرسائل</string>
+    <string name="logs_copy_single_desc">نسخ سجل الرسالة</string>
+    <string name="logs_copied_single">تم نسخ سجل الرسالة</string>
+    <string name="logs_copied_all">تم نسخ %1$d من سجلات الرسائل</string>
+    <string name="home_copy_recent_logs_desc">نسخ آخر الردود التلقائية</string>
 </resources>

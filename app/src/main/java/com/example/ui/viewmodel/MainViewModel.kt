@@ -433,6 +433,10 @@ class MainViewModel @Inject constructor(
         }
     }
 
+    fun notifyStatus(message: String) {
+        statusMessageFlow.value = message
+    }
+
     fun consumeStatusMessage() {
         statusMessageFlow.value = null
     }
