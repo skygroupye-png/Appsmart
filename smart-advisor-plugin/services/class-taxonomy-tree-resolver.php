@@ -326,6 +326,13 @@ class SA_Taxonomy_Tree_Resolver {
                 'keywords'       => [ 'بنطلون', 'بنطلونات', 'بناطيل', 'جينز', 'pants', 'jeans' ],
                 'narrowing_hint' => 'ما المقاس واللون المفضل؟',
             ],
+            'fashion_shapewear' => [
+                'domain'         => 'fashion',
+                'product_type'   => 'مشد',
+                'is_broad'       => false,
+                'keywords'       => [ 'مشد', 'مشدات', 'كورسيه', 'كورسيهات', 'نحت الجسم', 'shapewear', 'corset' ],
+                'narrowing_hint' => 'هل تبحثين عن مشد للجسم كامل أم للبطن والخصر، وما المقاس المطلوب؟',
+            ],
             'fashion_parent' => [
                 'domain'         => 'fashion',
                 'product_type'   => 'ملابس',
@@ -909,6 +916,19 @@ class SA_Taxonomy_Tree_Resolver {
             ];
         }
 
+        if ( self::is_non_shopping_chatter_or_address( $raw_message, $analysis['norm'] ?? null, $analysis ) ) {
+            return [
+                'status'                     => 'none',
+                'term'                       => null,
+                'candidates'                 => [],
+                'analysis'                   => $analysis,
+                'matched_qualifier_category' => false,
+                'fallback_to_parent'         => false,
+                'matched_via_synonym'        => false,
+                'synonym_terms'              => [],
+            ];
+        }
+
         $active_cat_id    = (int) ( $active_context['category_id'] ?? 0 );
         $active_parent_id = (int) ( $active_context['parent_category_id'] ?? 0 );
         $primary          = $analysis['primary_concept'];
@@ -975,14 +995,24 @@ class SA_Taxonomy_Tree_Resolver {
             }
 
             // B) Morphological / token / fuzzy match directly against this node's own name & slug
+            $non_product_adjectives_and_noise = [
+                'صغير', 'صغيره', 'صغار', 'كبير', 'كبيره', 'كبار', 'سلام', 'سلامه',
+                'طويل', 'طويله', 'عريض', 'عريضه', 'جديد', 'جديده', 'قديم', 'قديمه',
+                'جميل', 'جميله', 'رائع', 'ممتاز', 'عادي', 'عاديه', 'رئيسي', 'رئيسيه',
+                'خاص', 'خاصه', 'عام', 'عامه', 'اخر', 'اخري', 'متوسط', 'متوسطه',
+            ];
             if ( ! empty( $tokens ) && ! empty( $node['stems'] ) ) {
                 $stem_overlap = array_intersect( $stems, $non_generic_node_stems );
                 if ( ! empty( $stem_overlap ) ) {
                     // Check how many node tokens actually matched directly via stems
                     $matched_node_token_count = 0;
+                    $matched_non_adj_count    = 0;
                     foreach ( $non_generic_node_tokens as $nt ) {
                         if ( ! empty( array_intersect( $stems, self::stem_variants( $nt ) ) ) ) {
                             $matched_node_token_count++;
+                            if ( ! in_array( $nt, $non_product_adjectives_and_noise, true ) ) {
+                                $matched_non_adj_count++;
+                            }
                         }
                     }
                     $node_den = max( 1, count( $non_generic_node_tokens ) );
@@ -990,7 +1020,10 @@ class SA_Taxonomy_Tree_Resolver {
                     $full_node_covered = ( $matched_node_token_count >= count( $non_generic_node_tokens ) );
                     $core_query_covered = ( count( $core_query_tokens ) <= 1 ) || ( $matched_node_token_count >= count( $core_query_tokens ) );
 
-                    if ( $full_node_covered && $core_query_covered ) {
+                    if ( null === $primary && 0 === $matched_non_adj_count ) {
+                        // Standalone modifier/adjective overlap without any product noun ("صغير" -> "بناتي صغار", "سلام" -> "أدوات السلامة"): keep well below MIN_CONFIDENCE_SCORE.
+                        $score += 45;
+                    } elseif ( $full_node_covered && $core_query_covered ) {
                         $score += (int) round( 180 + ( 80 * min( 1.0, $coverage ) ) );
                         $direct_node_hit = true;
                         $direct_literal_hit = true;
@@ -1004,7 +1037,10 @@ class SA_Taxonomy_Tree_Resolver {
                 } else {
                     // Check bounded typo tolerance between user tokens and node tokens
                     foreach ( $non_generic_node_tokens as $nt ) {
-                        if ( self::str_len( $nt ) >= 4 && self::fuzzy_token_matches( $tokens, $nt ) ) {
+                        if ( in_array( $nt, $non_product_adjectives_and_noise, true ) ) {
+                            continue;
+                        }
+                        if ( self::str_len( $nt ) >= 5 && self::fuzzy_token_matches( $tokens, $nt ) ) {
                             $score += 145;
                             $direct_node_hit = true;
                             if ( count( $non_generic_node_tokens ) <= 1 ) {
@@ -1690,20 +1726,113 @@ class SA_Taxonomy_Tree_Resolver {
         return null;
     }
 
+    public static function is_non_shopping_chatter_or_address( $raw_message, $norm = null, $analysis = null ) {
+        $raw  = trim( (string) $raw_message );
+        $norm = null === $norm ? self::normalize_ar( $raw ) : self::normalize_ar( (string) $norm );
+        if ( '' === $norm ) {
+            return true;
+        }
+
+        // Pure WhatsApp media / reaction / OTP / system noise lines if ever passed upstream.
+        if ( preg_match( '/(?:verification code|تم إرسال .*صورة|تم إرسال ملصق|رسالة صوتية|رساله صوتيه|تفاعل بالرمز|جارٍ التحقق من رسائل جديدة|في انتظار هذه الرسالة)/iu', $raw ) ) {
+            return true;
+        }
+
+        // Strip common Meta click-to-WhatsApp greetings without product intent ("¡Hola! Quiero más información").
+        $stripped_meta = trim( (string) preg_replace( '/(?:¡?hola!?\s*quiero\s+m[aá]s\s+informaci[oó]n|hello!?\s*i\s*want\s*more\s*info)/iu', '', $norm ) );
+        if ( '' === $stripped_meta ) {
+            return true;
+        }
+
+        // Address / neighborhood / landmark mentions without shopping lead or product keywords.
+        $has_shopping_lead = (bool) preg_match( '/(?:^|\s)(?:اشتي|ابغي|ابغى|ابي|اريد|عايز|عندكم|متوفر|تبيعون|بكم|سعر|رابط|لينك|صوره|صور|مقاس|لون)(?:\s|$)/u', $norm );
+        if ( ! $has_shopping_lead && preg_match( '/(?:^|\s)(?:شارع|حاره|جوار|بجوار|امام|خلف|جسر|تقاطع|منطقه|حي|مدينه|عماره|شقه|دور|شملان|خولان|السبعين|الستين|الزبيري|حده|التحرير)(?:\s|$)/u', $norm ) ) {
+            return true;
+        }
+
+        // Order quantity confirmations ("خلاص قد با اخذ نفرين", "خلاص هذا واحد اخترته") & polite acks ("طيب شكرا", "طيب اخي").
+        if ( preg_match( '/^(?:خلاص\s*)?(?:قد\s+با\s*اخذ|با\s*اخذ|باخذ|اخذ|هذا|هذه)?\s*(?:واحد|اثنين|ثلاثه|نفر|نفرين|حبه|حبتين|قطعه|قطعتين)?(?:\s*اخترته)?$/u', $norm ) ) {
+            return true;
+        }
+        if ( preg_match( '/^(?:طيب|تمام|ماشي|اوكي?|حاضر|ابشر|شكرا+|مشكور|ممتاز|يعطيك\s+العافيه|الله\s+يسلمك|تسلم|حياك|يا\s*اخي|اخي|اختي)(?:\s+(?:طيب|تمام|شكرا+|مشكور|اخي|اختي|والله))*$/u', $norm ) ) {
+            return true;
+        }
+
+        // If any specific or broad product concept matched via literal/stem (excluding noisy fuzzy hits), keep shopping turn alive.
+        $has_concept = is_array( $analysis ) && ! empty( $analysis['primary_concept'] );
+        if ( ! $has_concept ) {
+            // Common conversational complaints, banter, standalone greetings with names, and fragmentary interjections.
+            if ( preg_match( '/(?:لا\s*تربش|تربش\s+الدنيا|تغير\s+رئ?يك|انتبه\s+تغير|معرفتك\s+كبيره|راح\s+تلقي|متجر\s+طويل\s+عريض|كلمت\s+تعشا+ء?|صباح\s+الخير|مساء\s+الخير|يعني\s+هذا\s+صغير)/u', $norm ) ) {
+                return true;
+            }
+            $tokens = preg_split( '/\s+/u', $norm, -1, PREG_SPLIT_NO_EMPTY );
+            $chatter_single_words = [
+                'اسيت', 'منكم', 'عنكم', 'معكم', 'عندي', 'معي', 'عندك', 'انته', 'انت', 'انا',
+                'نحن', 'هم', 'هو', 'هي', 'هذا', 'هذه', 'هنا', 'هناك', 'كذا', 'كده', 'يعني',
+                'والله', 'فعلا', 'صحيح', 'طبعا', 'ايوه', 'نعم', 'لا', 'ايه', 'متي', 'ومتي',
+            ];
+            if ( 1 === count( $tokens ) && ( in_array( $tokens[0], $chatter_single_words, true ) || self::str_len( $tokens[0] ) <= 2 ) ) {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
     private static function fuzzy_token_matches( $tokens, $target ) {
         $target = self::normalize_ar( $target );
         $t_len = self::str_len( $target );
-        if ( $t_len < 4 ) {
+        if ( $t_len < 5 ) {
             return false;
         }
+        $skip_tokens = [
+            'مشد', 'مشدات', 'جوار', 'تغير', 'رئيك', 'رايك', 'صغير', 'صغيره', 'صغار',
+            'كبير', 'كبيره', 'كبار', 'شارع', 'حاره', 'شملان', 'خولان', 'سلام', 'سلامه',
+            'طويل', 'عريض', 'يعني', 'انتبه', 'معرفتك', 'اسيت', 'منكم', 'تعشاء',
+        ];
         $max_dist = $t_len >= 7 ? 2 : 1;
+        $weak_letters = [ 'ا', 'و', 'ي', 'ه' ];
         foreach ( $tokens as $tok ) {
-            $len = self::str_len( $tok );
-            if ( $len < 4 || abs( $len - $t_len ) > $max_dist ) {
+            $tok = self::normalize_ar( $tok );
+            if ( in_array( $tok, $skip_tokens, true ) ) {
                 continue;
             }
-            if ( self::utf8_levenshtein( $tok, $target ) <= $max_dist ) {
+            $len = self::str_len( $tok );
+            if ( $len < 5 || abs( $len - $t_len ) > $max_dist ) {
+                continue;
+            }
+            $dist = self::utf8_levenshtein( $tok, $target );
+            if ( $dist > $max_dist ) {
+                continue;
+            }
+            // Prevent short Arabic 3-root consonant swaps (e.g. "مشدات" vs "مخدات"):
+            // Require either >= 6 chars with shared 2-char prefix, exact char transposition (e.g. "مرواح"/"مراوح"),
+            // or a difference confined to weak/vowel letters.
+            $same_prefix2 = ( self::mb_sub( $tok, 0, 2 ) === self::mb_sub( $target, 0, 2 ) );
+            $chars_tok    = preg_split( '//u', $tok, -1, PREG_SPLIT_NO_EMPTY );
+            $chars_tgt    = preg_split( '//u', $target, -1, PREG_SPLIT_NO_EMPTY );
+            $sorted_tok   = $chars_tok;
+            $sorted_tgt   = $chars_tgt;
+            sort( $sorted_tok );
+            sort( $sorted_tgt );
+            $is_transposition = ( $sorted_tok === $sorted_tgt );
+
+            if ( $is_transposition || ( $t_len >= 6 && $same_prefix2 ) ) {
                 return true;
+            }
+            if ( 1 === $dist && $len === $t_len ) {
+                $non_weak_diff = false;
+                for ( $i = 0; $i < $len; $i++ ) {
+                    if ( ( $chars_tok[ $i ] ?? '' ) !== ( $chars_tgt[ $i ] ?? '' ) ) {
+                        if ( ! in_array( $chars_tok[ $i ] ?? '', $weak_letters, true ) || ! in_array( $chars_tgt[ $i ] ?? '', $weak_letters, true ) ) {
+                            $non_weak_diff = true;
+                            break;
+                        }
+                    }
+                }
+                if ( ! $non_weak_diff ) {
+                    return true;
+                }
             }
         }
         return false;

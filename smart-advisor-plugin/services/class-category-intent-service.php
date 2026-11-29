@@ -522,6 +522,15 @@ class SA_Category_Intent_Service {
             );
         }
 
+        // Guard against non-shopping chatter, delivery addresses, polite acks, and pure greetings
+        // before attempting Section 7.5 (unnamed product lookup) or Section 8 (direct catalog fallback).
+        self::ensure_tree_resolver_loaded();
+        if ( class_exists( 'SA_Taxonomy_Tree_Resolver' )
+            && method_exists( 'SA_Taxonomy_Tree_Resolver', 'is_non_shopping_chatter_or_address' )
+            && SA_Taxonomy_Tree_Resolver::is_non_shopping_chatter_or_address( $raw_message, $norm ) ) {
+            return null;
+        }
+
         // 7.5) Specific named product lookup even when customer did NOT state explicit category name (e.g. "اشتي فهرنهايت", "عندكم كريد أفينتوس؟")
         $unnamed_req = self::extract_specific_product_request( $raw_message, $norm, $extracted );
         if ( ! empty( $unnamed_req['tokens'] ) ) {
@@ -635,8 +644,9 @@ class SA_Category_Intent_Service {
     // -------------------------------------------------------------------------
 
     private static function should_defer_to_legacy_flow( $raw_message, $norm ) {
-        // Explicit offers / discounts queries belong to the offers handler.
-        if ( preg_match( '/(عروض|خصومات|تخفيضات|التخفيض|الخصم|فيه خصم|عندكم خصم|عرض خاص|sale|discount|offer)/iu', $norm ) ) {
+        // Explicit offers / discounts queries belong to the offers handler ("العروض", "بكم العرض").
+        if ( preg_match( '/(?:عروض|خصومات|تخفيضات|التخفيض|الخصم|فيه خصم|عندكم خصم|عرض خاص|sale|discount|offer)/iu', $norm )
+            || preg_match( '/(?:^|\s)(?:ال)?عرض(?:\s|$)/iu', $norm ) ) {
             return true;
         }
         // Pure greetings (short greeting without category nouns).
@@ -1931,8 +1941,42 @@ class SA_Category_Intent_Service {
     }
 
     private static function find_direct_products_for_unmatched_query( $needle, $raw_message, $synonym_terms = [] ) {
+        $needle = trim( (string) $needle );
+        if ( '' === $needle ) {
+            return [];
+        }
+        self::ensure_tree_resolver_loaded();
+        if ( class_exists( 'SA_Taxonomy_Tree_Resolver' )
+            && method_exists( 'SA_Taxonomy_Tree_Resolver', 'is_non_shopping_chatter_or_address' )
+            && SA_Taxonomy_Tree_Resolver::is_non_shopping_chatter_or_address( $raw_message, $needle ) ) {
+            return [];
+        }
+
+        $noise_terms = [
+            'علي', 'الي', 'من', 'عن', 'في', 'مع', 'هذا', 'هذه', 'هذي', 'يعني', 'انتبه',
+            'صوره', 'صور', 'بالطبيعه', 'طبيعه', 'حقيقه', 'ممكن', 'سمحت', 'طيب', 'شكرا',
+            'سلام', 'سلامه', 'كبير', 'كبيره', 'صغير', 'صغيره', 'صغار', 'طويل', 'عريض',
+            'جوار', 'شارع', 'حاره', 'جسر', 'غير', 'رئيك', 'رايك', 'اسيت', 'منكم',
+            'hola', 'quiero', 'mas', 'informacion', 'more', 'info', 'photo', 'picture',
+        ];
+        $needle_tokens = array_values( array_diff(
+            preg_split( '/\s+/u', self::normalize_ar( $needle ), -1, PREG_SPLIT_NO_EMPTY ),
+            $noise_terms
+        ) );
+        $has_substantive_token = false;
+        foreach ( $needle_tokens as $nt ) {
+            if ( self::str_len( $nt ) >= 3 ) {
+                $has_substantive_token = true;
+                break;
+            }
+        }
+        if ( ! $has_substantive_token && empty( $synonym_terms ) ) {
+            return [];
+        }
+
         if ( class_exists( 'Service_Smart_Search' ) && method_exists( 'Service_Smart_Search', 'find_by_name_contains' ) ) {
-            $found = Service_Smart_Search::find_by_name_contains( $needle, 5, [
+            $clean_needle = ! empty( $needle_tokens ) ? implode( ' ', $needle_tokens ) : $needle;
+            $found = Service_Smart_Search::find_by_name_contains( $clean_needle, 5, [
                 'synonym_terms' => (array) $synonym_terms,
             ] );
             if ( ! empty( $found ) ) {
@@ -1942,16 +1986,18 @@ class SA_Category_Intent_Service {
         if ( ! function_exists( 'wc_get_products' ) || ! function_exists( 'get_permalink' ) ) {
             return [];
         }
-        $variants = array_merge( [ $needle ], (array) $synonym_terms );
+        $variants = array_merge( [ implode( ' ', $needle_tokens ) ], $needle_tokens, (array) $synonym_terms );
         if ( class_exists( 'SA_Taxonomy_Tree_Resolver' ) ) {
-            $variants = array_merge( $variants, SA_Taxonomy_Tree_Resolver::get_synonym_pool( $needle . ' ' . $raw_message ) );
-            foreach ( preg_split( '/\s+/u', self::normalize_ar( $needle ) ) as $tk ) {
+            foreach ( $needle_tokens as $tk ) {
                 $variants = array_merge( $variants, SA_Taxonomy_Tree_Resolver::stem_variants( $tk ) );
             }
         }
-        $variants = array_values( array_unique( array_filter( array_map( function( $v ) {
+        $variants = array_values( array_unique( array_diff( array_filter( array_map( function( $v ) {
             return self::normalize_ar( (string) $v );
-        }, $variants ) ) ) );
+        }, $variants ) ), $noise_terms ) ) );
+        if ( empty( $variants ) ) {
+            return [];
+        }
         $all = wc_get_products( [
             'status'       => 'publish',
             'limit'        => 60,
@@ -1970,8 +2016,17 @@ class SA_Category_Intent_Service {
             $pdesc = self::normalize_ar( method_exists( $p, 'get_short_description' ) ? (string) $p->get_short_description() : '' );
             $hit_score = 0;
             foreach ( $variants as $v ) {
-                if ( '' !== $v && self::str_len( $v ) >= 3 && ( false !== strpos( $pname, $v ) || false !== strpos( $pdesc, $v ) ) ) {
-                    $hit_score += ( false !== strpos( $v, ' ' ) ? 100 : 35 );
+                if ( '' === $v || self::str_len( $v ) < 3 ) {
+                    continue;
+                }
+                if ( false !== strpos( $v, ' ' ) ) {
+                    if ( false !== strpos( $pname, $v ) || false !== strpos( $pdesc, $v ) ) {
+                        $hit_score += 100;
+                    }
+                } elseif ( self::contains_term( $pname, $v ) ) {
+                    $hit_score += 70;
+                } elseif ( self::contains_term( $pdesc, $v ) ) {
+                    $hit_score += 35;
                 }
             }
             if ( $hit_score > 0 ) {
@@ -2072,7 +2127,9 @@ class SA_Category_Intent_Service {
 
     private static function extract_specific_product_request( $raw_message, $norm, $extracted ) {
         $empty = [ 'tokens' => [], 'requested_name' => '' ];
-        $clean_norm = self::strip_leading_conjunction_if_needed( $norm );
+        // Strip Meta Click-to-WhatsApp Spanish/English boilerplate and media captions before extracting product tokens.
+        $sanitized_norm = trim( (string) preg_replace( '/(?:¡?hola!?\s*quiero\s+m[aá]s\s+informaci[oó]n|hello!?\s*i\s*want\s*more\s*info)/iu', ' ', $norm ) );
+        $clean_norm = self::strip_leading_conjunction_if_needed( $sanitized_norm );
         $raw_tokens = preg_split( '/\s+/u', $clean_norm, -1, PREG_SPLIT_NO_EMPTY );
         if ( empty( $raw_tokens ) ) {
             return $empty;
@@ -2087,6 +2144,8 @@ class SA_Category_Intent_Service {
             'محل', 'حاليا', 'يا', 'اخي', 'اختي', 'بس', 'فقط', 'طيب', 'اذا', 'تكرمت',
             'اسم', 'منتج', 'نوع', 'موديل', 'ماركه', 'ماركة', 'رابط', 'لينك', 'تصنيف', 'قسم', 'فئه',
             'هذا', 'هذه', 'هذي', 'هو', 'هي', 'تصفح', 'عرض', 'مشاهده', 'مواصفات', 'تفاصيل',
+            'صوره', 'صور', 'بالطبيعه', 'طبيعه', 'حقيقه', 'فعليه', 'فيديو', 'ممكن', 'لو سمحت',
+            'hola', 'quiero', 'mas', 'informacion', 'info', 'more', 'hello', 'photo', 'picture',
         ];
         $explained_phrases = [];
 
@@ -2433,10 +2492,13 @@ class SA_Category_Intent_Service {
                     return true;
                 }
             }
-            if ( self::str_len( $token ) >= 4 ) {
+            if ( self::str_len( $token ) >= 5 ) {
+                $t_pref = function_exists( 'mb_substr' ) ? mb_substr( $token, 0, 2, 'UTF-8' ) : substr( $token, 0, 2 );
                 foreach ( preg_split( '/\s+/u', $blob, -1, PREG_SPLIT_NO_EMPTY ) as $bw ) {
-                    if ( self::str_len( $bw ) >= 4 && abs( self::str_len( $bw ) - self::str_len( $token ) ) <= 1 ) {
-                        if ( SA_Taxonomy_Tree_Resolver::utf8_levenshtein( $bw, $token ) <= 1 ) {
+                    $blen = self::str_len( $bw );
+                    if ( $blen >= 5 && abs( $blen - self::str_len( $token ) ) <= 1 ) {
+                        $b_pref = function_exists( 'mb_substr' ) ? mb_substr( $bw, 0, 2, 'UTF-8' ) : substr( $bw, 0, 2 );
+                        if ( $b_pref === $t_pref && SA_Taxonomy_Tree_Resolver::utf8_levenshtein( $bw, $token ) <= 1 ) {
                             return true;
                         }
                     }

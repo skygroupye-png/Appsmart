@@ -81,4 +81,17 @@
     <string name="logs_share_subject">سجل رسائل AutoMate AI</string>
     <string name="home_share_recent_logs_desc">مشاركة آخر الردود التلقائية</string>
     <string name="logs_share_unavailable">لا يوجد تطبيق متاح لمشاركة النص</string>
+
+    <!-- AI Reply Templates (Greeting & Closing) -->
+    <string name="ai_reply_templates_title">قوالب الترحيب والخاتمة التلقائية</string>
+    <string name="ai_reply_templates_switch_title">إدراج الترحيب والخاتمة تلقائياً في الردود</string>
+    <string name="ai_reply_templates_switch_subtitle">يُضيف رسالة ترحيب في البداية وخاتمة احترافية في النهاية تلقائياً لردود الذكاء الاصطناعي دون تكرار.</string>
+    <string name="ai_reply_templates_greeting_header">قوالب الترحيب المحفوظة</string>
+    <string name="ai_reply_templates_closing_header">قوالب الخاتمة المحفوظة</string>
+    <string name="ai_reply_templates_none">بدون قالب</string>
+    <string name="ai_reply_templates_custom_greeting_label">أضف رسالة ترحيب مخصصة</string>
+    <string name="ai_reply_templates_custom_closing_label">أضف رسالة خاتمة مخصصة</string>
+    <string name="ai_reply_templates_add_btn">إضافة وحفظ</string>
+    <string name="ai_reply_templates_delete_desc">حذف القالب</string>
+    <string name="ai_reply_templates_preview_title">معاينة شكل الرد النهائي</string>
 </resources>

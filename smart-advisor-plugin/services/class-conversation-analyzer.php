@@ -1104,10 +1104,11 @@ PROMPT;
                 $k = self::normalize_ar( $kw );
                 if ( $k === '' ) continue;
 
-                $k_len = function_exists( 'mb_strlen' ) ? mb_strlen( $k, 'UTF-8' ) : strlen( $k );
-                $pos   = function_exists( 'mb_strpos' ) ? mb_strpos( $norm, $k ) : strpos( $norm, $k );
+                $k_len   = function_exists( 'mb_strlen' ) ? mb_strlen( $k, 'UTF-8' ) : strlen( $k );
+                $escaped = preg_quote( $k, '/' );
+                $matched = (bool) preg_match( '/(?:^|\s)(?:ال|لل|وال|بال)?' . $escaped . '(?:\s|$)/u', $norm );
 
-                if ( $pos !== false && $k_len > $best_len ) {
+                if ( $matched && $k_len > $best_len ) {
                     $best = $slug;
                     $best_len = $k_len;
                 }

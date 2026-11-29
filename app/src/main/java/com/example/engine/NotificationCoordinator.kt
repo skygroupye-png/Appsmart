@@ -185,10 +185,10 @@ class NotificationCoordinator internal constructor(
             return CoordinatorResult(msgKey, MessageQueueWorker.STATUS_SKIPPED_DISABLED)
         }
 
-        // 2. Echo & Summary check (No reservation, no token; L1 RAM + Room persisted)
+        // 2. Echo, System, Reaction, OTP, Pure Media & Summary check (No reservation, no token; L1 RAM + Room persisted)
         val normalizedIncoming = normalizeForComparison(payload.messageText)
-        if (isSummaryText(normalizedIncoming)) {
-            recordSkip(payload, msgKey, convKey, MessageQueueWorker.STATUS_SKIPPED_SELF, "تجاهل إشعار ملخص متعدد", now)
+        if (isNonReplyableSystemNotification(payload.senderName, payload.messageText)) {
+            recordSkip(payload, msgKey, convKey, MessageQueueWorker.STATUS_SKIPPED_SELF, "تجاهل إشعار نظام أو وسائط أو رمز تحقق", now)
             return CoordinatorResult(msgKey, MessageQueueWorker.STATUS_SKIPPED_SELF)
         }
         val isEcho = conversationGuardState.isRecentEcho(
@@ -422,8 +422,9 @@ class NotificationCoordinator internal constructor(
         )
         val effectiveProductHint = preEval.activeProductHint.ifBlank { activeProduct }
 
+        val currentAiSettings = aiSettingsPrefs?.current()
         if (preEval.shortCircuitReply != null) {
-            val shortCircuitText = preEval.shortCircuitReply
+            val shortCircuitText = AiReplyTemplateFormatter.applyTemplates(preEval.shortCircuitReply, currentAiSettings)
             val sendOutcome = replyDispatcher.dispatchReply(
                 msgKey = msgKey,
                 targetPackage = payload.packageName,
@@ -549,14 +550,15 @@ class NotificationCoordinator internal constructor(
                         }
                     }
 
-                    val finalCaptionOrReply = when {
+                    val rawCaptionOrReply = when {
                         selectedProduct != null -> selectedProduct.buildCaption()
                         categoryCard != null -> guarded.replyText.ifBlank {
                             categoryCard.buildCaption(parsedSa?.storeName.orEmpty())
                         }
                         else -> guarded.replyText
                     }
-                    val textFallback = when {
+                    val finalCaptionOrReply = AiReplyTemplateFormatter.applyTemplates(rawCaptionOrReply, currentAiSettings)
+                    val rawTextFallback = when {
                         selectedProduct != null -> parsedSa?.replyText?.takeIf { it.isNotBlank() }
                             ?: selectedProduct.buildTextFallbackReply()
                         categoryCard != null -> guarded.replyText.ifBlank {
@@ -564,8 +566,9 @@ class NotificationCoordinator internal constructor(
                         }
                         else -> finalCaptionOrReply
                     }
+                    val textFallback = AiReplyTemplateFormatter.applyTemplates(rawTextFallback, currentAiSettings)
                     val loggedReply = when {
-                        selectedProduct != null -> "[صورة منتج]\n${selectedProduct.buildCaption()}"
+                        selectedProduct != null -> "[صورة منتج]\n$finalCaptionOrReply"
                         categoryCard != null -> "[صورة تصنيف]\n$finalCaptionOrReply"
                         else -> finalCaptionOrReply
                     }
@@ -897,6 +900,29 @@ class NotificationCoordinator internal constructor(
             """^(?:لديك\s+)?\d+\s+(?:رسائل|رسالة)\s+جديدة$|^\d+\s+new\s+messages?$|^\d+\s+unread\s+messages?$""",
             RegexOption.IGNORE_CASE
         )
+        private val CHECKING_MESSAGES_REGEX = Regex(
+            """^(?:جار[ٍي]?\s+التحقق\s+من\s+رسائل\s+جديدة|checking\s+for\s+new\s+messages).*$""",
+            RegexOption.IGNORE_CASE
+        )
+        private val REACTION_NOTIFICATION_REGEX = Regex(
+            """^(?:تفاعل\s+بالرمز|تفاعلت?\s+مع\s+رسالتك|reacted\s+to\s+your\s+message).*$""",
+            RegexOption.IGNORE_CASE
+        )
+        private val OTP_VERIFICATION_REGEX = Regex(
+            """^(?:[\d\-\s]{3,12}\s+is\s+your\s+verification\s+code.*|.*(?:verification\s+code|رمز\s+التحقق|كود\s+التحقق).*)$""",
+            RegexOption.IGNORE_CASE
+        )
+        private val PURE_MEDIA_OR_PLACEHOLDER_REGEX = Regex(
+            """^(?:[\p{So}\p{Cn}\s]*)?(?:تم\s+إرسال\s+(?:\d+\s+)?(?:صورة|صور|ملصق|ملف|مستند|فيديو|مقطع\s+صوتي)|رسالة\s+صوتية\s*\([^)]*\)|مكالمة\s+(?:صوتية|مرئية)\s+فائتة|في\s+انتظار\s+هذه\s+الرسالة.*|missed\s+(?:voice|video)\s+call|waiting\s+for\s+this\s+message.*|image\s+omitted|audio\s+omitted|sticker\s+omitted|video\s+omitted|document\s+omitted)$""",
+            RegexOption.IGNORE_CASE
+        )
+        private val SYSTEM_SENDERS = setOf(
+            "واتساب للأعمال",
+            "واتساب",
+            "whatsapp business",
+            "whatsapp",
+            "alibaba.com"
+        )
 
         fun conversationKey(packageName: String, senderName: String): String =
             "${packageName.trim()}:${senderName.trim().lowercase()}"
@@ -908,6 +934,25 @@ class NotificationCoordinator internal constructor(
 
         fun isSummaryText(normalizedText: String): Boolean {
             return normalizedText.isNotEmpty() && SUMMARY_REGEX.matches(normalizedText)
+        }
+
+        fun isNonReplyableSystemNotification(senderName: String, messageText: String): Boolean {
+            val cleanSender = senderName.replace(BIDI_CONTROL_REGEX, "").trim().lowercase()
+            if (cleanSender in SYSTEM_SENDERS) {
+                return true
+            }
+            val cleanText = messageText.replace(BIDI_CONTROL_REGEX, "").trim()
+            if (cleanText.isEmpty()) {
+                return true
+            }
+            val normalizedText = normalizeForComparison(cleanText)
+            if (isSummaryText(normalizedText)) {
+                return true
+            }
+            return CHECKING_MESSAGES_REGEX.matches(cleanText) ||
+                REACTION_NOTIFICATION_REGEX.matches(cleanText) ||
+                OTP_VERIFICATION_REGEX.matches(cleanText) ||
+                PURE_MEDIA_OR_PLACEHOLDER_REGEX.matches(cleanText)
         }
     }
 }

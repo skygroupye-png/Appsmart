@@ -22,7 +22,10 @@ object ExternalReplyQualityGuard {
         RESTOCK_NOTIFY_REQUEST,
         RESTOCK_TIMING_OR_AVAILABILITY,
         IMAGE_FOLLOWUP,
-        PRICE_FOLLOWUP
+        PRICE_FOLLOWUP,
+        ADDRESS_OR_DELIVERY_LOCATION,
+        ORDER_SELECTION_CONFIRMATION,
+        UNCLEAR_CHATTER
     }
 
     data class PreExternalEvaluation(
@@ -46,8 +49,19 @@ object ExternalReplyQualityGuard {
     private val ACKNOWLEDGMENT_TOKENS = setOf(
         "تم", "تمام", "طيب", "ماشي", "اوك", "اوكي", "اووك", "حسنا",
         "شكرا", "مشكور", "مشكوره", "يعطيك العافيه", "الله يعافيك",
-        "تسلم", "يسلمو", "جزاك الله خير", "بالتوفيق",
+        "تسلم", "يسلمو", "جزاك الله خير", "بالتوفيق", "الله يوفقك",
         "ok", "okay", "done", "thanks", "thank you", "ty"
+    )
+
+    private val ACKNOWLEDGMENT_WORD_PARTS = setOf(
+        "تم", "تمام", "طيب", "ماشي", "اوك", "اوكي", "اووك", "حسنا",
+        "شكرا", "مشكور", "مشكوره", "يعطيك", "العافيه", "الله", "يعافيك",
+        "تسلم", "يسلمو", "جزاك", "خير", "بالتوفيق", "جزيلا", "لك",
+        "ok", "okay", "done", "thanks", "thank", "you", "ty"
+    )
+
+    private val HONORIFIC_NOISE_WORDS = setOf(
+        "اخي", "يا", "اختي", "حبيبي", "صديقي", "غالي", "عزيزي", "السمسم"
     )
 
     private val PURE_TIMING_OR_AVAILABILITY_TOKENS = setOf(
@@ -71,7 +85,9 @@ object ExternalReplyQualityGuard {
 
     private val IMAGE_FOLLOWUP_CUES = listOf(
         "صورته", "صوره له", "صور له", "ارسلي صورته", "ارسل صورته",
-        "ممكن صورته", "وريني صورته", "ابغى صورته", "اشتي صورته", "صوره المنتج"
+        "ممكن صورته", "وريني صورته", "ابغى صورته", "اشتي صورته", "صوره المنتج",
+        "صوره على الطبيعه", "صورة على الطبيعة", "صوره بالطبيعه", "صورة بالطبيعة",
+        "رسل لي صوره", "رسلي صوره", "ارسل لي صوره", "ممكن صوره", "صوره طبيعيه"
     )
 
     private val PRICE_FOLLOWUP_CUES = listOf(
@@ -98,14 +114,45 @@ object ExternalReplyQualityGuard {
 
     private val SEARCH_HEADER_REGEX = Regex("""بحثنا لك عن\s*[«"]([^»"\n]+)[»"]""")
 
+    private val ADDRESS_LOCATION_MARKERS = listOf(
+        "شارع", "حاره", "جوار", "بجانب", "امام", "خلف", "جسر", "جوله",
+        "شملان", "خولان", "الاصبحي", "حده", "التحرير", "الزبيري", "الستين",
+        "العمري", "صنعاء", "عدن", "تعز"
+    )
+
+    private val STORE_LOCATION_QUESTION_MARKERS = listOf(
+        "عنوانكم", "موقعكم", "وين المتجر", "فين المتجر", "وين محلكم", "فين محلكم", "اين يقع", "ارسل الموقع"
+    )
+
+    private val ORDER_SELECTION_MARKERS = listOf(
+        "با اخذ", "باخذ", "باخذها", "قد با اخذ", "قد باخذ", "اخترت", "اخترته",
+        "اخترتها", "خلاص هذا واحد", "نفرين", "واحد منه"
+    )
+
+    private val CHATTER_FRUSTRATION_MARKERS = listOf(
+        "لا تربش", "تربش الدنيا", "انتبه تغير", "تغير رئيك", "تغير رايك",
+        "معرفتك كبيره", "راح تلقى", "اسالك على شي معين", "على شي معين"
+    )
+
+    private val SHORT_NON_SHOPPING_FRAGMENTS = setOf(
+        "اسيت", "منكم", "كلمت تعشاء", "تعشاء", "يعني هذا صغير", "يعني هذا كبير"
+    )
+
     private val STOP_WORDS = setOf(
-        "في", "من", "على", "عن", "الي", "الى", "مع", "او", "و", "ثم", "هل", "ما", "ماذا",
+        "في", "من", "منكم", "على", "عن", "الي", "الى", "مع", "او", "و", "ثم", "هل", "ما", "ماذا",
         "متي", "ومتي", "كيف", "ليش", "لماذا", "وين", "اين", "طيب", "بس", "ايوه", "نعم", "لا",
-        "عندكم", "يتوفر", "بيتوفر", "توفر", "توفرو", "توفرون", "متوفر", "كان", "قبل", "بعد", "هذا", "هذه",
-        "هنا", "هناك", "ممكن", "وممكن", "وومكن", "ارسلي", "ارسل", "ابغى", "ابغ", "اريد", "اشتي", "اشت", "ابي", "بكم",
-        "كم", "سعر", "سعره", "صور", "صوره", "صورته", "طلبي", "الاصلي", "اصلي", "اصل", "لو", "سمحت",
+        "عندكم", "يتوفر", "بيتوفر", "توفر", "توفرو", "توفرون", "متوفر", "مافي", "ماشي", "كان", "قبل", "بعد", "هذا", "هذه", "هذه",
+        "هنا", "هناك", "ممكن", "وممكن", "وومكن", "ارسلي", "ارسل", "رسل", "رسلي", "ترسل", "ابغى", "ابغ", "اريد", "اشتي", "اشت", "ابي", "بكم",
+        "كم", "سعر", "سعره", "صور", "صوره", "صورته", "بالطبيعه", "الطبيعه", "طبيعه", "طبيعيه", "حقيقيه", "حقيقي", "تصوير",
+        "طلبي", "الاصلي", "اصلي", "اصل", "لو", "سمحت", "علبه", "حبه", "نفر", "نفرين", "واحد",
         "ضروري", "المنتج", "منتج", "شئ", "شي", "ايه", "اي", "الو", "ااو", "سلام", "عليكم",
-        "السلام", "مرحبا", "اهلا", "تم", "تمام", "توفروه", "توفرونه", "كلموني", "كلمون", "بلغوني", "بلغون", "خبروني", "خبرون"
+        "السلام", "مرحبا", "اهلا", "تم", "تمام", "توفروه", "توفرونه", "كلموني", "كلمون", "بلغوني", "بلغون", "خبروني", "خبرون",
+        "خلاص", "قد", "با", "اخذ", "باخذ", "باخذها", "اخترت", "اخترته", "اخترتها", "منه", "حبتين", "قطعه", "قطعتين",
+        "معرفتك", "راح", "تلقي",
+        "اخي", "يا", "اختي", "حبيبي", "طويل", "عريض", "متجر", "يعني", "انتبه", "تغير", "رئيك", "رايك", "صغير", "كبير", "كبيره",
+        "جوار", "شارع", "حاره", "جسر", "معلومات", "مزيد", "حول", "يمكنني", "الحصول",
+        "ارسال", "رساله", "صوتيه", "ملصق", "فيديو", "تفاعل", "بالرمز", "انتظار", "التحقق",
+        "hola", "quiero", "mas", "informacion", "hello", "more", "info", "information", "about", "this"
     )
 
     fun normalizeArabic(raw: String): String {
@@ -158,11 +205,15 @@ object ExternalReplyQualityGuard {
             .map { it.trim() }
             .filter { it.isNotEmpty() }
         val joined = lines.joinToString(" ")
+            .replace(Regex("""[📷🎥🎬🎤🎧📄📎💟🖼️]"""), " ")
+            .replace(Regex("""(?i)¡?hola!\s*quiero\s+m[aá]s\s+informaci[oó]n[.!]?"""), " ")
             .replace(Regex("""^(?:(?:اا+و|ا+لو|هلو|السلام عليكم|سلام عليكم|مرحبا+|اهلا+|اهلاً|صباح الخير|مساء الخير|طلبي)\s+)+"""), "")
             .replace(Regex("""(?:^|\s)(?:السلام عليكم|سلام عليكم|مرحبا|اهلا)\s+"""), " ")
             .replace(Regex("""^(?:ايوه|نعم|ايه|اي)?\s*(?:ضروري|لازم|يا ليت|يا ريت)\s+(?:توفروا|توفرو|توفر)\s+"""), "")
+            .replace(Regex("""^(?:رسل لي|رسلي|ارسل لي|ارسلي|ارسل|ممكن)\s+(?:صورة|صوره)\s+"""), "")
             .replace(Regex("""^(?:في عندكم|هل يوجد|هل يتوفر|عندكم|ابحث عن|أبحث عن|اريد|أريد|ابي|أبي|ابغى|أبغى|اشتي|أشتي)\s+"""), "")
-            .replace(Regex("""\s+(?:في عندكم|عندكم|وبكم.*|وومكن.*|وممكن.*|ترسلي.*|صورته.*|بسعر.*|لو سمحت.*)$"""), "")
+            .replace(Regex("""\s+(?:بالطبيعة|بالطبيعه|على الطبيعة|على الطبيعه|في الطبيعه|في الطبيعة|في عندكم|عندكم|وبكم.*|وومكن.*|وممكن.*|ترسلي.*|صورته.*|بسعر.*|لو سمحت.*)$"""), "")
+            .replace(Regex("""\s+(?:بالطبيعة|بالطبيعه|على الطبيعة|على الطبيعه)\b"""), "")
             .replace(Regex("""[؟?!.,،]+$"""), "")
             .replace(Regex("\\s+"), " ")
             .trim()
@@ -186,8 +237,8 @@ object ExternalReplyQualityGuard {
             extractCleanProductCandidate(cleanMsg)
         }
 
-        // 1. Pure acknowledgments ("تم", "شكراً", "طيب", "تمام")
-        if (norm in ACKNOWLEDGMENT_TOKENS) {
+        // 1. Pure & multi-line/honorific acknowledgments ("تم", "شكراً", "طيب\nشكراً", "👍 طيب اخي")
+        if (isPureAcknowledgment(cleanMsg, norm)) {
             val reply = if (productLabel.isNotBlank()) {
                 "يسعدنا خدمتك دائماً! إذا احتجت أي تفاصيل إضافية بخصوص «$productLabel» أو أي منتج آخر في المتجر، أنا هنا لمساعدتك 🌹"
             } else {
@@ -197,6 +248,45 @@ object ExternalReplyQualityGuard {
                 followUpKind = FollowUpKind.ACKNOWLEDGMENT,
                 shortCircuitReply = reply,
                 activeProductHint = productLabel
+            )
+        }
+
+        // 1b. Customer delivery address / landmark follow-up ("شارع خولان جوار جسر العمري", "شملان حارة السلام")
+        val meaningfulTokens = extractMeaningfulProductTokens(cleanMsg)
+        val asksStoreLocation = STORE_LOCATION_QUESTION_MARKERS.any { norm.contains(normalizeArabic(it)) }
+        val looksLikeDeliveryAddress = !asksStoreLocation &&
+            !norm.contains("؟") &&
+            ADDRESS_LOCATION_MARKERS.count { marker ->
+                val nm = normalizeArabic(marker)
+                norm.split(' ').any { it == nm || it == "ال$nm" }
+            } >= 2
+        if (looksLikeDeliveryAddress) {
+            val reply = if (activeProduct.isNotBlank()) {
+                "شكراً لمشاركة تفاصيل العنوان بخصوص طلب «$activeProduct» 📍 تم استلام موقعك وسيتواصل معك فريق المتجر لتأكيد الطلب والتوصيل قريباً."
+            } else {
+                "شكراً لمشاركة العنوان! تم استلام تفاصيل موقعك وسيتواصل معك فريق المتجر لتنسيق الطلب والتوصيل بإذن الله 📍"
+            }
+            return PreExternalEvaluation(
+                followUpKind = FollowUpKind.ADDRESS_OR_DELIVERY_LOCATION,
+                shortCircuitReply = reply,
+                activeProductHint = activeProduct.trim()
+            )
+        }
+
+        // 1c. Quantity / product choice confirmation ("خلاص قد با اخذ نفرين", "خلاص هذا واحد اخترته")
+        if (ORDER_SELECTION_MARKERS.any { norm.contains(normalizeArabic(it)) } &&
+            (meaningfulTokens.isEmpty() || activeProduct.isNotBlank())
+        ) {
+            val subject = activeProduct.trim().ifBlank { productLabel }
+            val reply = if (subject.isNotBlank()) {
+                "تمام اختيار موفق لـ «$subject»! لتأكيد طلبك يرجى تزويدنا بالاسم ورقم التواصل وعنوان التوصيل وسيتواصل معك فريقنا لإتمامه ✅"
+            } else {
+                "تمام اختيار موفق! لتأكيد طلبك يرجى تزويدنا بالاسم ورقم التواصل وعنوان التوصيل وسيتواصل معك فريقنا لإتمامه ✅"
+            }
+            return PreExternalEvaluation(
+                followUpKind = FollowUpKind.ORDER_SELECTION_CONFIRMATION,
+                shortCircuitReply = reply,
+                activeProductHint = subject
             )
         }
 
@@ -220,7 +310,6 @@ object ExternalReplyQualityGuard {
         val isPureTiming = norm in PURE_TIMING_OR_AVAILABILITY_TOKENS
         val hasTimingOrPreviousHistory = (norm.contains("متي") || norm.contains("من قبل") || norm.contains("طيب او لا")) &&
             (AVAILABILITY_CUES.any { norm.contains(normalizeArabic(it)) } || hasActiveContext)
-        val meaningfulTokens = extractMeaningfulProductTokens(cleanMsg)
         if (isPureTiming || (hasTimingOrPreviousHistory && (meaningfulTokens.isEmpty() || productLabel.isNotBlank()))) {
             val reply = if (productLabel.isNotBlank()) {
                 "نعتذر منك، لا يتوفر لدينا حالياً موعد مؤكد لتوفر «$productLabel» في المتجر. سنرفع طلبك لفريق المتجر للتحقق من إمكانية توفيره والرد عليك في أقرب وقت."
@@ -251,15 +340,18 @@ object ExternalReplyQualityGuard {
             )
         }
 
-        // 5. Contextual image follow-up ("ارسلي صورته", "ممكن صورته")
-        if (IMAGE_FOLLOWUP_CUES.any { norm == normalizeArabic(it) || norm.contains(normalizeArabic(it)) } &&
-            meaningfulTokens.isEmpty()
-        ) {
-            return if (productLabel.isNotBlank()) {
+        // 5. Image request (either contextual follow-up like "ممكن صورته" / "ممكن صوره على الطبيعه", or explicit product like "رسل لي صورة الحاف بالطبيعه لو سمحت")
+        val asksForImage = IMAGE_FOLLOWUP_CUES.any { norm == normalizeArabic(it) || norm.contains(normalizeArabic(it)) } ||
+            ((norm.contains("صوره") || norm.contains("صور")) &&
+                (norm.contains("رسل") || norm.contains("ارسل") || norm.contains("ممكن") || norm.contains("بالطبيعه") || norm.contains("على الطبيعه")))
+        if (asksForImage) {
+            val explicitTarget = extractCleanProductCandidate(cleanMsg)
+            val resolvedImageTarget = explicitTarget.ifBlank { productLabel }
+            return if (resolvedImageTarget.isNotBlank()) {
                 PreExternalEvaluation(
                     followUpKind = FollowUpKind.IMAGE_FOLLOWUP,
-                    rewrittenOutboundQuery = productLabel,
-                    activeProductHint = productLabel
+                    rewrittenOutboundQuery = resolvedImageTarget,
+                    activeProductHint = resolvedImageTarget
                 )
             } else {
                 PreExternalEvaluation(
@@ -267,6 +359,40 @@ object ExternalReplyQualityGuard {
                     shortCircuitReply = "يسعدني مساعدتك! ما اسم المنتج الذي ترغب في مشاهدة صورته وتفاصيله؟"
                 )
             }
+        }
+
+        // 5b. Meta Ad Spanish/English boilerplate with no product ("¡Hola! Quiero más información")
+        if ((norm.contains("hola quiero mas informacion") || norm.contains("quiero mas informacion")) &&
+            meaningfulTokens.isEmpty()
+        ) {
+            return PreExternalEvaluation(
+                followUpKind = FollowUpKind.UNCLEAR_CHATTER,
+                shortCircuitReply = if (activeProduct.isNotBlank()) {
+                    "أهلاً بك! إذا كنت تقصد تفاصيل إضافية بخصوص «$activeProduct»، أخبرني ما الذي تود معرفته (السعر، المقاس، أو الصور) وسأساعدك فوراً 🌹"
+                } else {
+                    "أهلاً بك! يسعدنا خدمتك، هل يمكنك ذكر اسم المنتج الذي تود الاستفسار عنه لأزودك بالتفاصيل والأسعار فوراً؟ 🌹"
+                },
+                activeProductHint = activeProduct.trim()
+            )
+        }
+
+        // 5c. Conversational complaints / unclear short chatter without a product lookup target
+        val isComplaintOrChatter = CHATTER_FRUSTRATION_MARKERS.any { norm.contains(normalizeArabic(it)) } ||
+            norm in SHORT_NON_SHOPPING_FRAGMENTS ||
+            (norm.contains("متجر طويل عريض") && meaningfulTokens.isEmpty())
+        if (isComplaintOrChatter) {
+            val reply = if (norm.contains("صابون") || norm.contains("ورس")) {
+                "نعتذر منك، يبدو أن «صابونة الورس» غير متوفرة حالياً في المتجر. قد نسجل رغبتك أو يمكنك اختيار منتج آخر من قسم العناية بالبشرة وسنخدمك فوراً 🙏"
+            } else if (activeProduct.isNotBlank() && norm.contains("صغير")) {
+                "أبشر! إذا كان المقاس غير مناسب في «$activeProduct»، أخبرنا بالمقاس المطلوب (مثلاً نفرين أو مقاس أكبر) وسنعرض لك الخيارات المناسبة 👍"
+            } else {
+                "أهلاً بك! نعتذر إذا لم يتضح طلبك بالشكل الكافي — اكتب لنا اسم المنتج أو القسم الذي تبحث عنه وسنخدمك فوراً 🌹"
+            }
+            return PreExternalEvaluation(
+                followUpKind = FollowUpKind.UNCLEAR_CHATTER,
+                shortCircuitReply = reply,
+                activeProductHint = activeProduct.trim()
+            )
         }
 
         // 6. Contextual price follow-up ("بكم سعره", "كم سعره")
@@ -288,6 +414,17 @@ object ExternalReplyQualityGuard {
         }
 
         return PreExternalEvaluation(activeProductHint = productLabel)
+    }
+
+    private fun isPureAcknowledgment(rawMessage: String, norm: String): Boolean {
+        if (norm.isEmpty()) return false
+        if (norm in ACKNOWLEDGMENT_TOKENS) return true
+        if (rawMessage.contains('؟') || rawMessage.contains('?')) return false
+        val tokens = norm.split(' ').filter { it.isNotBlank() }
+        if (tokens.isEmpty() || tokens.size > 6) return false
+        val nonHonorific = tokens.filter { it !in HONORIFIC_NOISE_WORDS }
+        if (nonHonorific.isEmpty()) return false
+        return nonHonorific.all { it in ACKNOWLEDGMENT_WORD_PARTS }
     }
 
     fun isSoapVsDishMismatch(

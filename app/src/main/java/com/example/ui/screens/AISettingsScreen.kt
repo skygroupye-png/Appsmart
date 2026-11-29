@@ -22,13 +22,17 @@ import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.CloudDone
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Description
+import androidx.compose.material.icons.filled.FormatQuote
 import androidx.compose.material.icons.filled.Psychology
 import androidx.compose.material.icons.filled.Shield
 import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material.icons.filled.VisibilityOff
+import androidx.compose.material3.AssistChip
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
@@ -643,6 +647,20 @@ fun AISettingsScreen(
                     }
                 }
 
+                // 4b. AI Reply Templates (Greeting & Closing)
+                item {
+                    ReplyTemplatesSettingsCard(
+                        state = state,
+                        onToggleEnabled = viewModel::setReplyTemplatesEnabled,
+                        onSelectGreeting = viewModel::selectGreetingTemplate,
+                        onAddGreeting = viewModel::addCustomGreetingTemplate,
+                        onRemoveGreeting = viewModel::removeGreetingTemplate,
+                        onSelectClosing = viewModel::selectClosingTemplate,
+                        onAddClosing = viewModel::addCustomClosingTemplate,
+                        onRemoveClosing = viewModel::removeClosingTemplate
+                    )
+                }
+
                 // 5. Ununderstood Messages Handling
                 item {
                     Card(
@@ -933,5 +951,276 @@ private fun SettingSwitchRow(
             onCheckedChange = onCheckedChange,
             modifier = Modifier.testTag(testTag)
         )
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun ReplyTemplatesSettingsCard(
+    state: com.example.ui.viewmodel.AISettingsUiState,
+    onToggleEnabled: (Boolean) -> Unit,
+    onSelectGreeting: (String) -> Unit,
+    onAddGreeting: (String) -> Unit,
+    onRemoveGreeting: (String) -> Unit,
+    onSelectClosing: (String) -> Unit,
+    onAddClosing: (String) -> Unit,
+    onRemoveClosing: (String) -> Unit
+) {
+    var customGreetingInput by remember { mutableStateOf("") }
+    var customClosingInput by remember { mutableStateOf("") }
+
+    Card(
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("ai_reply_templates_card"),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
+    ) {
+        Column(
+            modifier = Modifier.padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Icon(
+                    imageVector = Icons.Filled.FormatQuote,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.primary
+                )
+                Text(
+                    text = stringResource(R.string.ai_reply_templates_title),
+                    style = MaterialTheme.typography.titleMedium
+                )
+            }
+
+            SettingSwitchRow(
+                title = stringResource(R.string.ai_reply_templates_switch_title),
+                subtitle = stringResource(R.string.ai_reply_templates_switch_subtitle),
+                checked = state.replyTemplatesEnabled,
+                onCheckedChange = onToggleEnabled,
+                testTag = "ai_reply_templates_switch"
+            )
+
+            AnimatedVisibility(visible = state.replyTemplatesEnabled) {
+                Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
+                    HorizontalDivider()
+
+                    // Greeting Templates
+                    Text(
+                        text = stringResource(R.string.ai_reply_templates_greeting_header),
+                        style = MaterialTheme.typography.labelLarge
+                    )
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        FilterChip(
+                            selected = state.selectedGreetingTemplate.isBlank(),
+                            onClick = { onSelectGreeting("") },
+                            label = { Text(stringResource(R.string.ai_reply_templates_none)) },
+                            modifier = Modifier
+                                .minimumInteractiveComponentSize()
+                                .testTag("ai_greeting_none_chip")
+                        )
+                        state.greetingTemplates.forEachIndexed { idx, tpl ->
+                            FilterChip(
+                                selected = state.selectedGreetingTemplate == tpl,
+                                onClick = { onSelectGreeting(tpl) },
+                                label = {
+                                    Text(
+                                        text = tpl,
+                                        maxLines = 2,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                },
+                                trailingIcon = {
+                                    IconButton(
+                                        onClick = { onRemoveGreeting(tpl) },
+                                        modifier = Modifier
+                                            .size(24.dp)
+                                            .testTag("ai_greeting_delete_$idx")
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Filled.Close,
+                                            contentDescription = stringResource(R.string.ai_reply_templates_delete_desc),
+                                            modifier = Modifier.size(16.dp)
+                                        )
+                                    }
+                                },
+                                modifier = Modifier
+                                    .minimumInteractiveComponentSize()
+                                    .testTag("ai_greeting_chip_$idx")
+                            )
+                        }
+                    }
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        OutlinedTextField(
+                            value = customGreetingInput,
+                            onValueChange = { customGreetingInput = it },
+                            label = { Text(stringResource(R.string.ai_reply_templates_custom_greeting_label)) },
+                            placeholder = { Text("أهلاً وسهلاً بك في متجرنا 🌹") },
+                            singleLine = true,
+                            modifier = Modifier
+                                .weight(1f)
+                                .testTag("ai_custom_greeting_input")
+                        )
+                        OutlinedButton(
+                            onClick = {
+                                if (customGreetingInput.isNotBlank()) {
+                                    onAddGreeting(customGreetingInput)
+                                    customGreetingInput = ""
+                                }
+                            },
+                            enabled = customGreetingInput.isNotBlank(),
+                            modifier = Modifier
+                                .minimumInteractiveComponentSize()
+                                .testTag("ai_add_greeting_button")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Filled.Add,
+                                contentDescription = null,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Spacer(modifier = Modifier.width(4.dp))
+                            Text(
+                                text = stringResource(R.string.ai_reply_templates_add_btn),
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    }
+
+                    HorizontalDivider()
+
+                    // Closing Templates
+                    Text(
+                        text = stringResource(R.string.ai_reply_templates_closing_header),
+                        style = MaterialTheme.typography.labelLarge
+                    )
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        FilterChip(
+                            selected = state.selectedClosingTemplate.isBlank(),
+                            onClick = { onSelectClosing("") },
+                            label = { Text(stringResource(R.string.ai_reply_templates_none)) },
+                            modifier = Modifier
+                                .minimumInteractiveComponentSize()
+                                .testTag("ai_closing_none_chip")
+                        )
+                        state.closingTemplates.forEachIndexed { idx, tpl ->
+                            FilterChip(
+                                selected = state.selectedClosingTemplate == tpl,
+                                onClick = { onSelectClosing(tpl) },
+                                label = {
+                                    Text(
+                                        text = tpl,
+                                        maxLines = 2,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                },
+                                trailingIcon = {
+                                    IconButton(
+                                        onClick = { onRemoveClosing(tpl) },
+                                        modifier = Modifier
+                                            .size(24.dp)
+                                            .testTag("ai_closing_delete_$idx")
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Filled.Close,
+                                            contentDescription = stringResource(R.string.ai_reply_templates_delete_desc),
+                                            modifier = Modifier.size(16.dp)
+                                        )
+                                    }
+                                },
+                                modifier = Modifier
+                                    .minimumInteractiveComponentSize()
+                                    .testTag("ai_closing_chip_$idx")
+                            )
+                        }
+                    }
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        OutlinedTextField(
+                            value = customClosingInput,
+                            onValueChange = { customClosingInput = it },
+                            label = { Text(stringResource(R.string.ai_reply_templates_custom_closing_label)) },
+                            placeholder = { Text("يسعدنا تواصلك معنا دائماً ✨") },
+                            singleLine = true,
+                            modifier = Modifier
+                                .weight(1f)
+                                .testTag("ai_custom_closing_input")
+                        )
+                        OutlinedButton(
+                            onClick = {
+                                if (customClosingInput.isNotBlank()) {
+                                    onAddClosing(customClosingInput)
+                                    customClosingInput = ""
+                                }
+                            },
+                            enabled = customClosingInput.isNotBlank(),
+                            modifier = Modifier
+                                .minimumInteractiveComponentSize()
+                                .testTag("ai_add_closing_button")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Filled.Add,
+                                contentDescription = null,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Spacer(modifier = Modifier.width(4.dp))
+                            Text(
+                                text = stringResource(R.string.ai_reply_templates_add_btn),
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    }
+
+                    // Live Preview
+                    val previewText = com.example.engine.AiReplyTemplateFormatter.applyTemplates(
+                        replyText = "يتوفر لدينا المنتج المطلوب بسعر مناسب وجودة عالية.",
+                        settings = AiSettingsState(
+                            replyTemplatesEnabled = state.replyTemplatesEnabled,
+                            selectedGreetingTemplate = state.selectedGreetingTemplate,
+                            selectedClosingTemplate = state.selectedClosingTemplate
+                        )
+                    )
+                    Surface(
+                        color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.42f),
+                        shape = MaterialTheme.shapes.small,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("ai_reply_templates_preview")
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(12.dp),
+                            verticalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            Text(
+                                text = stringResource(R.string.ai_reply_templates_preview_title),
+                                style = MaterialTheme.typography.labelMedium,
+                                color = MaterialTheme.colorScheme.primary
+                            )
+                            Text(
+                                text = previewText,
+                                style = MaterialTheme.typography.bodyMedium
+                            )
+                        }
+                    }
+                }
+            }
+        }
     }
 }

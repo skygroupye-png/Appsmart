@@ -11,6 +11,8 @@ import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.serialization.encodeToString
+import kotlinx.serialization.json.Json
 import javax.inject.Inject
 import javax.inject.Singleton
 
@@ -98,8 +100,17 @@ data class AiSettingsState(
     val ununderstoodFallbackMode: UnunderstoodFallbackMode = UnunderstoodFallbackMode.NO_REPLY,
     val ununderstoodCustomReply: String = DEFAULT_UNUNDERSTOOD_CUSTOM_REPLY,
     val qualityGateEnabled: Boolean = true,
-    val qualityGateMinScore: Int = DEFAULT_QUALITY_GATE_MIN_SCORE
+    val qualityGateMinScore: Int = DEFAULT_QUALITY_GATE_MIN_SCORE,
+    val replyTemplatesEnabled: Boolean = false,
+    val selectedGreetingTemplate: String = "",
+    val selectedClosingTemplate: String = "",
+    val greetingTemplates: List<String> = DEFAULT_GREETING_TEMPLATES,
+    val closingTemplates: List<String> = DEFAULT_CLOSING_TEMPLATES
 ) {
+    fun effectiveGreetingTemplate(): String = selectedGreetingTemplate.trim()
+
+    fun effectiveClosingTemplate(): String = selectedClosingTemplate.trim()
+
     fun effectivePrimaryModel(): String =
         primaryModel.trim().ifBlank { model.trim().ifBlank { provider.defaultModels.first() } }
 
@@ -146,6 +157,18 @@ data class AiSettingsState(
         const val DEFAULT_QUALITY_GATE_MIN_SCORE = 55
         const val MIN_QUALITY_GATE_SCORE = 40
         const val MAX_QUALITY_GATE_SCORE = 90
+
+        val DEFAULT_GREETING_TEMPLATES = listOf(
+            "أهلاً وسهلاً بك في متجرنا 🌹",
+            "مرحباً بك، يسعدنا خدمتك في أي وقت ✨",
+            "حياك الله، تفضل كيف نقدر نساعدك اليوم؟"
+        )
+
+        val DEFAULT_CLOSING_TEMPLATES = listOf(
+            "يسعدنا تواصلك معنا دائماً، في خدمتك لأي استفسار 🌹",
+            "شكراً لتواصلك، نتشرف بخدمتك في أي وقت ✨",
+            "لأي استفسار إضافي لا تتردد في مراسلتنا 🙏"
+        )
     }
 }
 
@@ -234,6 +257,21 @@ class AiSettingsPrefs internal constructor(
                 settings.qualityGateMinScore.coerceIn(
                     AiSettingsState.MIN_QUALITY_GATE_SCORE,
                     AiSettingsState.MAX_QUALITY_GATE_SCORE
+                )
+            )
+            putBoolean(KEY_REPLY_TEMPLATES_ENABLED, settings.replyTemplatesEnabled)
+            putString(KEY_SELECTED_GREETING_TEMPLATE, settings.selectedGreetingTemplate.trim())
+            putString(KEY_SELECTED_CLOSING_TEMPLATE, settings.selectedClosingTemplate.trim())
+            putString(
+                KEY_GREETING_TEMPLATES_JSON,
+                json.encodeToString(
+                    settings.greetingTemplates.map { it.trim() }.filter { it.isNotEmpty() }.distinct()
+                )
+            )
+            putString(
+                KEY_CLOSING_TEMPLATES_JSON,
+                json.encodeToString(
+                    settings.closingTemplates.map { it.trim() }.filter { it.isNotEmpty() }.distinct()
                 )
             )
         }
@@ -345,11 +383,33 @@ class AiSettingsPrefs internal constructor(
             ).coerceIn(
                 AiSettingsState.MIN_QUALITY_GATE_SCORE,
                 AiSettingsState.MAX_QUALITY_GATE_SCORE
+            ),
+            replyTemplatesEnabled = prefs.getBoolean(KEY_REPLY_TEMPLATES_ENABLED, false),
+            selectedGreetingTemplate = prefs.getString(KEY_SELECTED_GREETING_TEMPLATE, "").orEmpty(),
+            selectedClosingTemplate = prefs.getString(KEY_SELECTED_CLOSING_TEMPLATE, "").orEmpty(),
+            greetingTemplates = decodeTemplateList(
+                prefs.getString(KEY_GREETING_TEMPLATES_JSON, null),
+                AiSettingsState.DEFAULT_GREETING_TEMPLATES
+            ),
+            closingTemplates = decodeTemplateList(
+                prefs.getString(KEY_CLOSING_TEMPLATES_JSON, null),
+                AiSettingsState.DEFAULT_CLOSING_TEMPLATES
             )
         )
     }
 
+    private fun decodeTemplateList(rawJson: String?, defaults: List<String>): List<String> {
+        if (rawJson.isNullOrBlank()) return defaults
+        return runCatching {
+            json.decodeFromString<List<String>>(rawJson)
+                .map { it.trim() }
+                .filter { it.isNotEmpty() }
+                .distinct()
+        }.getOrDefault(defaults)
+    }
+
     companion object {
+        private val json = Json { ignoreUnknownKeys = true }
         private const val PREFS_FILE_NAME = "automate_ai_engine_prefs"
         private const val KEY_ENABLED = "ai_enabled"
         private const val KEY_PROVIDER = "ai_provider"
@@ -385,6 +445,11 @@ class AiSettingsPrefs internal constructor(
         private const val KEY_UNUNDERSTOOD_CUSTOM_REPLY = "ai_ununderstood_custom_reply"
         private const val KEY_QUALITY_GATE_ENABLED = "ai_quality_gate_enabled"
         private const val KEY_QUALITY_GATE_MIN_SCORE = "ai_quality_gate_min_score"
+        private const val KEY_REPLY_TEMPLATES_ENABLED = "ai_reply_templates_enabled"
+        private const val KEY_SELECTED_GREETING_TEMPLATE = "ai_selected_greeting_template"
+        private const val KEY_SELECTED_CLOSING_TEMPLATE = "ai_selected_closing_template"
+        private const val KEY_GREETING_TEMPLATES_JSON = "ai_greeting_templates_json"
+        private const val KEY_CLOSING_TEMPLATES_JSON = "ai_closing_templates_json"
 
         const val KEY_REF_NEW_API = "ai_api_key_new_api"
         const val KEY_REF_OLLAMA = "ai_api_key_ollama"

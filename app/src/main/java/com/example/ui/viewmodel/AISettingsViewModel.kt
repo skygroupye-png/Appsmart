@@ -53,6 +53,11 @@ data class AISettingsUiState(
     val ununderstoodCustomReply: String = AiSettingsState.DEFAULT_UNUNDERSTOOD_CUSTOM_REPLY,
     val qualityGateEnabled: Boolean = true,
     val qualityGateMinScore: Int = AiSettingsState.DEFAULT_QUALITY_GATE_MIN_SCORE,
+    val replyTemplatesEnabled: Boolean = false,
+    val selectedGreetingTemplate: String = "",
+    val selectedClosingTemplate: String = "",
+    val greetingTemplates: List<String> = AiSettingsState.DEFAULT_GREETING_TEMPLATES,
+    val closingTemplates: List<String> = AiSettingsState.DEFAULT_CLOSING_TEMPLATES,
     val isTesting: Boolean = false,
     val isTestingFallback: Boolean = false,
     val testResult: String? = null,
@@ -113,6 +118,11 @@ class AISettingsViewModel @Inject constructor(
             ununderstoodCustomReply = current.ununderstoodCustomReply,
             qualityGateEnabled = current.qualityGateEnabled,
             qualityGateMinScore = current.qualityGateMinScore,
+            replyTemplatesEnabled = current.replyTemplatesEnabled,
+            selectedGreetingTemplate = current.selectedGreetingTemplate,
+            selectedClosingTemplate = current.selectedClosingTemplate,
+            greetingTemplates = current.greetingTemplates,
+            closingTemplates = current.closingTemplates,
             lastPrimaryStatus = current.lastPrimaryStatus,
             lastFallbackStatus = current.lastFallbackStatus,
             lastErrorRedacted = current.lastErrorRedacted
@@ -295,6 +305,75 @@ class AISettingsViewModel @Inject constructor(
         persistSettings(showStatus = false)
     }
 
+    fun setReplyTemplatesEnabled(enabled: Boolean) {
+        _uiState.update { it.copy(replyTemplatesEnabled = enabled) }
+        persistSettings(showStatus = false)
+    }
+
+    fun selectGreetingTemplate(template: String) {
+        val clean = template.trim()
+        _uiState.update { it.copy(selectedGreetingTemplate = clean) }
+        persistSettings(showStatus = false)
+    }
+
+    fun selectClosingTemplate(template: String) {
+        val clean = template.trim()
+        _uiState.update { it.copy(selectedClosingTemplate = clean) }
+        persistSettings(showStatus = false)
+    }
+
+    fun addCustomGreetingTemplate(template: String) {
+        val clean = template.trim()
+        if (clean.isEmpty()) return
+        _uiState.update { state ->
+            val updated = (state.greetingTemplates + clean).distinct()
+            state.copy(
+                greetingTemplates = updated,
+                selectedGreetingTemplate = clean
+            )
+        }
+        persistSettings(showStatus = true, statusText = "تم حفظ قالب الترحيب واختياره")
+    }
+
+    fun removeGreetingTemplate(template: String) {
+        val clean = template.trim()
+        _uiState.update { state ->
+            val updated = state.greetingTemplates.filterNot { it == clean }
+            val nextSelected = if (state.selectedGreetingTemplate == clean) "" else state.selectedGreetingTemplate
+            state.copy(
+                greetingTemplates = updated,
+                selectedGreetingTemplate = nextSelected
+            )
+        }
+        persistSettings(showStatus = false)
+    }
+
+    fun addCustomClosingTemplate(template: String) {
+        val clean = template.trim()
+        if (clean.isEmpty()) return
+        _uiState.update { state ->
+            val updated = (state.closingTemplates + clean).distinct()
+            state.copy(
+                closingTemplates = updated,
+                selectedClosingTemplate = clean
+            )
+        }
+        persistSettings(showStatus = true, statusText = "تم حفظ قالب الخاتمة واختياره")
+    }
+
+    fun removeClosingTemplate(template: String) {
+        val clean = template.trim()
+        _uiState.update { state ->
+            val updated = state.closingTemplates.filterNot { it == clean }
+            val nextSelected = if (state.selectedClosingTemplate == clean) "" else state.selectedClosingTemplate
+            state.copy(
+                closingTemplates = updated,
+                selectedClosingTemplate = nextSelected
+            )
+        }
+        persistSettings(showStatus = false)
+    }
+
     fun saveSettings() {
         persistSettings(showStatus = true, statusText = "تم حفظ إعدادات الذكاء الاصطناعي")
     }
@@ -448,7 +527,12 @@ class AISettingsViewModel @Inject constructor(
             ununderstoodFallbackMode = state.ununderstoodFallbackMode,
             ununderstoodCustomReply = state.ununderstoodCustomReply,
             qualityGateEnabled = state.qualityGateEnabled,
-            qualityGateMinScore = state.qualityGateMinScore
+            qualityGateMinScore = state.qualityGateMinScore,
+            replyTemplatesEnabled = state.replyTemplatesEnabled,
+            selectedGreetingTemplate = state.selectedGreetingTemplate,
+            selectedClosingTemplate = state.selectedClosingTemplate,
+            greetingTemplates = state.greetingTemplates,
+            closingTemplates = state.closingTemplates
         )
     }
 

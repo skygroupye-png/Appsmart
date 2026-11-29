@@ -553,6 +553,7 @@ class ConversationMemoryManager(
         private fun extractProductHint(text: String, topicInfo: Pair<String, Boolean>?): String {
             val clean = text.trim()
             if (clean.isEmpty() || clean.length > 180) return ""
+            if (NotificationCoordinator.isNonReplyableSystemNotification("", clean)) return ""
             val normLower = clean.lowercase()
             if (normLower in NON_PRODUCT_FOLLOWUPS) return ""
             val preEval = ExternalReplyQualityGuard.evaluatePreExternal(
@@ -562,8 +563,15 @@ class ConversationMemoryManager(
             )
             if (preEval.followUpKind == ExternalReplyQualityGuard.FollowUpKind.ACKNOWLEDGMENT ||
                 preEval.followUpKind == ExternalReplyQualityGuard.FollowUpKind.RESTOCK_NOTIFY_REQUEST ||
-                preEval.followUpKind == ExternalReplyQualityGuard.FollowUpKind.IMAGE_FOLLOWUP ||
+                preEval.followUpKind == ExternalReplyQualityGuard.FollowUpKind.ADDRESS_OR_DELIVERY_LOCATION ||
+                preEval.followUpKind == ExternalReplyQualityGuard.FollowUpKind.ORDER_SELECTION_CONFIRMATION ||
+                preEval.followUpKind == ExternalReplyQualityGuard.FollowUpKind.UNCLEAR_CHATTER ||
                 preEval.followUpKind == ExternalReplyQualityGuard.FollowUpKind.PRICE_FOLLOWUP
+            ) {
+                return ""
+            }
+            if (preEval.followUpKind == ExternalReplyQualityGuard.FollowUpKind.IMAGE_FOLLOWUP &&
+                ExternalReplyQualityGuard.extractMeaningfulProductTokens(clean).isEmpty()
             ) {
                 return ""
             }

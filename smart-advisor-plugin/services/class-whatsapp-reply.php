@@ -817,7 +817,10 @@ class SA_WhatsApp_Reply {
 
             $action = $analysis['action'] ?? 'chitchat';
             $message_lc = function_exists( 'mb_strtolower' ) ? mb_strtolower( $message, 'UTF-8' ) : strtolower( $message );
-            $asks_offers = (bool) preg_match( '/(عروض|خصومات|تخفيضات|التخفيض|الخصم|فيه خصم|عندكم خصم|عرض خاص|sale|discount|offer)/iu', $message_lc );
+            $asks_offers = (bool) (
+                preg_match( '/(عروض|خصومات|تخفيضات|التخفيض|الخصم|فيه خصم|عندكم خصم|عرض خاص|sale|discount|offer)/iu', $message_lc )
+                || preg_match( '/(?:^|\s)(?:ال)?عرض(?:\s|[؟?!.,]|$)/iu', $message_lc )
+            );
             if ( $asks_offers ) $action = 'offers';
             $reply = '';
             $legacy_products = [];
@@ -904,7 +907,13 @@ class SA_WhatsApp_Reply {
                 }
                 $reply = $analysis['reply_text'] ?: 'كيف يمكنني مساعدتك؟';
                 if ( 'chitchat' === $action ) {
-                    $reply = self::render_template( 'welcome' ) . "\n" . $reply;
+                    $is_greeting_msg = (bool) preg_match( '/^(?:السلام\s*عليكم|وعليكم\s*السلام|اهلا|مرحبا|هلا|هاي|صباح\s*الخير|مساء\s*الخير|كيف\s*الحال|hi|hello)/iu', trim( (string) $message ) );
+                    if ( ! $orchestrator_mode && $is_greeting_msg ) {
+                        $welcome = trim( (string) self::render_template( 'welcome' ) );
+                        if ( '' !== $welcome ) {
+                            $reply = $welcome . "\n" . $reply;
+                        }
+                    }
                 } else {
                     $legacy_ok = false;
                     $legacy_status = 'refused';

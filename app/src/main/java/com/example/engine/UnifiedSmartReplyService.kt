@@ -521,7 +521,8 @@ class UnifiedSmartReplyService internal constructor(
                 val finalAiReply = rawAiReply?.let {
                     val scrubbed = SensitiveDataRedactor.scrub(it, secretVault)
                     val formatted = ReplyQualityGuard.formatForWhatsApp(scrubbed)
-                    AIReplyEngine.enforceToneAndLength(formatted, aiSettings)
+                    val toned = AIReplyEngine.enforceToneAndLength(formatted, aiSettings)
+                    AiReplyTemplateFormatter.applyTemplates(toned, aiSettings)
                 }
                 if (!finalAiReply.isNullOrBlank()) {
                     return Decision(
@@ -644,7 +645,8 @@ class UnifiedSmartReplyService internal constructor(
                 )
                 if (preEval.shortCircuitReply != null) {
                     evaluated += "حارس جودة الردود (${preEval.followUpKind.name})"
-                    val scrubbed = SensitiveDataRedactor.scrub(preEval.shortCircuitReply, secretVault)
+                    val templated = AiReplyTemplateFormatter.applyTemplates(preEval.shortCircuitReply, aiSettings)
+                    val scrubbed = SensitiveDataRedactor.scrub(templated, secretVault)
                     if (request.isSandbox) {
                         conversationMemoryManager?.commitAssistantTurnImmediately(
                             conversationKey = resolvedConvKey,
@@ -852,18 +854,56 @@ class UnifiedSmartReplyService internal constructor(
         if (text.contains("سأزودك بكافة التفاصيل والأسعار فور تفرغي")) {
             return true
         }
-        if (text.contains("أنا مشغول حالياً وسأرد عليك في أقرب وقت")) {
-            return incomingMessage.lines().count { it.isNotBlank() } > 1 ||
-                ExternalReplyQualityGuard.extractMeaningfulProductTokens(incomingMessage).isNotEmpty() ||
-                ExternalReplyQualityGuard.extractCleanProductCandidate(incomingMessage).isNotBlank() ||
-                incomingMessage.contains("بكم") ||
-                incomingMessage.contains("سعر") ||
-                incomingMessage.contains("متوفر") ||
-                incomingMessage.contains("عندكم") ||
-                incomingMessage.contains("؟") ||
-                incomingMessage.contains("?")
+        val incomingHasSubstance = incomingMessage.lines().count { it.isNotBlank() } > 1 ||
+            ExternalReplyQualityGuard.extractMeaningfulProductTokens(incomingMessage).isNotEmpty() ||
+            ExternalReplyQualityGuard.extractCleanProductCandidate(incomingMessage).isNotBlank() ||
+            incomingMessage.contains("بكم") ||
+            incomingMessage.contains("سعر") ||
+            incomingMessage.contains("متوفر") ||
+            incomingMessage.contains("عندكم") ||
+            incomingMessage.contains("صورة") ||
+            incomingMessage.contains("صوره") ||
+            incomingMessage.contains("معلومات") ||
+            incomingMessage.contains("تفاصيل") ||
+            incomingMessage.contains("مقاس") ||
+            incomingMessage.contains("عنوان") ||
+            incomingMessage.contains("موقع") ||
+            incomingMessage.contains("توصيل") ||
+            incomingMessage.contains("شحن") ||
+            incomingMessage.contains("عرض") ||
+            incomingMessage.contains("خصم") ||
+            incomingMessage.contains("؟") ||
+            incomingMessage.contains("?") ||
+            incomingMessage.contains("información", ignoreCase = true) ||
+            incomingMessage.contains("informacion", ignoreCase = true)
+
+        if (!incomingHasSubstance) {
+            return false
         }
-        return false
+        if (text.contains("أنا مشغول حالياً وسأرد عليك في أقرب وقت")) {
+            return true
+        }
+
+        // Defer pure generic greeting/welcome rules when customer already asks a specific question/product
+        val hasSpecificInfoInRule = text.contains("http://", ignoreCase = true) ||
+            text.contains("https://", ignoreCase = true) ||
+            text.any { it.isDigit() }
+        if (hasSpecificInfoInRule || text.length > 180) {
+            return false
+        }
+        val normReply = ExternalReplyQualityGuard.normalizeArabic(text)
+        val isGenericGreetingReply = listOf(
+            "وعليكم السلام",
+            "تفضلوا نحن تحت خدمتكم",
+            "تحت خدمتكم",
+            "اهلا بك",
+            "اهلا وسهلا",
+            "مرحبا بك",
+            "كيف يمكنني مساعدتك",
+            "كيف نقدر نساعدك",
+            "حياك الله"
+        ).any { normReply.contains(ExternalReplyQualityGuard.normalizeArabic(it)) }
+        return isGenericGreetingReply
     }
 
     private fun buildDirectAiSystemPrompt(
@@ -952,13 +992,20 @@ class UnifiedSmartReplyService internal constructor(
                         }
 
                         if (!guarded.suppressedProductCard && isProductImageCandidate && parsed.selectedProduct != null) {
-                            val caption = SensitiveDataRedactor.scrub(
-                                parsed.selectedProduct.buildCaption(),
-                                secretVault
+                            val currentAiSettings = aiSettingsPrefs.current()
+                            val caption = AiReplyTemplateFormatter.applyTemplates(
+                                SensitiveDataRedactor.scrub(
+                                    parsed.selectedProduct.buildCaption(),
+                                    secretVault
+                                ),
+                                currentAiSettings
                             )
-                            val fallbackText = SensitiveDataRedactor.scrub(
-                                parsed.replyText.ifBlank { parsed.selectedProduct.buildTextFallbackReply() },
-                                secretVault
+                            val fallbackText = AiReplyTemplateFormatter.applyTemplates(
+                                SensitiveDataRedactor.scrub(
+                                    parsed.replyText.ifBlank { parsed.selectedProduct.buildTextFallbackReply() },
+                                    secretVault
+                                ),
+                                currentAiSettings
                             )
                             if (isSandbox) {
                                 conversationMemoryManager?.commitAssistantTurnImmediately(
@@ -1002,7 +1049,10 @@ class UnifiedSmartReplyService internal constructor(
                             if (isCatImageCard) parsed.categoryCard?.buildCaption(parsed.storeName).orEmpty() else ""
                         }
                         if (resolvedSkillText.isNotBlank()) {
-                            val scrubbed = SensitiveDataRedactor.scrub(resolvedSkillText, secretVault)
+                            val scrubbed = AiReplyTemplateFormatter.applyTemplates(
+                                SensitiveDataRedactor.scrub(resolvedSkillText, secretVault),
+                                aiSettingsPrefs.current()
+                            )
                             if (isSandbox) {
                                 conversationMemoryManager?.commitAssistantTurnImmediately(
                                     conversationKey = conversationKey,
@@ -1051,7 +1101,10 @@ class UnifiedSmartReplyService internal constructor(
                         rawReplyText = reply,
                         parsedPayload = null
                     )
-                    val scrubbed = SensitiveDataRedactor.scrub(guarded.replyText, secretVault)
+                    val scrubbed = AiReplyTemplateFormatter.applyTemplates(
+                        SensitiveDataRedactor.scrub(guarded.replyText, secretVault),
+                        aiSettingsPrefs.current()
+                    )
                     if (isSandbox) {
                         conversationMemoryManager?.commitAssistantTurnImmediately(
                             conversationKey = conversationKey,
