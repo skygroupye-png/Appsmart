@@ -12,6 +12,11 @@ import com.example.engine.NotificationPayload
 import com.example.engine.PendingReplyCoordinator
 import com.example.engine.ReplyDispatcher
 import dagger.hilt.android.AndroidEntryPoint
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.launch
 import javax.inject.Inject
 
 @AndroidEntryPoint
@@ -29,6 +34,8 @@ class AutoReplyNotificationListenerService : NotificationListenerService() {
     @Inject
     lateinit var inboundMessageCoalescer: InboundMessageCoalescer
 
+    private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+
     override fun onListenerConnected() {
         super.onListenerConnected()
         pendingReplyCoordinator.setNotificationListenerConnected(true)
@@ -40,6 +47,7 @@ class AutoReplyNotificationListenerService : NotificationListenerService() {
     }
 
     override fun onDestroy() {
+        serviceScope.cancel()
         if (::inboundMessageCoalescer.isInitialized) {
             inboundMessageCoalescer.cancelAll()
         }
@@ -70,7 +78,39 @@ class AutoReplyNotificationListenerService : NotificationListenerService() {
             rawTitle = initialTitle,
             conversationTitle = conversationTitle,
             isGroup = isGroup
-        ) ?: return
+        )
+        if (extracted == null) {
+            val selfEvent = NotificationMessageExtractor.extractSelfOutgoingEvent(
+                notification = notification,
+                rawTitle = initialTitle,
+                conversationTitle = conversationTitle
+            )
+            if (selfEvent != null) {
+                val rawTitleSelf = selfEvent.effectiveRawTitle
+                val senderSelf = if (isGroup && !conversationTitle.isNullOrEmpty()) {
+                    conversationTitle
+                } else {
+                    rawTitleSelf
+                }
+                val phoneSelf = extractPhoneIfPresent(rawTitleSelf)
+                serviceScope.launch {
+                    runCatching {
+                        notificationCoordinator.onSelfOutgoingNotification(
+                            packageName = pkg,
+                            senderName = senderSelf,
+                            rawTitle = rawTitleSelf,
+                            phone = phoneSelf,
+                            groupName = conversationTitle,
+                            isGroup = isGroup,
+                            messageText = selfEvent.messageText
+                        )
+                    }.onFailure { err ->
+                        Log.w(TAG, "Error handling self-outgoing notification", err)
+                    }
+                }
+            }
+            return
+        }
 
         val rawTitle = extracted.effectiveRawTitle
         val messageText = extracted.messageText

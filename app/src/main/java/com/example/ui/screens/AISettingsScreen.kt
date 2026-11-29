@@ -29,6 +29,7 @@ import androidx.compose.material.icons.filled.Description
 import androidx.compose.material.icons.filled.FormatQuote
 import androidx.compose.material.icons.filled.Psychology
 import androidx.compose.material.icons.filled.Shield
+import androidx.compose.material.icons.filled.SupportAgent
 import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material.icons.filled.VisibilityOff
@@ -661,6 +662,17 @@ fun AISettingsScreen(
                     )
                 }
 
+                // 4c. Human Handoff Temporary Pause
+                item {
+                    HumanHandoffPauseSettingsCard(
+                        state = state,
+                        onTogglePauseEnabled = viewModel::setPauseOnHumanHandoffEnabled,
+                        onSelectDurationMinutes = viewModel::selectHumanHandoffPauseMinutes,
+                        onToggleAllowNewProduct = viewModel::setHumanHandoffAllowNewProductInquiry,
+                        onClearAllPauses = viewModel::clearAllHandoffPauses
+                    )
+                }
+
                 // 5. Ununderstood Messages Handling
                 item {
                     Card(
@@ -1217,6 +1229,134 @@ private fun ReplyTemplatesSettingsCard(
                                 text = previewText,
                                 style = MaterialTheme.typography.bodyMedium
                             )
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun HumanHandoffPauseSettingsCard(
+    state: com.example.ui.viewmodel.AISettingsUiState,
+    onTogglePauseEnabled: (Boolean) -> Unit,
+    onSelectDurationMinutes: (Int) -> Unit,
+    onToggleAllowNewProduct: (Boolean) -> Unit,
+    onClearAllPauses: () -> Unit
+) {
+    Card(
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("ai_handoff_pause_card"),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
+    ) {
+        Column(
+            modifier = Modifier.padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Icon(
+                    imageVector = Icons.Filled.SupportAgent,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.primary
+                )
+                Text(
+                    text = stringResource(R.string.ai_handoff_pause_title),
+                    style = MaterialTheme.typography.titleMedium
+                )
+            }
+
+            SettingSwitchRow(
+                title = stringResource(R.string.ai_handoff_pause_switch_title),
+                subtitle = stringResource(R.string.ai_handoff_pause_switch_subtitle),
+                checked = state.pauseOnHumanHandoffEnabled,
+                onCheckedChange = onTogglePauseEnabled,
+                testTag = "ai_handoff_pause_switch"
+            )
+
+            AnimatedVisibility(visible = state.pauseOnHumanHandoffEnabled) {
+                Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    HorizontalDivider()
+
+                    Text(
+                        text = stringResource(R.string.ai_handoff_pause_duration_title),
+                        style = MaterialTheme.typography.labelLarge
+                    )
+
+                    val durationOptions = listOf(
+                        30 to "30 دقيقة",
+                        60 to "ساعة",
+                        120 to "ساعتان",
+                        240 to "4 ساعات",
+                        720 to "12 ساعة",
+                        1440 to "24 ساعة"
+                    )
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        durationOptions.forEach { (minutes, label) ->
+                            FilterChip(
+                                selected = state.humanHandoffPauseMinutes == minutes,
+                                onClick = { onSelectDurationMinutes(minutes) },
+                                label = { Text(label) },
+                                modifier = Modifier
+                                    .minimumInteractiveComponentSize()
+                                    .testTag("ai_handoff_duration_$minutes")
+                            )
+                        }
+                    }
+
+                    SettingSwitchRow(
+                        title = stringResource(R.string.ai_handoff_pause_allow_new_product_title),
+                        subtitle = stringResource(R.string.ai_handoff_pause_allow_new_product_subtitle),
+                        checked = state.humanHandoffAllowNewProductInquiry,
+                        onCheckedChange = onToggleAllowNewProduct,
+                        testTag = "ai_handoff_new_product_switch"
+                    )
+
+                    Surface(
+                        color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.35f),
+                        shape = MaterialTheme.shapes.small,
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 12.dp, vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Text(
+                                text = if (state.activeHandoffPauseCount > 0) {
+                                    stringResource(R.string.ai_handoff_pause_active_count, state.activeHandoffPauseCount)
+                                } else {
+                                    stringResource(R.string.ai_handoff_pause_none_active)
+                                },
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.weight(1f)
+                            )
+                            if (state.activeHandoffPauseCount > 0) {
+                                Spacer(modifier = Modifier.width(8.dp))
+                                OutlinedButton(
+                                    onClick = onClearAllPauses,
+                                    modifier = Modifier
+                                        .minimumInteractiveComponentSize()
+                                        .testTag("ai_handoff_clear_all_button")
+                                ) {
+                                    Text(
+                                        text = stringResource(R.string.ai_handoff_pause_clear_btn),
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                            }
                         }
                     }
                 }

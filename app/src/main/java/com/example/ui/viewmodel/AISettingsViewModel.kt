@@ -8,6 +8,7 @@ import com.example.data.preferences.ReplyLanguage
 import com.example.data.preferences.ResponseLength
 import com.example.data.preferences.ResponseTone
 import com.example.data.preferences.UnunderstoodFallbackMode
+import com.example.engine.HumanHandoffPauseManager
 import com.example.network.ai.AIReplyEngine
 import com.example.network.security.SecretVault
 import dagger.hilt.android.lifecycle.HiltViewModel
@@ -58,6 +59,10 @@ data class AISettingsUiState(
     val selectedClosingTemplate: String = "",
     val greetingTemplates: List<String> = AiSettingsState.DEFAULT_GREETING_TEMPLATES,
     val closingTemplates: List<String> = AiSettingsState.DEFAULT_CLOSING_TEMPLATES,
+    val pauseOnHumanHandoffEnabled: Boolean = true,
+    val humanHandoffPauseMinutes: Int = AiSettingsState.DEFAULT_HUMAN_HANDOFF_PAUSE_MINUTES,
+    val humanHandoffAllowNewProductInquiry: Boolean = true,
+    val activeHandoffPauseCount: Int = 0,
     val isTesting: Boolean = false,
     val isTestingFallback: Boolean = false,
     val testResult: String? = null,
@@ -72,11 +77,28 @@ data class AISettingsUiState(
 class AISettingsViewModel @Inject constructor(
     private val aiSettingsPrefs: AiSettingsPrefs,
     private val vault: SecretVault,
-    private val aiReplyEngine: AIReplyEngine
+    private val aiReplyEngine: AIReplyEngine,
+    private val humanHandoffPauseManager: HumanHandoffPauseManager? = null
 ) : ViewModel() {
+
+    constructor(
+        aiSettingsPrefs: AiSettingsPrefs,
+        vault: SecretVault,
+        aiReplyEngine: AIReplyEngine
+    ) : this(aiSettingsPrefs, vault, aiReplyEngine, null)
 
     private val _uiState = MutableStateFlow(loadInitial())
     val uiState: StateFlow<AISettingsUiState> = _uiState.asStateFlow()
+
+    init {
+        humanHandoffPauseManager?.let { manager ->
+            viewModelScope.launch {
+                manager.activePauseCount.collect { count ->
+                    _uiState.update { it.copy(activeHandoffPauseCount = count) }
+                }
+            }
+        }
+    }
 
     private fun loadInitial(): AISettingsUiState {
         val current = aiSettingsPrefs.current()
@@ -123,6 +145,10 @@ class AISettingsViewModel @Inject constructor(
             selectedClosingTemplate = current.selectedClosingTemplate,
             greetingTemplates = current.greetingTemplates,
             closingTemplates = current.closingTemplates,
+            pauseOnHumanHandoffEnabled = current.pauseOnHumanHandoffEnabled,
+            humanHandoffPauseMinutes = current.humanHandoffPauseMinutes,
+            humanHandoffAllowNewProductInquiry = current.humanHandoffAllowNewProductInquiry,
+            activeHandoffPauseCount = humanHandoffPauseManager?.refreshActiveCount(current.humanHandoffPauseMinutes) ?: 0,
             lastPrimaryStatus = current.lastPrimaryStatus,
             lastFallbackStatus = current.lastFallbackStatus,
             lastErrorRedacted = current.lastErrorRedacted
@@ -374,6 +400,41 @@ class AISettingsViewModel @Inject constructor(
         persistSettings(showStatus = false)
     }
 
+    fun setPauseOnHumanHandoffEnabled(enabled: Boolean) {
+        _uiState.update { it.copy(pauseOnHumanHandoffEnabled = enabled) }
+        persistSettings(showStatus = false)
+    }
+
+    fun selectHumanHandoffPauseMinutes(minutes: Int) {
+        val clamped = minutes.coerceIn(
+            AiSettingsState.MIN_HUMAN_HANDOFF_PAUSE_MINUTES,
+            AiSettingsState.MAX_HUMAN_HANDOFF_PAUSE_MINUTES
+        )
+        val count = humanHandoffPauseManager?.refreshActiveCount(clamped) ?: _uiState.value.activeHandoffPauseCount
+        _uiState.update {
+            it.copy(
+                humanHandoffPauseMinutes = clamped,
+                activeHandoffPauseCount = count
+            )
+        }
+        persistSettings(showStatus = false)
+    }
+
+    fun setHumanHandoffAllowNewProductInquiry(allowed: Boolean) {
+        _uiState.update { it.copy(humanHandoffAllowNewProductInquiry = allowed) }
+        persistSettings(showStatus = false)
+    }
+
+    fun clearAllHandoffPauses() {
+        humanHandoffPauseManager?.clearAllPauses()
+        _uiState.update {
+            it.copy(
+                activeHandoffPauseCount = 0,
+                statusMessage = "تم استئناف الرد التلقائي لجميع المحادثات المنتظرة"
+            )
+        }
+    }
+
     fun saveSettings() {
         persistSettings(showStatus = true, statusText = "تم حفظ إعدادات الذكاء الاصطناعي")
     }
@@ -532,7 +593,10 @@ class AISettingsViewModel @Inject constructor(
             selectedGreetingTemplate = state.selectedGreetingTemplate,
             selectedClosingTemplate = state.selectedClosingTemplate,
             greetingTemplates = state.greetingTemplates,
-            closingTemplates = state.closingTemplates
+            closingTemplates = state.closingTemplates,
+            pauseOnHumanHandoffEnabled = state.pauseOnHumanHandoffEnabled,
+            humanHandoffPauseMinutes = state.humanHandoffPauseMinutes,
+            humanHandoffAllowNewProductInquiry = state.humanHandoffAllowNewProductInquiry
         )
     }
 

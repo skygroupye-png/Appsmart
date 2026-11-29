@@ -105,7 +105,10 @@ data class AiSettingsState(
     val selectedGreetingTemplate: String = "",
     val selectedClosingTemplate: String = "",
     val greetingTemplates: List<String> = DEFAULT_GREETING_TEMPLATES,
-    val closingTemplates: List<String> = DEFAULT_CLOSING_TEMPLATES
+    val closingTemplates: List<String> = DEFAULT_CLOSING_TEMPLATES,
+    val pauseOnHumanHandoffEnabled: Boolean = true,
+    val humanHandoffPauseMinutes: Int = DEFAULT_HUMAN_HANDOFF_PAUSE_MINUTES,
+    val humanHandoffAllowNewProductInquiry: Boolean = true
 ) {
     fun effectiveGreetingTemplate(): String = selectedGreetingTemplate.trim()
 
@@ -157,6 +160,9 @@ data class AiSettingsState(
         const val DEFAULT_QUALITY_GATE_MIN_SCORE = 55
         const val MIN_QUALITY_GATE_SCORE = 40
         const val MAX_QUALITY_GATE_SCORE = 90
+        const val DEFAULT_HUMAN_HANDOFF_PAUSE_MINUTES = 240
+        const val MIN_HUMAN_HANDOFF_PAUSE_MINUTES = 15
+        const val MAX_HUMAN_HANDOFF_PAUSE_MINUTES = 1440
 
         val DEFAULT_GREETING_TEMPLATES = listOf(
             "أهلاً وسهلاً بك في متجرنا 🌹",
@@ -274,6 +280,15 @@ class AiSettingsPrefs internal constructor(
                     settings.closingTemplates.map { it.trim() }.filter { it.isNotEmpty() }.distinct()
                 )
             )
+            putBoolean(KEY_PAUSE_ON_HUMAN_HANDOFF, settings.pauseOnHumanHandoffEnabled)
+            putInt(
+                KEY_HUMAN_HANDOFF_PAUSE_MINUTES,
+                settings.humanHandoffPauseMinutes.coerceIn(
+                    AiSettingsState.MIN_HUMAN_HANDOFF_PAUSE_MINUTES,
+                    AiSettingsState.MAX_HUMAN_HANDOFF_PAUSE_MINUTES
+                )
+            )
+            putBoolean(KEY_HUMAN_HANDOFF_ALLOW_NEW_PRODUCT, settings.humanHandoffAllowNewProductInquiry)
         }
         _state.value = read()
     }
@@ -394,7 +409,16 @@ class AiSettingsPrefs internal constructor(
             closingTemplates = decodeTemplateList(
                 prefs.getString(KEY_CLOSING_TEMPLATES_JSON, null),
                 AiSettingsState.DEFAULT_CLOSING_TEMPLATES
-            )
+            ),
+            pauseOnHumanHandoffEnabled = prefs.getBoolean(KEY_PAUSE_ON_HUMAN_HANDOFF, true),
+            humanHandoffPauseMinutes = prefs.getInt(
+                KEY_HUMAN_HANDOFF_PAUSE_MINUTES,
+                AiSettingsState.DEFAULT_HUMAN_HANDOFF_PAUSE_MINUTES
+            ).coerceIn(
+                AiSettingsState.MIN_HUMAN_HANDOFF_PAUSE_MINUTES,
+                AiSettingsState.MAX_HUMAN_HANDOFF_PAUSE_MINUTES
+            ),
+            humanHandoffAllowNewProductInquiry = prefs.getBoolean(KEY_HUMAN_HANDOFF_ALLOW_NEW_PRODUCT, true)
         )
     }
 
@@ -450,6 +474,9 @@ class AiSettingsPrefs internal constructor(
         private const val KEY_SELECTED_CLOSING_TEMPLATE = "ai_selected_closing_template"
         private const val KEY_GREETING_TEMPLATES_JSON = "ai_greeting_templates_json"
         private const val KEY_CLOSING_TEMPLATES_JSON = "ai_closing_templates_json"
+        private const val KEY_PAUSE_ON_HUMAN_HANDOFF = "ai_pause_on_human_handoff_enabled"
+        private const val KEY_HUMAN_HANDOFF_PAUSE_MINUTES = "ai_human_handoff_pause_minutes"
+        private const val KEY_HUMAN_HANDOFF_ALLOW_NEW_PRODUCT = "ai_human_handoff_allow_new_product"
 
         const val KEY_REF_NEW_API = "ai_api_key_new_api"
         const val KEY_REF_OLLAMA = "ai_api_key_ollama"

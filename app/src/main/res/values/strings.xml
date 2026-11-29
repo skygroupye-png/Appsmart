@@ -94,4 +94,15 @@
     <string name="ai_reply_templates_add_btn">إضافة وحفظ</string>
     <string name="ai_reply_templates_delete_desc">حذف القالب</string>
     <string name="ai_reply_templates_preview_title">معاينة شكل الرد النهائي</string>
+
+    <!-- Human Handoff Temporary Pause -->
+    <string name="ai_handoff_pause_title">تخطي الرد بانتظار الفريق البشري</string>
+    <string name="ai_handoff_pause_switch_title">إيقاف الرد التلقائي مؤقتاً بعد التحويل للفريق</string>
+    <string name="ai_handoff_pause_switch_subtitle">عند إرسال عبارة مثل «سيتحقق فريق المتجر من توفره ويرد عليك في أقرب وقت»، يتوقف البوت لهذه المحادثة مؤقتاً حتى يرد الفريق البشري أو تنتهي المدة.</string>
+    <string name="ai_handoff_pause_duration_title">مدة الانتظار القصوى قبل استئناف الرد التلقائي</string>
+    <string name="ai_handoff_pause_allow_new_product_title">السماح بالرد إذا سأل العميل عن منتج جديد مختلف</string>
+    <string name="ai_handoff_pause_allow_new_product_subtitle">يتخطى البوت الردود المتعلقة بالطلب المعلّق («تمام»، «متى»، «انتظركم»)، لكنه يرد إذا سأل العميل عن منتج آخر متوفر.</string>
+    <string name="ai_handoff_pause_active_count">المحادثات المنتظرة للرد البشري حالياً: %1$d</string>
+    <string name="ai_handoff_pause_none_active">لا توجد محادثات متوقفة بانتظار الفريق حالياً.</string>
+    <string name="ai_handoff_pause_clear_btn">استئناف الكل الآن</string>
 </resources>

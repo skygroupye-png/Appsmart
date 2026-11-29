@@ -9,6 +9,7 @@ import com.example.data.local.entity.GroupReplyMode
 import com.example.data.local.entity.ReplyLogEntity
 import com.example.data.local.entity.WebhookMode
 import com.example.data.preferences.AiSettingsPrefs
+import com.example.data.preferences.AiSettingsState
 import com.example.data.repository.AutoMateRepository
 import com.example.data.repository.ServerConfigRepository
 import com.example.data.security.SmartAdvisorPrefs
@@ -64,7 +65,8 @@ class NotificationCoordinator internal constructor(
     private val clockMs: () -> Long = { System.currentTimeMillis() },
     private val queueScheduler: ((delayMs: Long) -> Unit)? = null,
     private val conversationMemoryManager: ConversationMemoryManager? = null,
-    private val diagnosticLogger: SafeDiagnosticLogger? = null
+    private val diagnosticLogger: SafeDiagnosticLogger? = null,
+    private val humanHandoffPauseManager: HumanHandoffPauseManager? = null
 ) {
     @Inject
     constructor(
@@ -80,7 +82,8 @@ class NotificationCoordinator internal constructor(
         workManager: WorkManager,
         aiSettingsPrefs: AiSettingsPrefs,
         conversationMemoryManager: ConversationMemoryManager,
-        diagnosticLogger: SafeDiagnosticLogger
+        diagnosticLogger: SafeDiagnosticLogger,
+        humanHandoffPauseManager: HumanHandoffPauseManager
     ) : this(
         autoReplyEngine = autoReplyEngine,
         replyDispatcher = replyDispatcher,
@@ -96,7 +99,8 @@ class NotificationCoordinator internal constructor(
         clockMs = { System.currentTimeMillis() },
         queueScheduler = null,
         conversationMemoryManager = conversationMemoryManager,
-        diagnosticLogger = diagnosticLogger
+        diagnosticLogger = diagnosticLogger,
+        humanHandoffPauseManager = humanHandoffPauseManager
     )
 
     internal constructor(
@@ -131,7 +135,12 @@ class NotificationCoordinator internal constructor(
 
     private val conversationGuardState = ConversationGuardState()
 
-    fun recordOutgoingReply(packageName: String, senderName: String, replyText: String) {
+    fun recordOutgoingReply(
+        packageName: String,
+        senderName: String,
+        replyText: String,
+        handoffProduct: String = ""
+    ) {
         val now = clockMs()
         val canonicalKey = ConversationKey.build(packageName = packageName, senderName = senderName)
         val legacyKey = conversationKey(packageName, senderName)
@@ -139,10 +148,77 @@ class NotificationCoordinator internal constructor(
         if (legacyKey != canonicalKey) {
             conversationGuardState.recordSent(legacyKey, replyText, now)
         }
+        humanHandoffPauseManager?.recordOutgoingReplyIfHandoff(
+            convKey = canonicalKey,
+            legacyConvKey = legacyKey,
+            replyText = replyText,
+            handoffProduct = handoffProduct,
+            nowMs = now
+        )
     }
 
-    private fun recordOutgoingReplyByKey(convKey: String, replyText: String) {
-        conversationGuardState.recordSent(convKey, replyText, clockMs())
+    private fun recordOutgoingReplyByKey(
+        convKey: String,
+        legacyConvKey: String? = null,
+        replyText: String,
+        handoffProduct: String = ""
+    ) {
+        val now = clockMs()
+        conversationGuardState.recordSent(convKey, replyText, now)
+        if (!legacyConvKey.isNullOrBlank() && legacyConvKey != convKey) {
+            conversationGuardState.recordSent(legacyConvKey, replyText, now)
+        }
+        humanHandoffPauseManager?.recordOutgoingReplyIfHandoff(
+            convKey = convKey,
+            legacyConvKey = legacyConvKey,
+            replyText = replyText,
+            handoffProduct = handoffProduct,
+            nowMs = now
+        )
+    }
+
+    suspend fun onSelfOutgoingNotification(
+        packageName: String,
+        senderName: String,
+        rawTitle: String,
+        phone: String = "",
+        groupName: String? = null,
+        isGroup: Boolean = false,
+        messageText: String
+    ): Boolean {
+        val cleanText = messageText.trim()
+        if (cleanText.isEmpty()) return false
+        val now = clockMs()
+        val convKey = ConversationKey.build(
+            packageName = packageName,
+            senderName = senderName.ifBlank { rawTitle },
+            phone = phone,
+            groupName = groupName,
+            isGroup = isGroup
+        )
+        val legacyConvKey = conversationKey(packageName, senderName.ifBlank { rawTitle })
+        val isBotEcho = conversationGuardState.isRecentEcho(
+            convKey = convKey,
+            legacyConvKey = legacyConvKey,
+            normalizedIncoming = normalizeForComparison(cleanText),
+            nowMs = now,
+            windowMs = ECHO_WINDOW_MS,
+            fetchLatestFromDb = { key -> repository.getLatestSentReplyForConversation(key) }
+        )
+        if (isBotEcho) return false
+        val cleared = humanHandoffPauseManager?.markHumanReplied(convKey, legacyConvKey, now) == true
+        if (cleared) {
+            diagnosticLogger?.logTrace(
+                traceId = DiagnosticTraceContext.newTraceId(),
+                operationType = "human_handoff_resumed",
+                stage = DiagnosticStage.STAGE_01_USER_MESSAGE_SENT,
+                outcome = DiagnosticOutcome.SUCCESS,
+                category = DiagnosticCategory.STAGE_PIPELINE,
+                description = "تم رصد رد بشري في الإشعارات وفُك إيقاف الرد التلقائي للمحادثة",
+                isVerboseStep = true
+            )
+        }
+        return cleared
     }
 
     suspend fun process(payload: NotificationPayload): CoordinatorResult {
@@ -258,6 +334,38 @@ class NotificationCoordinator internal constructor(
             return CoordinatorResult(msgKey, MessageQueueWorker.STATUS_SKIPPED_COOLDOWN)
         }
 
+        // 4b. Human-handoff temporary pause check ("سيتحقق فريق المتجر...")
+        val effectiveAiSettings = aiSettings ?: AiSettingsState()
+        val handoffPause = humanHandoffPauseManager?.evaluateIncomingMessage(
+            convKey = convKey,
+            legacyConvKey = legacyConvKey,
+            incomingText = payload.messageText,
+            settings = effectiveAiSettings,
+            nowMs = now,
+            fetchLatestFromDb = { key -> repository.getLatestSentReplyForConversation(key) }
+        )
+        if (handoffPause?.shouldSkip == true) {
+            diagnosticLogger?.logTrace(
+                traceId = DiagnosticTraceContext.newTraceId(),
+                operationType = "human_handoff_pause_skip",
+                stage = DiagnosticStage.STAGE_01_USER_MESSAGE_SENT,
+                outcome = DiagnosticOutcome.UNKNOWN,
+                category = DiagnosticCategory.STAGE_PIPELINE,
+                errorCode = "human_handoff_pause_active",
+                description = handoffPause.reason,
+                isVerboseStep = true
+            )
+            recordSkip(
+                payload,
+                msgKey,
+                convKey,
+                MessageQueueWorker.STATUS_SKIPPED_HUMAN_HANDOFF,
+                handoffPause.reason,
+                now
+            )
+            return CoordinatorResult(msgKey, MessageQueueWorker.STATUS_SKIPPED_HUMAN_HANDOFF)
+        }
+
         // 5. Atomic Reservation (msgKey)
         val effectiveAttempts = when {
             webhookEnabled && serverConfig != null -> serverConfig.retryCount
@@ -322,7 +430,8 @@ class NotificationCoordinator internal constructor(
 
         return when (val outcome = autoReplyEngine.processIncomingMessage(incomingForEngine, skipPreChecks = true)) {
             is LocalOutcome.Handled -> {
-                recordOutgoingReplyByKey(convKey, outcome.replyText)
+                val productHint = ExternalReplyQualityGuard.extractCleanProductCandidate(payload.messageText)
+                recordOutgoingReplyByKey(convKey, legacyConvKey, outcome.replyText, productHint)
                 if (!outcome.isHandoff) {
                     idempotencyGuard.markCompleted(msgKey)
                 }
@@ -342,6 +451,11 @@ class NotificationCoordinator internal constructor(
                 idempotencyGuard.releaseReservation(msgKey)
                 recordSkip(payload, msgKey, convKey, MessageQueueWorker.STATUS_SKIPPED_COOLDOWN, "محجوب بالتهدئة", now)
                 CoordinatorResult(msgKey, MessageQueueWorker.STATUS_SKIPPED_COOLDOWN)
+            }
+            is LocalOutcome.BlockedHandoffPause -> {
+                idempotencyGuard.releaseReservation(msgKey)
+                recordSkip(payload, msgKey, convKey, MessageQueueWorker.STATUS_SKIPPED_HUMAN_HANDOFF, outcome.reason, now)
+                CoordinatorResult(msgKey, MessageQueueWorker.STATUS_SKIPPED_HUMAN_HANDOFF)
             }
             LocalOutcome.BlockedRate -> {
                 idempotencyGuard.releaseReservation(msgKey)
@@ -736,7 +850,12 @@ class NotificationCoordinator internal constructor(
                     description = "تم إرسال الرد الخارجي للمستخدم عبر ${sendOutcome.deliveryMethod}",
                     isVerboseStep = true
                 )
-                recordOutgoingReplyByKey(convKey, loggedReply)
+                recordOutgoingReplyByKey(
+                    convKey = convKey,
+                    legacyConvKey = conversationKey(payload.packageName, payload.senderName),
+                    replyText = loggedReply,
+                    handoffProduct = activeProductHint
+                )
                 if (sendOutcome.isHandoff) {
                     conversationMemoryManager?.stagePendingAssistantTurn(
                         msgKey = msgKey,

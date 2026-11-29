@@ -50,6 +50,7 @@ sealed class LocalOutcome {
     data object BlockedDisabled : LocalOutcome()
     data object BlockedPolicy : LocalOutcome()
     data object BlockedCooldown : LocalOutcome()
+    data class BlockedHandoffPause(val reason: String) : LocalOutcome()
     data object BlockedRate : LocalOutcome()
     data class SendFailedConfirmed(val error: String) : LocalOutcome()
     data class SendDeliveryUnknown(val error: String) : LocalOutcome()
@@ -73,7 +74,8 @@ class AutoReplyEngine internal constructor(
     private val smartCollaborationCoordinator: SmartCollaborationCoordinator? = null,
     private val injectedUnifiedService: UnifiedSmartReplyService? = null,
     private val clockMs: () -> Long = { System.currentTimeMillis() },
-    private val diagnosticLogger: SafeDiagnosticLogger = SafeDiagnosticLogger(secretVault, clockMs)
+    private val diagnosticLogger: SafeDiagnosticLogger = SafeDiagnosticLogger(secretVault, clockMs),
+    private val humanHandoffPauseManager: HumanHandoffPauseManager? = null
 ) {
     @Inject
     constructor(
@@ -88,7 +90,8 @@ class AutoReplyEngine internal constructor(
         conversationMemoryManager: ConversationMemoryManager,
         smartCollaborationCoordinator: SmartCollaborationCoordinator,
         unifiedSmartReplyService: UnifiedSmartReplyService,
-        diagnosticLogger: SafeDiagnosticLogger
+        diagnosticLogger: SafeDiagnosticLogger,
+        humanHandoffPauseManager: HumanHandoffPauseManager
     ) : this(
         repository = repository,
         pendingReplyCoordinator = pendingReplyCoordinator,
@@ -102,7 +105,8 @@ class AutoReplyEngine internal constructor(
         smartCollaborationCoordinator = smartCollaborationCoordinator,
         injectedUnifiedService = unifiedSmartReplyService,
         clockMs = { System.currentTimeMillis() },
-        diagnosticLogger = diagnosticLogger
+        diagnosticLogger = diagnosticLogger,
+        humanHandoffPauseManager = humanHandoffPauseManager
     )
 
     constructor(
@@ -249,6 +253,18 @@ class AutoReplyEngine internal constructor(
             )
             if (inCooldown) {
                 return LocalOutcome.BlockedCooldown
+            }
+
+            val handoffPause = humanHandoffPauseManager?.evaluateIncomingMessage(
+                convKey = conversationKey,
+                legacyConvKey = senderKey,
+                incomingText = incoming.messageText,
+                settings = aiSettings,
+                nowMs = now,
+                fetchLatestFromDb = { key -> repository.getLatestSentReplyForConversation(key) }
+            )
+            if (handoffPause?.shouldSkip == true) {
+                return LocalOutcome.BlockedHandoffPause(handoffPause.reason)
             }
         } else if (!isLocalActive && !aiSettings.enabled) {
             // Local auto-reply and AI are off while an external webhook/SA path may still be active
@@ -479,6 +495,13 @@ class AutoReplyEngine internal constructor(
                 if (senderKey != conversationKey) {
                     conversationGuardState.recordSent(senderKey, safeLoggedReply, sentAtMs)
                 }
+                humanHandoffPauseManager?.recordOutgoingReplyIfHandoff(
+                    convKey = conversationKey,
+                    legacyConvKey = senderKey,
+                    replyText = safeLoggedReply,
+                    handoffProduct = ExternalReplyQualityGuard.extractCleanProductCandidate(incoming.messageText),
+                    nowMs = sentAtMs
+                )
 
                 repository.recordReplyLog(
                     ReplyLogEntity(

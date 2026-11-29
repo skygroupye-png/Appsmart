@@ -118,6 +118,7 @@ class StatisticsRepository @Inject constructor(
         val duplicatesOrCooldownPrevented = filteredLogs.count { log ->
             log.deliveryMethod == MessageQueueWorker.STATUS_SKIPPED_DEDUP ||
                 log.deliveryMethod == MessageQueueWorker.STATUS_SKIPPED_COOLDOWN ||
+                log.deliveryMethod == MessageQueueWorker.STATUS_SKIPPED_HUMAN_HANDOFF ||
                 log.deliveryMethod == MessageQueueWorker.STATUS_SKIPPED_SELF
         }
         val suppressedUnknownIntent = filteredLogs.count { log ->

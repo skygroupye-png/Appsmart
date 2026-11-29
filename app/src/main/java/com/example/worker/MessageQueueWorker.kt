@@ -76,6 +76,7 @@ class MessageQueueWorker @AssistedInject constructor(
         const val STATUS_SKIPPED_SELF = "SKIPPED_SELF"
         const val STATUS_SKIPPED_POLICY = "SKIPPED_POLICY"
         const val STATUS_SKIPPED_COOLDOWN = "SKIPPED_COOLDOWN"
+        const val STATUS_SKIPPED_HUMAN_HANDOFF = "SKIPPED_HUMAN_HANDOFF"
         const val STATUS_SKIPPED_DEDUP = "SKIPPED_DEDUP"
         const val STATUS_SKIPPED_RATE = "SKIPPED_RATE"
         const val MAX_RETRIES = 3

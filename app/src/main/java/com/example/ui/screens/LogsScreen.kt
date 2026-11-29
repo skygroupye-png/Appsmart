@@ -537,6 +537,7 @@ private fun formatDeliveryLabel(method: String): String {
         MessageQueueWorker.STATUS_SKIPPED_SELF -> "تخطي: صدى/ملخص ($method)"
         MessageQueueWorker.STATUS_SKIPPED_POLICY -> "تخطي: السياسة ($method)"
         MessageQueueWorker.STATUS_SKIPPED_COOLDOWN -> "تخطي: فترة التهدئة ($method)"
+        MessageQueueWorker.STATUS_SKIPPED_HUMAN_HANDOFF -> "تخطي: بانتظار الرد البشري ($method)"
         MessageQueueWorker.STATUS_SKIPPED_DEDUP -> "تخطي: مكرر ($method)"
         MessageQueueWorker.STATUS_SKIPPED_RATE -> "تخطي: حد المعدل ($method)"
         MessageQueueWorker.STATUS_DELIVERY_UNKNOWN -> "تسليم غير مؤكد ($method)"
