@@ -586,15 +586,22 @@ class ConversationMemoryManager(
             val candidate = ExternalReplyQualityGuard.extractCleanProductCandidate(clean)
             if (topicInfo != null && topicInfo.second) {
                 if (candidate.isNotBlank()) return candidate
-                return PRODUCT_INTENT_PREFIX_REGEX.find(clean)?.groupValues?.getOrNull(1)?.trim()
-                    ?.takeIf { it.isNotBlank() && it.length <= 80 } ?: clean.take(80)
+                val prefixMatch = PRODUCT_INTENT_PREFIX_REGEX.find(clean)?.groupValues?.getOrNull(1)?.trim()
+                return prefixMatch?.takeIf {
+                    it.isNotBlank() &&
+                        it.length <= 45 &&
+                        ExternalReplyQualityGuard.extractMeaningfulProductTokens(it).isNotEmpty()
+                }.orEmpty()
             }
             // Dynamic product noun extraction for arbitrary catalog queries ("أبحث عن خلاط للمطبخ")
             if (topicInfo == null) {
                 if (candidate.isNotBlank()) return candidate
                 val match = PRODUCT_INTENT_PREFIX_REGEX.find(clean)
                 val extracted = match?.groupValues?.getOrNull(1)?.trim().orEmpty()
-                if (extracted.length in 2..45 && !extracted.startsWith("سعره")) {
+                if (extracted.length in 2..45 &&
+                    !extracted.startsWith("سعره") &&
+                    ExternalReplyQualityGuard.extractMeaningfulProductTokens(extracted).isNotEmpty()
+                ) {
                     return extracted
                 }
             }

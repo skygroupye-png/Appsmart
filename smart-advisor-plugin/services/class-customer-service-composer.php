@@ -12,32 +12,46 @@ class SA_Customer_Service_Composer {
     public static function is_service_turn( $message, $analysis = [] ) {
         $m = self::normalize( $message );
         if ( $m === '' ) return false;
-        // Never intercept explicit product discovery or cart/project operations.
-        if ( preg_match( '/(ابحث|رشح|اقترح|اعرض|منتج|منتجات|حذاء|عطر|ساعة|ملابس|سلة|اضف|أضف|شراء|اشتري|مشروع|خطة)/u', $m )
-            && ! preg_match( '/(سياسة|كم يستغرق|مدة التوصيل|متى يصل|كيف ارجع|كيف استبدل|هل يوجد توصيل|خارج|رسوم الشحن)/u', $m ) ) return false;
-        $handoff = preg_match( '/(اريد موظف|أريد موظف|موظف خدمة|خدمة العملاء|تحدث مع شخص|التحدث مع موظف|شكوى|اشتك[ىي]|مشكلة في طلبي|اريد تقديم شكوى)/u', $m );
-        $policy = preg_match( '/(سياسة|الشحن|التوصيل|توصيل|الاسترجاع|الاستبدال|ارجاع|إرجاع|استرداد|رسوم التوصيل|تكلفة الشحن|مواعيد العمل|ساعات العمل|طرق الدفع|الدفع عند الاستلام|وسائل التواصل|عنوان المتجر|موقع المتجر|هل لديكم فرع|فروع المتجر)/u', $m );
+        // Never intercept explicit product discovery or cart/project operations unless asking a policy/delivery/return/currency question.
+        $override_policy = preg_match( '/(سياسه|سياسة|كم يستغرق|مده التوصيل|مدة التوصيل|متي يصل|متى يصل|كيف ارجع|كيف استبدل|هل يوجد توصيل|خارج|رسوم الشحن|يرجع|ترجيع|رجوع|نرجع|ما ناسب|لو ما ناسب|اذا ما ناسب|عمله|عملة|جديد ولا قديم|جديد او قديم|جديد ام قديم|بالقديم|بالجديد|سعر الصرف)/u', $m );
+        if ( preg_match( '/(ابحث|رشح|اقترح|اعرض|منتج|منتجات|حذاء|عطر|ساعه|ساعة|ملابس|سله|سلة|اضف|أضف|شراء|اشتري|مشروع|خطه|خطة)/u', $m )
+            && ! $override_policy ) return false;
+        $handoff = preg_match( '/(اريد موظف|موظف خدمه|موظف خدمة|خدمه العملاء|خدمة العملاء|تحدث مع شخص|التحدث مع موظف|شكوي|شكوى|اشتك[ي]|مشكله في طلبي|مشكلة في طلبي|اريد تقديم شكوى)/u', $m );
+        $policy = preg_match( '/(سياسه|سياسة|الشحن|التوصيل|توصيل|الاسترجاع|الاستبدال|ارجاع|استرداد|رسوم التوصيل|تكلفه الشحن|تكلفة الشحن|مواعيد العمل|ساعات العمل|طرق الدفع|الدفع عند الاستلام|وسائل التواصل|عنوان المتجر|موقع المتجر|موقعكم|هل لديكم فرع|فروع المتجر|يرجع|ترجيع|رجوع|نرجع|ما ناسب|لو ما ناسب|عمله|عملة|جديد ولا قديم|جديد او قديم|جديد ام قديم|بالقديم|بالجديد|سعر الصرف)/u', $m );
         return (bool) ( $handoff || $policy );
     }
 
     public static function compose( $message, $history = [], $analysis = [], $engine_reply = '', $products = [] ) {
         $config = class_exists( 'SA_Customer_Service_Settings' ) ? SA_Customer_Service_Settings::get_config() : [];
-        if ( empty( $config['enabled'] ) || ( empty( $analysis['force_service'] ) && ! self::is_service_turn( $message, $analysis ) ) ) {
+        $is_forced = ! empty( $analysis['force_service'] );
+        $m_norm = self::normalize( $message );
+        $is_return_or_currency = (bool) preg_match( '/(يرجع|ترجيع|رجوع|نرجع|ما ناسب|لو ما ناسب|الاسترجاع|الاستبدال|ارجاع|استرداد|عمله|عملة|جديد ولا قديم|جديد او قديم|جديد ام قديم|بالقديم|بالجديد|سعر الصرف)/u', $m_norm );
+        if ( ( empty( $config['enabled'] ) && ! $is_return_or_currency ) || ( ! $is_forced && ! self::is_service_turn( $message, $analysis ) ) ) {
             return [ 'reply' => (string) $engine_reply, 'path' => 'engine', 'provider_error' => false ];
         }
         $facts = self::store_facts();
-        $handoff = preg_match( '/(اريد موظف|أريد موظف|موظف خدمة|خدمة العملاء|تحدث مع شخص|التحدث مع موظف|شكوى|اشتك[ىي]|مشكلة في طلبي|اريد تقديم شكوى)/u', self::normalize( $message ) );
+        $handoff = preg_match( '/(اريد موظف|موظف خدمه|موظف خدمة|خدمه العملاء|خدمة العملاء|تحدث مع شخص|التحدث مع موظف|شكوي|شكوى|اشتك[ي]|مشكله في طلبي|مشكلة في طلبي|اريد تقديم شكوى)/u', $m_norm );
         if ( $handoff ) {
             $reply = trim( (string) ( $config['handoff_message'] ?? '' ) );
             if ( $reply === '' ) $reply = 'يمكن لفريق خدمة العملاء مساعدتك في هذا الطلب.';
             return [ 'reply' => $reply, 'path' => 'handoff_guidance', 'provider_error' => false ];
         }
+        if ( empty( $config['enabled'] ) && $is_return_or_currency ) {
+            return [ 'reply' => self::policy_or_currency_fallback( $message, $facts, $config ), 'path' => 'customer_service', 'provider_error' => false ];
+        }
         if ( ! class_exists( 'Core_Gemini' ) ) {
-            return [ 'reply' => self::fallback( $config ), 'path' => 'fallback', 'provider_error' => true ];
+            $reply = $is_forced ? self::fallback( $config ) : self::policy_or_currency_fallback( $message, $facts, $config );
+            return [ 'reply' => $reply, 'path' => 'fallback', 'provider_error' => true ];
         }
         $rules = class_exists( 'SA_Customer_Service_Settings' ) ? SA_Customer_Service_Settings::get_prompt_rules() : '';
         $facts_text = '';
         foreach ( $facts as $key => $value ) if ( $key !== 'sources' && trim( (string) $value ) !== '' ) $facts_text .= "\n{$key}: {$value}";
+        if ( function_exists( 'get_woocommerce_currency' ) ) {
+            $wc_currency = trim( (string) get_woocommerce_currency() );
+            if ( '' !== $wc_currency ) {
+                $facts_text .= "\nstore_currency: {$wc_currency}";
+            }
+        }
         $language = $config['language'] ?? 'auto';
         $language_rule = $language === 'en' ? 'Reply in English. Translate your own short response; preserve official product/store names.' : ( $language === 'ar' ? 'أجب باللغة العربية.' : 'أجب بلغة رسالة العميل.' );
         $prompt = 'أنت مساعد خدمة عملاء لمتجر WooCommerce. أجب عن سؤال العميل الحالي بالاستناد حصراً إلى معلومات المتجر والسياسات المرفقة. ' .
@@ -52,9 +66,39 @@ class SA_Customer_Service_Composer {
         $messages[] = [ 'role' => 'user', 'content' => sanitize_textarea_field( (string) $message ) ];
         $reply = Core_Gemini::chat( $messages, $prompt );
         if ( is_wp_error( $reply ) || ! is_string( $reply ) || trim( $reply ) === '' ) {
-            return [ 'reply' => self::fallback( $config ), 'path' => 'fallback', 'provider_error' => true ];
+            $fb = $is_forced ? self::fallback( $config ) : self::policy_or_currency_fallback( $message, $facts, $config );
+            return [ 'reply' => $fb, 'path' => 'fallback', 'provider_error' => true ];
         }
         return [ 'reply' => self::style( $reply, $config ), 'path' => 'customer_service', 'provider_error' => false ];
+    }
+
+    private static function policy_or_currency_fallback( $message, $facts, $config ) {
+        $m = self::normalize( $message );
+        $is_currency = (bool) preg_match( '/(عمله|عملة|جديد ولا قديم|جديد او قديم|جديد ام قديم|بالقديم|بالجديد|سعر الصرف)/u', $m );
+        if ( $is_currency ) {
+            $currency = function_exists( 'get_woocommerce_currency' ) ? trim( (string) get_woocommerce_currency() ) : '';
+            $curr_hint = '' !== $currency ? " ({$currency})" : '';
+            return 'الأسعار المعروضة في المتجر تُعرض بالعملة المعتمدة في المتجر' . $curr_hint . '، وسيؤكد لك فريق خدمة العملاء تفاصيل العملة المعتمدة عند تأكيد الطلب.';
+        }
+        $is_return = (bool) preg_match( '/(يرجع|ترجيع|رجوع|نرجع|ما ناسب|لو ما ناسب|الاسترجاع|الاستبدال|ارجاع|استرداد)/u', $m );
+        if ( $is_return ) {
+            $ret = trim( (string) ( $facts['returns_policy'] ?? '' ) );
+            $price_prefix = preg_match( '/(سعر|بكم|كم السعر)/u', $m )
+                ? "لمعرفة السعر الدقيق فضلاً اذكر اسم المنتج المطلوب.\n\n"
+                : '';
+            if ( '' !== $ret ) {
+                return $price_prefix . $ret;
+            }
+            return $price_prefix . 'بخصوص الاسترجاع أو الاستبدال في حال لم يناسب الطلب، يرجى التواصل مع فريق خدمة العملاء في المتجر لتوضيح الشروط المتاحة ومساعدتك.';
+        }
+        if ( preg_match( '/(موقعكم|عنوان المتجر|موقع المتجر|فرع|فروع)/u', $m ) ) {
+            $store_ctx = trim( (string) ( $facts['store_context'] ?? '' ) );
+            if ( '' !== $store_ctx ) {
+                return $store_ctx;
+            }
+            return 'يرجى التواصل مع فريق المتجر لتزويدك بعنوان المتجر والموقع الدقيق.';
+        }
+        return self::fallback( $config );
     }
 
     public static function style( $text, $config = [] ) {

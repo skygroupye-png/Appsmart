@@ -301,7 +301,20 @@ class SA_Category_Intent_Service {
             return null;
         }
 
-        // Let specialized non-category flows (greetings, offers, cart plans, bridal kit) run normally.
+        // Strip Meta Click-to-WhatsApp Arabic/Spanish/English ad boilerplate before any signal or context extraction.
+        $cleaned_raw = trim( (string) preg_replace(
+            '/(?:¡?hola!?\s*quiero\s+m[aá]s\s+informaci[oó]n|hello!?\s*i\s*want\s*more\s*info|مرحب[ااً]!?[.,،؛]*\s*(?:هل\s+يمكنني\s+الحصول\s+عل[ىي]\s+مزيد\s+من\s+المعلومات\s+حول\s+هذا[؟?]?)|هل\s+يمكنني\s+الحصول\s+عل[ىي]\s+مزيد\s+من\s+المعلومات\s+حول\s+هذا[؟?]?)/iu',
+            ' ',
+            $raw_message
+        ) );
+        $cleaned_raw = trim( (string) preg_replace( '/\s+/u', ' ', $cleaned_raw ) );
+        $raw_message = $cleaned_raw;
+        $norm = self::normalize_ar( $raw_message );
+        if ( '' === $norm || ! preg_match( '/[\p{L}\p{N}]/u', $norm ) ) {
+            return null;
+        }
+
+        // Let specialized non-category flows (greetings, offers, cart plans, bridal kit, currency, CS) run normally.
         if ( self::should_defer_to_legacy_flow( $raw_message, $norm ) ) {
             return null;
         }
@@ -333,6 +346,21 @@ class SA_Category_Intent_Service {
             if ( null !== $followup ) {
                 return self::handle_saved_results_followup_turn( $followup, $ctx, $config );
             }
+        }
+
+        // 4.3) Generic product-browse phrasing without a category/product ("اعرض المنتجات", "معكم منتجات مقاربة")
+        if ( preg_match( '/^(?:و\s*)?(?:اعرض|عرض|ارسل|وريني|معكم|عندكم|هل\s+يوجد|ايش|وش)\s+(?:ال)?منتجات(?:\s+(?:مقاربه|قريبه|مشابهه|جديده|متوفره))?(?:\s+عندكم)?$/u', $norm ) ) {
+            $clarify_ctx = $ctx;
+            $clarify_ctx['clarification_needed'] = true;
+            $clarify_ctx['last_intent'] = self::INTENT_CATEGORY_BROWSE;
+            return self::make_result(
+                self::INTENT_CATEGORY_BROWSE,
+                'بكل سرور! ما القسم أو نوع المنتجات التي تبحث عنها تحديداً (مثل: عطور، أحذية، مستلزمات عناية، أدوات منزلية) لأرسل لك الخيارات المتاحة؟',
+                $clarify_ctx,
+                false,
+                [],
+                [ 'clarification_needed' => true ]
+            );
         }
 
         // 4.5) Follow-up selection after an ambiguous multi-category clarification prompt
@@ -668,6 +696,14 @@ class SA_Category_Intent_Service {
         if ( preg_match( '/(?:اعمل سله|سله المشتريات|تخطيط لشراء|خطط لي|اقترح سله|اضف هذه المنتجات|اضفها للسله)/iu', $norm ) ) {
             return true;
         }
+        // Currency / exchange-rate questions ("السعر عملة جديد ولا قديم") belong to CS composer, never recency/newest filter.
+        if ( self::is_currency_question( $norm ) ) {
+            return true;
+        }
+        // Store location queries belong to Address / CS composer, never product search.
+        if ( preg_match( '/^(?:موقعكم|عنوانكم|وين\s*موقعكم|فين\s*موقعكم)(?:\s+(?:فين|وين))?$/u', $norm ) ) {
+            return true;
+        }
         // Customer-service policy / shipping / handoff queries (without product category requests).
         if ( class_exists( 'SA_Customer_Service_Composer' ) && method_exists( 'SA_Customer_Service_Composer', 'is_service_turn' ) ) {
             if ( SA_Customer_Service_Composer::is_service_turn( $raw_message ) ) {
@@ -675,6 +711,10 @@ class SA_Category_Intent_Service {
             }
         }
         return false;
+    }
+
+    private static function is_currency_question( $norm ) {
+        return (bool) preg_match( '/(?:عمل[ةه]|جديد\s*(?:ولا|او|ام)\s*قديم|قديم\s*(?:ولا|او|ام)\s*جديد|بالقديم|بالجديد|سعر\s*الصرف)/u', (string) $norm );
     }
 
     public static function is_explicit_category_link_request( $norm ) {
@@ -901,7 +941,7 @@ class SA_Category_Intent_Service {
             }
         }
 
-        if ( preg_match( '/(?:الاحدث|احدث موديل|موديل احدث|جديد)/iu', $norm ) ) {
+        if ( ! self::is_currency_question( $norm ) && preg_match( '/(?:الاحدث|احدث موديل|موديل احدث|جديد)/iu', $norm ) ) {
             $filters['recency'] = 'newest';
             $filters['sort_by'] = 'newest';
         }
@@ -2127,8 +2167,8 @@ class SA_Category_Intent_Service {
 
     private static function extract_specific_product_request( $raw_message, $norm, $extracted ) {
         $empty = [ 'tokens' => [], 'requested_name' => '' ];
-        // Strip Meta Click-to-WhatsApp Spanish/English boilerplate and media captions before extracting product tokens.
-        $sanitized_norm = trim( (string) preg_replace( '/(?:¡?hola!?\s*quiero\s+m[aá]s\s+informaci[oó]n|hello!?\s*i\s*want\s*more\s*info)/iu', ' ', $norm ) );
+        // Strip Meta Click-to-WhatsApp Spanish/English/Arabic boilerplate and media captions before extracting product tokens.
+        $sanitized_norm = trim( (string) preg_replace( '/(?:¡?hola!?\s*quiero\s+m[aá]s\s+informaci[oó]n|hello!?\s*i\s*want\s*more\s*info|مرحب[ااً]!?[.,،؛]*\s*(?:هل\s+يمكنني\s+الحصول\s+عل[ىي]\s+مزيد\s+من\s+المعلومات\s+حول\s+هذا[؟?]?)|هل\s+يمكنني\s+الحصول\s+عل[ىي]\s+مزيد\s+من\s+المعلومات\s+حول\s+هذا[؟?]?)/iu', ' ', $norm ) );
         $clean_norm = self::strip_leading_conjunction_if_needed( $sanitized_norm );
         $raw_tokens = preg_split( '/\s+/u', $clean_norm, -1, PREG_SPLIT_NO_EMPTY );
         if ( empty( $raw_tokens ) ) {
@@ -2136,15 +2176,18 @@ class SA_Category_Intent_Service {
         }
 
         $explained = [
-            'في', 'من', 'علي', 'على', 'عن', 'و', 'ال', 'مع', 'ل', 'ام', 'او', 'هل', 'لي', 'لك',
-            'اشتي', 'ابغي', 'ابغى', 'ابي', 'اريد', 'عايز', 'ابحث', 'عندكم', 'لديكم', 'معكم',
+            'في', 'من', 'علي', 'على', 'عن', 'و', 'ال', 'مع', 'ل', 'ام', 'او', 'ولا', 'هل', 'لي', 'لك', 'كم', 'بكم',
+            'اشتي', 'ابغي', 'ابغى', 'ابي', 'اريد', 'عايز', 'ابحث', 'عندكم', 'لديكم', 'معكم', 'لكم',
             'يوجد', 'متوفر', 'متوفرة', 'متوفره', 'متاح', 'متاحة', 'متاحه', 'موجود', 'موجوده', 'موجودة',
             'تبيعون', 'ارسل', 'اعطني', 'عطني', 'ابعت', 'ابعث', 'هات', 'وين', 'فين', 'شوف',
-            'اشتري', 'شراء', 'ارغب', 'ممكن', 'لو', 'سمحت', 'فضلك', 'بليز', 'متجر', 'بالمتجر',
-            'محل', 'حاليا', 'يا', 'اخي', 'اختي', 'بس', 'فقط', 'طيب', 'اذا', 'تكرمت',
-            'اسم', 'منتج', 'نوع', 'موديل', 'ماركه', 'ماركة', 'رابط', 'لينك', 'تصنيف', 'قسم', 'فئه',
-            'هذا', 'هذه', 'هذي', 'هو', 'هي', 'تصفح', 'عرض', 'مشاهده', 'مواصفات', 'تفاصيل',
-            'صوره', 'صور', 'بالطبيعه', 'طبيعه', 'حقيقه', 'فعليه', 'فيديو', 'ممكن', 'لو سمحت',
+            'اشتري', 'شراء', 'ارغب', 'ممكن', 'لو', 'سمحت', 'سمحتم', 'فضلك', 'بليز', 'متجر', 'بالمتجر',
+            'محل', 'حاليا', 'يا', 'اخي', 'اختي', 'بس', 'فقط', 'طيب', 'اذا', 'تكرمت', 'ما',
+            'اسم', 'منتج', 'منتجات', 'نوع', 'موديل', 'ماركه', 'ماركة', 'رابط', 'لينك', 'تصنيف', 'قسم', 'فئه',
+            'هذا', 'هذه', 'هذي', 'هو', 'هي', 'تصفح', 'عرض', 'اعرض', 'مشاهده', 'مواصفات', 'تفاصيل',
+            'صوره', 'صور', 'صوؤ', 'صوور', 'بالطبيعه', 'طبيعه', 'حقيقه', 'فعليه', 'فيديو',
+            'مرحبا', 'يمكنني', 'الحصول', 'حصول', 'مزيد', 'معلومات', 'حول', 'موقعكم',
+            'نفس', 'مثل', 'مقارب', 'مقاربه', 'قريب', 'قريبه', 'مشابه', 'مشابهه',
+            'عمله', 'عملة', 'جديد', 'قديم', 'يرجع', 'رجوع', 'نرجع', 'ترجيع', 'استرجاع', 'استبدال', 'ناسب', 'طلب', 'الطلب',
             'hola', 'quiero', 'mas', 'informacion', 'info', 'more', 'hello', 'photo', 'picture',
         ];
         $explained_phrases = [];
@@ -2962,8 +3005,8 @@ class SA_Category_Intent_Service {
     private static function extract_unknown_shopping_candidate( $norm ) {
         if ( preg_match( '/^(?:و\s*)?(?:اشتي|ابغى|ابي|اريد|ابحث عن|عندكم|هل يوجد|تبيعون|متوفر عندكم|ارسل لي|ارسل)\s+(.+)$/iu', $norm, $m ) ) {
             $cand = trim( $m[1] );
-            // Ignore account/greeting/service words.
-            if ( preg_match( '/^(?:تسجيل|اربط|حساب|دخول|موظف|المزيد|مساعده)/iu', $cand ) ) {
+            // Ignore account/greeting/service/deictic/generic words.
+            if ( preg_match( '/^(?:تسجيل|اربط|حساب|دخول|موظف|المزيد|مساعده|نفس\s+(?:هذا|هذه|هذي)|مثل\s+(?:هذا|هذه|هذي)|منتجات(?:\s+(?:مقاربه|قريبه|مشابهه))?)$/iu', $cand ) ) {
                 return null;
             }
             return self::str_len( $cand ) >= 2 ? $cand : null;

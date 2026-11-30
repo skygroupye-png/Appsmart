@@ -512,6 +512,10 @@ class NotificationCoordinator internal constructor(
             return CoordinatorResult(msgKey, "NO_MATCH")
         }
 
+        val cleanedInboundText = ExternalReplyQualityGuard.stripFacebookPageSenderPrefix(
+            packageName = payload.packageName,
+            rawMessage = payload.messageText
+        )
         val contextWindowPairs = aiSettingsPrefs?.current()?.contextWindowPairs ?: 6
         val memCtx = conversationMemoryManager?.recordIncomingUserMessage(
             conversationKey = convKey,
@@ -519,7 +523,7 @@ class NotificationCoordinator internal constructor(
             isGroup = payload.isGroup,
             displayName = payload.senderName,
             phone = payload.phone,
-            messageText = payload.messageText,
+            messageText = cleanedInboundText,
             contextWindowPairs = contextWindowPairs,
             isSandbox = false
         )
@@ -529,7 +533,7 @@ class NotificationCoordinator internal constructor(
             conversationMemoryManager.hasActiveContextualHistory(it, excludeLastUserMessage = true)
         } == true || activeSaCtx != null
         val preEval = ExternalReplyQualityGuard.evaluatePreExternal(
-            userMessage = payload.messageText,
+            userMessage = cleanedInboundText,
             activeProduct = activeProduct,
             hasActiveContext = hasActiveContext,
             waitingForCategoryClarification = activeSaCtx?.clarificationNeeded == true
@@ -566,7 +570,8 @@ class NotificationCoordinator internal constructor(
             )
         }
 
-        val outboundText = preEval.rewrittenOutboundQuery?.takeIf { it.isNotBlank() } ?: payload.messageText
+        val outboundText = preEval.rewrittenOutboundQuery?.takeIf { it.isNotBlank() }
+            ?: ExternalReplyQualityGuard.stripMetaAdBoilerplate(cleanedInboundText).ifBlank { cleanedInboundText }
         val msg = IncomingMessage(
             app = payload.packageName,
             sender = payload.senderName,
@@ -645,7 +650,7 @@ class NotificationCoordinator internal constructor(
                     CoordinatorResult(msgKey, "WEBHOOK_NO_REPLY")
                 } else {
                     val guarded = ExternalReplyQualityGuard.guardExternalPayload(
-                        userMessage = payload.messageText,
+                        userMessage = cleanedInboundText,
                         activeProduct = effectiveProductHint,
                         followUpKind = preEval.followUpKind,
                         rawReplyText = rawCandidateReply.orEmpty(),
@@ -1035,12 +1040,53 @@ class NotificationCoordinator internal constructor(
             """^(?:[\p{So}\p{Cn}\s]*)?(?:تم\s+إرسال\s+(?:\d+\s+)?(?:صورة|صور|ملصق|ملف|مستند|فيديو|مقطع\s+صوتي)|رسالة\s+صوتية\s*\([^)]*\)|مكالمة\s+(?:صوتية|مرئية)\s+فائتة|في\s+انتظار\s+هذه\s+الرسالة.*|missed\s+(?:voice|video)\s+call|waiting\s+for\s+this\s+message.*|image\s+omitted|audio\s+omitted|sticker\s+omitted|video\s+omitted|document\s+omitted)$""",
             RegexOption.IGNORE_CASE
         )
+        private val HTML_TAG_REGEX = Regex("<[^>]+>")
+        private val PERCENT_PROGRESS_REGEX = Regex("""^\d{1,3}\s*%$""")
+        private val PROGRESS_OPERATION_REGEX = Regex(
+            """^(?:جار[ٍي]?\s+(?:حذف|الحذف|النسخ\s+الاحتياطي|التنزيل|التحميل|المزامن[ةه]|التهيئ[ةه])|جاري\s+(?:حذف|الحذف|النسخ)|deleting\s+chat|backing\s+up).*$""",
+            RegexOption.IGNORE_CASE
+        )
+        private val META_PRIVACY_BANNER_REGEX = Regex(
+            """(?:بد[اأ]ت\s+هذه\s+الدردش[ةه]\s+من\s+[إا]علان\s+عل[ىي]\s+meta|تم\s+تشغيل\s+مشارك[ةه]\s+البيانات\s+لل[أا]نشط[ةه]\s+المتعلق[ةه]\s+بالعملاء|this\s+chat\s+started\s+from\s+an\s+ad\s+on\s+meta|data\s+sharing\s+for\s+customer\s+activity)""",
+            RegexOption.IGNORE_CASE
+        )
+        private val AUTOMATED_BOT_OR_IVR_REGEX = Regex(
+            """(?:عزيزي\s+العميل\s+ال[إا]دخال\s+غير\s+صالح|ال[إا]دخال\s+غير\s+صالح\s*[.!،]?\s*يرج[ىي]\s+المحاول[ةه]\s+مر[ةه]\s+[أا]خر[ىي]|الرجاء\s+[إا]دخال\s+رقم\s+الس[ؤو]ال\s+من\s+الخيارات\s+[أا]دناه|بطاق[ةه]\s+صراف\s+[آا]لي|تفعيل\s+حسابي\s+عبر\s+الصراف\s+ال[آا]لي|your\s+input\s+is\s+invalid\s*\.?\s*please\s+try\s+again|please\s+enter\s+the\s+question\s+number\s+from\s+the\s+options\s+below)""",
+            RegexOption.IGNORE_CASE
+        )
         private val SYSTEM_SENDERS = setOf(
             "واتساب للأعمال",
             "واتساب",
             "whatsapp business",
             "whatsapp",
-            "alibaba.com"
+            "alibaba.com",
+            "kuraimiimb",
+            "kuraimi",
+            "alkuraimi",
+            "بنك الكريمي",
+            "الكريمي",
+            "yemen mobile",
+            "يمن موبايل",
+            "sabafon",
+            "سبأفون",
+            "yemen net",
+            "يمن نت",
+            "onecash",
+            "ون كاش",
+            "floosak",
+            "فلوسك",
+            "jawali",
+            "جوالي",
+            "jaib"
+        )
+        private val AUTOMATED_SENDER_MARKERS = listOf(
+            "kuraimi", "alkuraimi", "كريمي",
+            "yemen mobile", "yemenmobile", "يمن موبايل",
+            "sabafon", "سبأفون", "سبافون",
+            "yemen net", "yemennet", "يمن نت",
+            "onecash", "ون كاش",
+            "floosak", "فلوسك",
+            "jawali", "جوالي"
         )
 
         fun conversationKey(packageName: String, senderName: String): String =
@@ -1057,11 +1103,20 @@ class NotificationCoordinator internal constructor(
 
         fun isNonReplyableSystemNotification(senderName: String, messageText: String): Boolean {
             val cleanSender = senderName.replace(BIDI_CONTROL_REGEX, "").trim().lowercase()
-            if (cleanSender in SYSTEM_SENDERS) {
+            if (cleanSender in SYSTEM_SENDERS || AUTOMATED_SENDER_MARKERS.any { cleanSender.contains(it) }) {
                 return true
             }
-            val cleanText = messageText.replace(BIDI_CONTROL_REGEX, "").trim()
+            val cleanText = messageText.replace(BIDI_CONTROL_REGEX, "")
+                .replace(HTML_TAG_REGEX, " ")
+                .replace(Regex("\\s+"), " ")
+                .trim()
             if (cleanText.isEmpty()) {
+                return true
+            }
+            if (!cleanText.any { it.isLetterOrDigit() }) {
+                return true
+            }
+            if (PERCENT_PROGRESS_REGEX.matches(cleanText)) {
                 return true
             }
             val normalizedText = normalizeForComparison(cleanText)
@@ -1069,9 +1124,12 @@ class NotificationCoordinator internal constructor(
                 return true
             }
             return CHECKING_MESSAGES_REGEX.matches(cleanText) ||
+                PROGRESS_OPERATION_REGEX.matches(cleanText) ||
                 REACTION_NOTIFICATION_REGEX.matches(cleanText) ||
                 OTP_VERIFICATION_REGEX.matches(cleanText) ||
-                PURE_MEDIA_OR_PLACEHOLDER_REGEX.matches(cleanText)
+                PURE_MEDIA_OR_PLACEHOLDER_REGEX.matches(cleanText) ||
+                META_PRIVACY_BANNER_REGEX.containsMatchIn(cleanText) ||
+                AUTOMATED_BOT_OR_IVR_REGEX.containsMatchIn(cleanText)
         }
     }
 }

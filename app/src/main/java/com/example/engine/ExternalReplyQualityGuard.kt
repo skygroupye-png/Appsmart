@@ -87,7 +87,28 @@ object ExternalReplyQualityGuard {
         "صورته", "صوره له", "صور له", "ارسلي صورته", "ارسل صورته",
         "ممكن صورته", "وريني صورته", "ابغى صورته", "اشتي صورته", "صوره المنتج",
         "صوره على الطبيعه", "صورة على الطبيعة", "صوره بالطبيعه", "صورة بالطبيعة",
-        "رسل لي صوره", "رسلي صوره", "ارسل لي صوره", "ممكن صوره", "صوره طبيعيه"
+        "رسل لي صوره", "رسلي صوره", "ارسل لي صوره", "ممكن صوره", "صوره طبيعيه",
+        "صوو", "صوور", "صؤر"
+    )
+
+    private val FACEBOOK_PAGE_AUTHOR_PREFIX_REGEX = Regex(
+        """^\s*[\p{L}\p{N}._-]+(?:\s+[\p{L}\p{N}._-]+){0,3}\s*:\s+(.+)$""",
+        RegexOption.DOT_MATCHES_ALL
+    )
+
+    private val META_AD_BOILERPLATE_REGEX = Regex(
+        """(?:مرحب[ااً]*\s*[!،.]?\s*هل\s+يمكنني\s+الحصول\s+على\s+مزيد\s+من\s+المعلومات\s+حول\s+هذا\s*[؟?!.]*|¡?hola!?\s*quiero\s+m[aá]s\s+informaci[oó]n[.!]?|hello!?\s*(?:can\s+i\s+get|i\s+want)\s+more\s+info(?:rmation)?(?:\s+(?:about|on)\s+this)?[?!.]*)""",
+        RegexOption.IGNORE_CASE
+    )
+
+    private val RETURN_POLICY_MARKERS = listOf(
+        "يرجع", "رجوع", "ارجاع", "استرجاع", "استبدال", "ترجيع", "مرتجع",
+        "ما ناسب", "لو ما ناسب", "اذا ما ناسب", "ما عجبني", "سياسة الاسترجاع"
+    )
+
+    private val CURRENCY_QUESTION_REGEX = Regex(
+        """(?:عمل[ةه]|سعر\s+الصرف|(?:جديد|جديده)\s+(?:ولا|او|ام)\s+(?:قديم|قديمه)|(?:قديم|قديمه)\s+(?:ولا|او|ام)\s+(?:جديد|جديده)|بالقديم|بالجديد)""",
+        RegexOption.IGNORE_CASE
     )
 
     private val PRICE_FOLLOWUP_CUES = listOf(
@@ -139,21 +160,57 @@ object ExternalReplyQualityGuard {
     )
 
     private val STOP_WORDS = setOf(
-        "في", "من", "منكم", "على", "عن", "الي", "الى", "مع", "او", "و", "ثم", "هل", "ما", "ماذا",
-        "متي", "ومتي", "كيف", "ليش", "لماذا", "وين", "اين", "طيب", "بس", "ايوه", "نعم", "لا",
-        "عندكم", "يتوفر", "بيتوفر", "توفر", "توفرو", "توفرون", "متوفر", "مافي", "ماشي", "كان", "قبل", "بعد", "هذا", "هذه", "هذه",
+        "في", "من", "منكم", "على", "عن", "الي", "الى", "مع", "او", "و", "ثم", "هل", "ما", "ماذا", "ولا", "لو",
+        "متي", "ومتي", "كيف", "ليش", "لماذا", "وين", "اين", "فين", "طيب", "بس", "ايوه", "نعم", "لا",
+        "عندكم", "يتوفر", "بيتوفر", "توفر", "توفرو", "توفرون", "متوفر", "مافي", "ماشي", "كان", "قبل", "بعد", "هذا", "هذه", "هذي",
         "هنا", "هناك", "ممكن", "وممكن", "وومكن", "ارسلي", "ارسل", "رسل", "رسلي", "ترسل", "ابغى", "ابغ", "اريد", "اشتي", "اشت", "ابي", "بكم",
-        "كم", "سعر", "سعره", "صور", "صوره", "صورته", "بالطبيعه", "الطبيعه", "طبيعه", "طبيعيه", "حقيقيه", "حقيقي", "تصوير",
-        "طلبي", "الاصلي", "اصلي", "اصل", "لو", "سمحت", "علبه", "حبه", "نفر", "نفرين", "واحد",
+        "كم", "سعر", "السعر", "اسعار", "سعره", "عمله", "عملة", "جديد", "جديده", "قديم", "قديمه", "الاحدث", "احدث",
+        "صور", "صوره", "صورته", "صوو", "صوور", "بالطبيعه", "الطبيعه", "طبيعه", "طبيعيه", "حقيقيه", "حقيقي", "تصوير",
+        "طلبي", "الطلب", "طلب", "ناسب", "يناسب", "مناسب", "يرجع", "رجوع", "ارجاع", "استرجاع", "استبدال", "ترجيع", "مرتجع",
+        "لكم", "لنا", "معكم", "لديكم", "يوجد", "نفس", "نفسه", "نفسها", "موقعكم", "عنوانكم", "عنوان", "موقع",
+        "اعرض", "عرض", "المنتجات", "منتجات", "مقاربه", "قريبه", "مشابهه",
+        "الاصلي", "اصلي", "اصل", "لو", "سمحت", "سمحتم", "علبه", "حبه", "نفر", "نفرين", "واحد",
         "ضروري", "المنتج", "منتج", "شئ", "شي", "ايه", "اي", "الو", "ااو", "سلام", "عليكم",
         "السلام", "مرحبا", "اهلا", "تم", "تمام", "توفروه", "توفرونه", "كلموني", "كلمون", "بلغوني", "بلغون", "خبروني", "خبرون",
         "خلاص", "قد", "با", "اخذ", "باخذ", "باخذها", "اخترت", "اخترته", "اخترتها", "منه", "حبتين", "قطعه", "قطعتين",
         "معرفتك", "راح", "تلقي",
         "اخي", "يا", "اختي", "حبيبي", "طويل", "عريض", "متجر", "يعني", "انتبه", "تغير", "رئيك", "رايك", "صغير", "كبير", "كبيره",
-        "جوار", "شارع", "حاره", "جسر", "معلومات", "مزيد", "حول", "يمكنني", "الحصول",
+        "جوار", "شارع", "حاره", "جسر", "معلومات", "مزيد", "حول", "يمكنني", "الحصول", "حصول",
         "ارسال", "رساله", "صوتيه", "ملصق", "فيديو", "تفاعل", "بالرمز", "انتظار", "التحقق",
-        "hola", "quiero", "mas", "informacion", "hello", "more", "info", "information", "about", "this"
+        "hola", "quiero", "mas", "informacion", "hello", "more", "info", "information", "about", "this", "can", "get"
     )
+
+    private val BIDI_FORMAT_CHARS = Regex("[\u200E\u200F\u202A-\u202E\u2066-\u2069]")
+
+    fun stripFacebookPageSenderPrefix(packageName: String, rawMessage: String): String {
+        val trimmed = BIDI_FORMAT_CHARS.replace(rawMessage, "").trim()
+        if (packageName != "com.facebook.pages.app") return trimmed
+        val match = FACEBOOK_PAGE_AUTHOR_PREFIX_REGEX.find(trimmed) ?: return trimmed
+        val prefix = trimmed.substringBefore(":").trim()
+        val body = match.groupValues.getOrNull(1)?.trim().orEmpty()
+        if (body.isEmpty()) return trimmed
+        val normPrefix = normalizeArabic(prefix)
+        val nonAuthorWords = setOf("السعر", "الطلب", "العنوان", "ملاحظه", "تفاصيل", "المنتج")
+        if (normPrefix in nonAuthorWords) return trimmed
+        return body
+    }
+
+    fun stripMetaAdBoilerplate(rawMessage: String): String {
+        return META_AD_BOILERPLATE_REGEX.replace(rawMessage, " ")
+            .replace(Regex("[ \t]+"), " ")
+            .replace(Regex("\\n{2,}"), "\n")
+            .trim()
+    }
+
+    fun isCurrencyQuestion(rawMessage: String): Boolean {
+        val norm = normalizeArabic(rawMessage)
+        return CURRENCY_QUESTION_REGEX.containsMatchIn(norm)
+    }
+
+    fun isReturnPolicyQuestion(rawMessage: String): Boolean {
+        val norm = normalizeArabic(rawMessage)
+        return RETURN_POLICY_MARKERS.any { norm.contains(normalizeArabic(it)) }
+    }
 
     fun normalizeArabic(raw: String): String {
         if (raw.isBlank()) return ""
@@ -183,7 +240,8 @@ object ExternalReplyQualityGuard {
     }
 
     fun extractMeaningfulProductTokens(raw: String): Set<String> {
-        val norm = normalizeArabic(raw)
+        val stripped = stripMetaAdBoilerplate(raw)
+        val norm = normalizeArabic(stripped)
         if (norm.isEmpty()) return emptySet()
         return norm.split(' ')
             .asSequence()
@@ -201,23 +259,32 @@ object ExternalReplyQualityGuard {
     }
 
     fun extractCleanProductCandidate(rawMessage: String): String {
-        val lines = rawMessage.lines()
+        val withoutMeta = stripMetaAdBoilerplate(rawMessage)
+        if (withoutMeta.isBlank()) return ""
+        if (isCurrencyQuestion(withoutMeta) || isReturnPolicyQuestion(withoutMeta)) {
+            return ""
+        }
+        val lines = withoutMeta.lines()
             .map { it.trim() }
             .filter { it.isNotEmpty() }
         val joined = lines.joinToString(" ")
             .replace(Regex("""[📷🎥🎬🎤🎧📄📎💟🖼️]"""), " ")
-            .replace(Regex("""(?i)¡?hola!\s*quiero\s+m[aá]s\s+informaci[oó]n[.!]?"""), " ")
             .replace(Regex("""^(?:(?:اا+و|ا+لو|هلو|السلام عليكم|سلام عليكم|مرحبا+|اهلا+|اهلاً|صباح الخير|مساء الخير|طلبي)\s+)+"""), "")
             .replace(Regex("""(?:^|\s)(?:السلام عليكم|سلام عليكم|مرحبا|اهلا)\s+"""), " ")
             .replace(Regex("""^(?:ايوه|نعم|ايه|اي)?\s*(?:ضروري|لازم|يا ليت|يا ريت)\s+(?:توفروا|توفرو|توفر)\s+"""), "")
-            .replace(Regex("""^(?:رسل لي|رسلي|ارسل لي|ارسلي|ارسل|ممكن)\s+(?:صورة|صوره)\s+"""), "")
-            .replace(Regex("""^(?:في عندكم|هل يوجد|هل يتوفر|عندكم|ابحث عن|أبحث عن|اريد|أريد|ابي|أبي|ابغى|أبغى|اشتي|أشتي)\s+"""), "")
-            .replace(Regex("""\s+(?:بالطبيعة|بالطبيعه|على الطبيعة|على الطبيعه|في الطبيعه|في الطبيعة|في عندكم|عندكم|وبكم.*|وومكن.*|وممكن.*|ترسلي.*|صورته.*|بسعر.*|لو سمحت.*)$"""), "")
-            .replace(Regex("""\s+(?:بالطبيعة|بالطبيعه|على الطبيعة|على الطبيعه)\b"""), "")
+            .replace(Regex("""^(?:رسل لي|رسلي|ارسل لي|ارسلي|ارسل|ممكن)\s+(?:صورة|صوره|صور)\s+"""), "")
+            .replace(Regex("""^(?:في عندكم|هل يوجد عندكم|هل يوجد|هل يتوفر|عندكم|ابحث عن|أبحث عن|اريد|أريد|ابي|أبي|ابغى|أبغى|اشتي|أشتي|كم السعر|كم سعر|بكم)\s+"""), "")
+            .replace(Regex("""(?:^|\s+)(?:بالطبيعة|بالطبيعه|على الطبيعة|على الطبيعه|في الطبيعه|في الطبيعة|في عندكم|عندكم|وبكم.*|وومكن.*|وممكن.*|ترسلي.*|صورته.*|بسعر.*|لو سمحت.*)$"""), "")
+            .replace(Regex("""(?:^|\s+)(?:بالطبيعة|بالطبيعه|على الطبيعة|على الطبيعه)\b"""), "")
             .replace(Regex("""[؟?!.,،]+$"""), "")
             .replace(Regex("\\s+"), " ")
             .trim()
-        return if (extractMeaningfulProductTokens(joined).isNotEmpty() && joined.length <= 80) {
+        val wordCount = joined.split(' ').count { it.isNotBlank() }
+        return if (extractMeaningfulProductTokens(joined).isNotEmpty() &&
+            joined.length <= 45 &&
+            wordCount <= 5 &&
+            !joined.contains('\n')
+        ) {
             joined
         } else {
             ""
@@ -340,9 +407,10 @@ object ExternalReplyQualityGuard {
             )
         }
 
-        // 5. Image request (either contextual follow-up like "ممكن صورته" / "ممكن صوره على الطبيعه", or explicit product like "رسل لي صورة الحاف بالطبيعه لو سمحت")
+        // 5. Image request (either contextual follow-up like "ممكن صورته" / "صوؤ", or explicit product like "رسل لي صورة الحاف بالطبيعه لو سمحت")
         val asksForImage = IMAGE_FOLLOWUP_CUES.any { norm == normalizeArabic(it) || norm.contains(normalizeArabic(it)) } ||
-            ((norm.contains("صوره") || norm.contains("صور")) &&
+            norm in setOf("صور", "صوره", "صوو", "صوور", "صؤر") ||
+            ((norm.contains("صوره") || norm.contains("صور") || norm.contains("صوو")) &&
                 (norm.contains("رسل") || norm.contains("ارسل") || norm.contains("ممكن") || norm.contains("بالطبيعه") || norm.contains("على الطبيعه")))
         if (asksForImage) {
             val explicitTarget = extractCleanProductCandidate(cleanMsg)
@@ -361,9 +429,35 @@ object ExternalReplyQualityGuard {
             }
         }
 
-        // 5b. Meta Ad Spanish/English boilerplate with no product ("¡Hola! Quiero más información")
-        if ((norm.contains("hola quiero mas informacion") || norm.contains("quiero mas informacion")) &&
+        // 5a. Deictic photo/product query ("📷 هل يوجد عندكم نفس هذه", "عندكم نفس هذا؟") with no product name
+        val isDeicticPhotoQuery = (cleanMsg.contains("📷") || cleanMsg.contains("🖼️") || norm.contains("نفس هذه") || norm.contains("نفس هذا") || norm.contains("نفس الصوره")) &&
             meaningfulTokens.isEmpty()
+        if (isDeicticPhotoQuery) {
+            return if (activeProduct.isNotBlank()) {
+                PreExternalEvaluation(
+                    followUpKind = FollowUpKind.IMAGE_FOLLOWUP,
+                    rewrittenOutboundQuery = activeProduct,
+                    activeProductHint = activeProduct.trim()
+                )
+            } else {
+                PreExternalEvaluation(
+                    followUpKind = FollowUpKind.IMAGE_FOLLOWUP,
+                    shortCircuitReply = "أهلاً بك! لا أستطيع معاينة الصورة تلقائياً، فضلاً اكتب اسم المنتج أو نوعه لأتحقق لك من توفره وسعره فوراً، أو سيتابع معك فريق المتجر قريباً 🙏"
+                )
+            }
+        }
+
+        // 5b. Meta Ad Spanish/English/Arabic boilerplate with no substantive product/question
+        val strippedMetaOnly = stripMetaAdBoilerplate(cleanMsg)
+        val normAfterMeta = normalizeArabic(strippedMetaOnly)
+        val hasMetaGreetingOnly = strippedMetaOnly != cleanMsg.trim() &&
+            meaningfulTokens.isEmpty() &&
+            !isCurrencyQuestion(strippedMetaOnly) &&
+            !isReturnPolicyQuestion(strippedMetaOnly) &&
+            !asksStoreLocation &&
+            (normAfterMeta.isEmpty() || normAfterMeta in setOf("السلام عليكم", "سلام عليكم", "مرحبا", "اهلا"))
+        if (hasMetaGreetingOnly ||
+            ((norm.contains("hola quiero mas informacion") || norm.contains("quiero mas informacion")) && meaningfulTokens.isEmpty())
         ) {
             return PreExternalEvaluation(
                 followUpKind = FollowUpKind.UNCLEAR_CHATTER,
@@ -511,6 +605,30 @@ object ExternalReplyQualityGuard {
             )
         }
 
+        // 2b. Protect currency questions from false "(الأحدث)" / missing-product responses
+        if (isCurrencyQuestion(userMessage) &&
+            (cleanReply.contains("(الأحدث)") || cleanReply.contains("لم نعثر على") || SEARCH_HEADER_REGEX.containsMatchIn(cleanReply))
+        ) {
+            return ExternalPayloadEvaluation(
+                replyText = "للتأكد من العملة المعتمدة في التسعير (جديد أو قديم) لهذا الطلب، يرجى انتظار تأكيد فريق المتجر وسيرد عليك بالتفاصيل الصحيحة في أقرب وقت 🙏",
+                suppressedProductCard = true,
+                suppressedCategoryCard = true,
+                repairReason = "repaired_currency_question_reply"
+            )
+        }
+
+        // 2c. Protect return/exchange questions from false "لم نعثر على «...»" missing-product leaks
+        if (isReturnPolicyQuestion(userMessage) &&
+            (cleanReply.contains("لم نعثر على") || SEARCH_HEADER_REGEX.containsMatchIn(cleanReply))
+        ) {
+            return ExternalPayloadEvaluation(
+                replyText = "بخصوص سياسة الاسترجاع والاستبدال، سيتحقق فريق المتجر من طلبك ويوضح لك كافة الشروط والتفاصيل المناسبة في أقرب وقت 🙏",
+                suppressedProductCard = true,
+                suppressedCategoryCard = true,
+                repairReason = "repaired_return_policy_reply"
+            )
+        }
+
         // 3. Block irrelevant "بحثنا لك عن «...»" search results when items don't match requested product
         val searchHeaderMatch = SEARCH_HEADER_REGEX.find(cleanReply)
         if (searchHeaderMatch != null) {
@@ -547,11 +665,12 @@ object ExternalReplyQualityGuard {
 
         // 4. Fix broken "زيارة الرابط" claim without any URL in message
         if (hasBrokenVisitLinkPromise(cleanReply)) {
+            val safeSubject = sanitizeQuotedSubject(subject)
             val repaired = when {
-                followUpKind == FollowUpKind.IMAGE_FOLLOWUP && subject.isNotBlank() ->
-                    "عذراً، لا تتوفر لدينا صورة أو صفحة مفعّلة للمنتج «$subject» حالياً، وسيتواصل معك فريق المتجر لتزويدك بالصورة والتفاصيل قريباً."
-                subject.isNotBlank() ->
-                    "عذراً، لا تتوفر صورة للمنتج «$subject» حالياً في نظام الرد الآلي، وسيتواصل معك فريق المتجر لتزويدك بالتفاصيل."
+                followUpKind == FollowUpKind.IMAGE_FOLLOWUP && safeSubject.isNotBlank() ->
+                    "عذراً، لا تتوفر لدينا صورة أو صفحة مفعّلة للمنتج «$safeSubject» حالياً، وسيتواصل معك فريق المتجر لتزويدك بالصورة والتفاصيل قريباً."
+                safeSubject.isNotBlank() ->
+                    "عذراً، لا تتوفر صورة للمنتج «$safeSubject» حالياً في نظام الرد الآلي، وسيتواصل معك فريق المتجر لتزويدك بالتفاصيل."
                 else ->
                     "عذراً، لا أستطيع إرسال الصور حالياً ولا يتوفر رابط مباشر للمنتج، وسيتواصل معك فريق المتجر لتزويدك بالتفاصيل."
             }
@@ -566,11 +685,21 @@ object ExternalReplyQualityGuard {
         return ExternalPayloadEvaluation(replyText = cleanReply)
     }
 
+    private fun sanitizeQuotedSubject(subject: String): String {
+        val candidate = stripMetaAdBoilerplate(subject).trim()
+        if (candidate.isBlank() || candidate.length > 45 || candidate.contains('\n')) return ""
+        val words = candidate.split(Regex("\\s+")).filter { it.isNotBlank() }
+        if (words.size > 5) return ""
+        if (isCurrencyQuestion(candidate) || isReturnPolicyQuestion(candidate)) return ""
+        if (extractMeaningfulProductTokens(candidate).isEmpty()) return ""
+        return candidate
+    }
+
     private fun buildUnavailableFallback(
         subject: String,
         followUpKind: FollowUpKind
     ): String {
-        val cleanSubject = subject.trim()
+        val cleanSubject = sanitizeQuotedSubject(subject)
         return when (followUpKind) {
             FollowUpKind.PRICE_FOLLOWUP -> if (cleanSubject.isNotBlank()) {
                 "نعتذر منك، لم يظهر لنا سعر مسجل حالياً لـ «$cleanSubject» في المتجر، وسيتحقق فريق المتجر من السعر والتوفر ويرد عليك قريباً."

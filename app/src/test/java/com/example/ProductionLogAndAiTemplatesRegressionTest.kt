@@ -547,4 +547,188 @@ class ProductionLogAndAiTemplatesRegressionTest {
         assertEquals("", decision.replyText)
         assertEquals(ReplySourceCategory.NO_MATCH, decision.sourceCategory)
     }
+
+    @Test
+    fun notification_coordinator_suppresses_bank_ivr_progress_meta_privacy_and_punctuation_before_network() = runTest {
+        var httpCalls = 0
+        val client = OkHttpClient.Builder()
+            .addInterceptor { chain ->
+                httpCalls++
+                Response.Builder()
+                    .request(chain.request())
+                    .protocol(Protocol.HTTP_1_1)
+                    .code(200)
+                    .message("OK")
+                    .body("{}".toResponseBody())
+                    .build()
+            }
+            .build()
+
+        saPrefs.saveCredentials(
+            baseUrl = "https://example.com/wp-json/smart-advisor/v1/whatsapp/reply",
+            apiKeyRef = "tok",
+            enabled = true
+        )
+        val (coordinator, _) = buildPipeline(null, HttpTransport(client)) { 1_700_000_300_000L }
+
+        val suppressedCases = listOf(
+            "KuraimiIMB" to "الرجاء إدخال رقم السؤال من الخيارات أدناه:\n1. كيفية تفعيل حسابي عبر الصراف الآلي\n2. كيفية التسجيل عبر الإنترنت باستخدام بطاقة الصراف الآلي",
+            "KuraimiIMB" to "عزيزي العميل الإدخال غير صالح. يرجى المحاولة مرة أخرى.",
+            "واتساب للأعمال" to "جارٍ حذف الدردشة المحددة...",
+            "واتساب للأعمال" to "100%",
+            "+967 774 777 598" to "بدأت هذه الدردشة من إعلان على Meta. تم تشغيل مشاركة البيانات للأنشطة المتعلقة بالعملاء. <b>إدارة</b>",
+            "+967 733 737 018" to "....؟؟",
+            "+967 733 737 018" to "...",
+            "+967 770 434 734" to "."
+        )
+
+        suppressedCases.forEachIndexed { idx, (sender, msg) ->
+            val res = coordinator.process(
+                NotificationPayload(
+                    packageName = "com.whatsapp.w4b",
+                    sbnKey = "prod_noise_$idx",
+                    notificationId = "prod_nid_$idx",
+                    senderName = sender,
+                    rawTitle = sender,
+                    messageText = msg,
+                    isGroup = false,
+                    replyAction = buildDummyReplyAction(),
+                    messageTimestampMs = 1_700_000_300_000L + idx * 1000L
+                )
+            )
+            assertEquals("Expected suppression for: $msg", MessageQueueWorker.STATUS_SKIPPED_SELF, res.deliveryMethod)
+            assertFalse(res.isHandled)
+        }
+        assertEquals(0, httpCalls)
+    }
+
+    @Test
+    fun quality_guard_and_memory_prevent_meta_boilerplate_pollution_deictic_echo_currency_and_return_leaks() = runTest {
+        // 1. Arabic Meta ad boilerplate must NOT leak "حصول" into memory
+        val convKey = "wa:+967770667004"
+        memoryManager.recordIncomingUserMessage(
+            conversationKey = convKey,
+            packageName = "com.whatsapp.w4b",
+            isGroup = false,
+            displayName = "+967 770 667 004",
+            phone = "+967770667004",
+            messageText = "مرحبًا! هل يمكنني الحصول على مزيد من المعلومات حول هذا؟\nالسلام عليكم",
+            contextWindowPairs = 6
+        )
+        val memAfterMeta = db.conversationContextDao().getByKey(convKey)
+        assertEquals("", memAfterMeta?.lastProductDiscussed.orEmpty())
+
+        // 2. Typo "صوؤ" must be recognized as IMAGE_FOLLOWUP
+        val typoPhotoEval = ExternalReplyQualityGuard.evaluatePreExternal("صوؤ", "", false)
+        assertEquals(ExternalReplyQualityGuard.FollowUpKind.IMAGE_FOLLOWUP, typoPhotoEval.followUpKind)
+        assertNotNull(typoPhotoEval.shortCircuitReply)
+
+        // 3. Deictic photo placeholder "📷 هل يوجد عندكم نفس هذه" short-circuits gracefully
+        val deicticEval = ExternalReplyQualityGuard.evaluatePreExternal("📷 هل يوجد عندكم نفس هذه", "", false)
+        assertEquals(ExternalReplyQualityGuard.FollowUpKind.IMAGE_FOLLOWUP, deicticEval.followUpKind)
+        assertFalse(deicticEval.shortCircuitReply.orEmpty().contains("لم نعثر على"))
+
+        // 4. Multi-line return policy question ("كم السعر\nوهل لو الطلب ما ناسب ممكن يرجع لكم") repairs false missing-product echo
+        val badReturnPayload = SmartAdvisorResponseParser.parseReplyEndpoint(
+            """
+                {
+                  "ok": true,
+                  "intent": "PRODUCT_SEARCH",
+                  "reply": "عذراً، لم نعثر على «كم السعر وهل لو الطلب ما ناسب ممكن يرجع لكم» متوفراً حالياً في المتجر."
+                }
+            """.trimIndent()
+        )!!
+        val guardedReturn = ExternalReplyQualityGuard.guardExternalPayload(
+            userMessage = "كم السعر\nوهل لو الطلب ما ناسب ممكن يرجع لكم",
+            activeProduct = "",
+            followUpKind = ExternalReplyQualityGuard.FollowUpKind.NONE,
+            rawReplyText = badReturnPayload.replyText,
+            parsedPayload = badReturnPayload
+        )
+        assertEquals("repaired_return_policy_reply", guardedReturn.repairReason)
+        assertFalse(guardedReturn.replyText.contains("لم نعثر على"))
+
+        // 5. Facebook Business Suite prefix stripping + currency question protection
+        settingsStore.toggleSupportedPackage("com.facebook.pages.app", true)
+        val strippedFb = ExternalReplyQualityGuard.stripFacebookPageSenderPrefix(
+            packageName = "com.facebook.pages.app",
+            rawMessage = "\u200FOmima Al-hedi: \u200Fالسعر عملة جديد ولا قديم"
+        )
+        assertEquals("السعر عملة جديد ولا قديم", strippedFb)
+
+        val badCurrencyPayload = SmartAdvisorResponseParser.parseReplyEndpoint(
+            """
+                {
+                  "ok": true,
+                  "intent": "PRODUCT_FILTER",
+                  "reply": "بكل سرور! أي نوع من المنتجات تبحث عنه تحديداً (الأحدث) حتى أساعدك؟"
+                }
+            """.trimIndent()
+        )!!
+        val guardedCurrency = ExternalReplyQualityGuard.guardExternalPayload(
+            userMessage = strippedFb,
+            activeProduct = "",
+            followUpKind = ExternalReplyQualityGuard.FollowUpKind.NONE,
+            rawReplyText = badCurrencyPayload.replyText,
+            parsedPayload = badCurrencyPayload
+        )
+        assertEquals("repaired_currency_question_reply", guardedCurrency.repairReason)
+        assertFalse(guardedCurrency.replyText.contains("(الأحدث)"))
+    }
+
+    @Test
+    fun unified_service_defers_meta_starter_rule_for_location_and_forwards_clean_query() = runTest {
+        repository.upsertRule(
+            ReplyRuleEntity(
+                keyword = "مرحبًا! هل يمكنني الحصول على مزيد من المعلومات حول هذا؟",
+                replyText = "أهلا وسهلا اختر اللون وسيتم التجهيز",
+                matchType = MatchType.CONTAINS,
+                priority = 10,
+                isEnabled = true
+            )
+        )
+        saPrefs.saveCredentials(
+            baseUrl = "https://example.com/wp-json/smart-advisor/v1/whatsapp/reply",
+            apiKeyRef = "tok",
+            enabled = true
+        )
+        var capturedBody = ""
+        val client = OkHttpClient.Builder()
+            .addInterceptor { chain ->
+                val req = chain.request()
+                val buf = okio.Buffer()
+                req.body?.writeTo(buf)
+                capturedBody = buf.readUtf8()
+                val json = """
+                    {
+                      "ok": true,
+                      "intent": "CUSTOMER_SERVICE",
+                      "reply": "📍 *عنوان المتجر*\nصنعاء - شارع الستين"
+                    }
+                """.trimIndent()
+                Response.Builder()
+                    .request(req)
+                    .protocol(Protocol.HTTP_1_1)
+                    .code(200)
+                    .message("OK")
+                    .body(json.toResponseBody())
+                    .build()
+            }
+            .build()
+
+        val (_, unifiedService) = buildPipeline(null, HttpTransport(client)) { 1_700_000_400_000L }
+        val decision = unifiedService.resolve(
+            UnifiedSmartReplyService.Request(
+                packageName = "com.whatsapp.w4b",
+                senderName = "+967 773 599 676",
+                messageText = "مرحبًا! هل يمكنني الحصول على مزيد من المعلومات حول هذا؟\nموقعكم فين",
+                msgKey = "meta_loc_1"
+            )
+        )
+        assertTrue(decision.matched)
+        assertFalse(decision.replyText.contains("اختر اللون"))
+        assertTrue(decision.replyText.contains("عنوان المتجر"))
+        assertFalse(capturedBody.contains("الحصول على مزيد من المعلومات"))
+        assertTrue(capturedBody.contains("موقعكم فين"))
+    }
 }

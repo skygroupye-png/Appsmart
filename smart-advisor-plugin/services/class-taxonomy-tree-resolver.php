@@ -938,7 +938,7 @@ class SA_Taxonomy_Tree_Resolver {
         $norm             = $analysis['norm'];
 
         // Generic modifiers (gender, container words) and qualifier tokens that do not alter core noun identity.
-        $generic_modifiers = [ 'رجالي', 'رجاليه', 'للرجال', 'رجال', 'نسائي', 'نسائيه', 'للنساء', 'نساء', 'حريمي', 'بناتي', 'اطفال', 'للاطفال', 'للجنسين', 'متجر', 'قسم', 'تصنيف' ];
+        $generic_modifiers = [ 'رجالي', 'رجاليه', 'للرجال', 'رجال', 'نسائي', 'نسائيه', 'للنساء', 'نساء', 'حريمي', 'بناتي', 'اطفال', 'للاطفال', 'للجنسين', 'متجر', 'قسم', 'تصنيف', 'منتج', 'منتجات', 'اشياء', 'اغراض' ];
         $qual_token_pool = [];
         $qual_aliases_map_all = self::qualifier_definitions();
         foreach ( $qualifiers as $q_canon ) {
@@ -1000,6 +1000,8 @@ class SA_Taxonomy_Tree_Resolver {
                 'طويل', 'طويله', 'عريض', 'عريضه', 'جديد', 'جديده', 'قديم', 'قديمه',
                 'جميل', 'جميله', 'رائع', 'ممتاز', 'عادي', 'عاديه', 'رئيسي', 'رئيسيه',
                 'خاص', 'خاصه', 'عام', 'عامه', 'اخر', 'اخري', 'متوسط', 'متوسطه',
+                'منتج', 'منتجات', 'مقارب', 'مقاربه', 'قريب', 'قريبه', 'مشابه', 'مشابهه',
+                'مناسب', 'مناسبه', 'اخيره', 'حديثه',
             ];
             if ( ! empty( $tokens ) && ! empty( $node['stems'] ) ) {
                 $stem_overlap = array_intersect( $stems, $non_generic_node_stems );
@@ -1733,28 +1735,33 @@ class SA_Taxonomy_Tree_Resolver {
             return true;
         }
 
-        // Pure WhatsApp media / reaction / OTP / system noise lines if ever passed upstream.
-        if ( preg_match( '/(?:verification code|تم إرسال .*صورة|تم إرسال ملصق|رسالة صوتية|رساله صوتيه|تفاعل بالرمز|جارٍ التحقق من رسائل جديدة|في انتظار هذه الرسالة)/iu', $raw ) ) {
+        // Pure WhatsApp media / reaction / OTP / Meta ad privacy / progress / automated bank IVR noise.
+        if ( preg_match( '/(?:verification code|تم إرسال .*صورة|تم إرسال ملصق|رسالة صوتية|رساله صوتيه|تفاعل بالرمز|جارٍ التحقق من رسائل جديدة|جارٍ حذف الدردشة|في انتظار هذه الرسالة|بدأت هذه الدردشة من إعلان على meta|مشاركة البيانات للأنشطة المتعلقة بالعملاء|this chat started from an ad on meta|الإدخال غير صالح|الادخال غير صالح|رقم السؤال من الخيارات|kuraimi)/iu', $raw ) ) {
             return true;
         }
 
-        // Strip common Meta click-to-WhatsApp greetings without product intent ("¡Hola! Quiero más información").
-        $stripped_meta = trim( (string) preg_replace( '/(?:¡?hola!?\s*quiero\s+m[aá]s\s+informaci[oó]n|hello!?\s*i\s*want\s*more\s*info)/iu', '', $norm ) );
-        if ( '' === $stripped_meta ) {
+        // Strip common Meta click-to-WhatsApp greetings (Spanish, English, Arabic) without product intent.
+        $stripped_meta = trim( (string) preg_replace( '/(?:¡?hola!?\s*quiero\s+m[aá]s\s+informaci[oó]n|hello!?\s*i\s*want\s*more\s*info|مرحبا[!.,،؛]*\s*هل\s+يمكنني\s+الحصول\s+علي\s+مزيد\s+من\s+المعلومات\s+حول\s+هذا[؟?]?|هل\s+يمكنني\s+الحصول\s+علي\s+مزيد\s+من\s+المعلومات\s+حول\s+هذا[؟?]?)/iu', '', $norm ) );
+        if ( '' === $stripped_meta || ! preg_match( '/[\p{L}\p{N}]/u', $stripped_meta ) ) {
+            return true;
+        }
+
+        // Deictic photo/referent placeholders ("📷 هل يوجد عندكم نفس هذه", "نفس هذه") with no product noun.
+        if ( preg_match( '/^(?:📷\s*)?(?:هل\s*)?(?:يوجد|متوفر|عندكم)?\s*(?:عندكم\s*)?(?:نفس|مثل)\s+(?:هذا|هذه|هذي|ذا)(?:\s*(?:المنتج|الصوره))?$/u', trim( $stripped_meta ) ) ) {
             return true;
         }
 
         // Address / neighborhood / landmark mentions without shopping lead or product keywords.
-        $has_shopping_lead = (bool) preg_match( '/(?:^|\s)(?:اشتي|ابغي|ابغى|ابي|اريد|عايز|عندكم|متوفر|تبيعون|بكم|سعر|رابط|لينك|صوره|صور|مقاس|لون)(?:\s|$)/u', $norm );
-        if ( ! $has_shopping_lead && preg_match( '/(?:^|\s)(?:شارع|حاره|جوار|بجوار|امام|خلف|جسر|تقاطع|منطقه|حي|مدينه|عماره|شقه|دور|شملان|خولان|السبعين|الستين|الزبيري|حده|التحرير)(?:\s|$)/u', $norm ) ) {
+        $has_shopping_lead = (bool) preg_match( '/(?:^|\s)(?:اشتي|ابغي|ابغى|ابي|اريد|عايز|عندكم|متوفر|تبيعون|بكم|سعر|رابط|لينك|صوره|صور|صوؤ|مقاس|لون)(?:\s|$)/u', $stripped_meta );
+        if ( ! $has_shopping_lead && preg_match( '/(?:^|\s)(?:شارع|حاره|جوار|بجوار|امام|خلف|جسر|تقاطع|منطقه|حي|مدينه|عماره|شقه|دور|شملان|خولان|السبعين|الستين|الزبيري|حده|التحرير)(?:\s|$)/u', $stripped_meta ) ) {
             return true;
         }
 
         // Order quantity confirmations ("خلاص قد با اخذ نفرين", "خلاص هذا واحد اخترته") & polite acks ("طيب شكرا", "طيب اخي").
-        if ( preg_match( '/^(?:خلاص\s*)?(?:قد\s+با\s*اخذ|با\s*اخذ|باخذ|اخذ|هذا|هذه)?\s*(?:واحد|اثنين|ثلاثه|نفر|نفرين|حبه|حبتين|قطعه|قطعتين)?(?:\s*اخترته)?$/u', $norm ) ) {
+        if ( preg_match( '/^(?:خلاص\s*)?(?:قد\s+با\s*اخذ|با\s*اخذ|باخذ|اخذ|هذا|هذه)?\s*(?:واحد|اثنين|ثلاثه|نفر|نفرين|حبه|حبتين|قطعه|قطعتين)?(?:\s*اخترته)?$/u', $stripped_meta ) ) {
             return true;
         }
-        if ( preg_match( '/^(?:طيب|تمام|ماشي|اوكي?|حاضر|ابشر|شكرا+|مشكور|ممتاز|يعطيك\s+العافيه|الله\s+يسلمك|تسلم|حياك|يا\s*اخي|اخي|اختي)(?:\s+(?:طيب|تمام|شكرا+|مشكور|اخي|اختي|والله))*$/u', $norm ) ) {
+        if ( preg_match( '/^(?:طيب|تمام|ماشي|اوكي?|حاضر|ابشر|شكرا+|مشكور|ممتاز|يعطيك\s+العافيه|الله\s+يسلمك|تسلم|حياك|يا\s*اخي|اخي|اختي)(?:\s+(?:طيب|تمام|شكرا+|مشكور|اخي|اختي|والله))*$/u', $stripped_meta ) ) {
             return true;
         }
 
@@ -1762,14 +1769,14 @@ class SA_Taxonomy_Tree_Resolver {
         $has_concept = is_array( $analysis ) && ! empty( $analysis['primary_concept'] );
         if ( ! $has_concept ) {
             // Common conversational complaints, banter, standalone greetings with names, and fragmentary interjections.
-            if ( preg_match( '/(?:لا\s*تربش|تربش\s+الدنيا|تغير\s+رئ?يك|انتبه\s+تغير|معرفتك\s+كبيره|راح\s+تلقي|متجر\s+طويل\s+عريض|كلمت\s+تعشا+ء?|صباح\s+الخير|مساء\s+الخير|يعني\s+هذا\s+صغير)/u', $norm ) ) {
+            if ( preg_match( '/(?:لا\s*تربش|تربش\s+الدنيا|تغير\s+رئ?يك|انتبه\s+تغير|معرفتك\s+كبيره|راح\s+تلقي|متجر\s+طويل\s+عريض|كلمت\s+تعشا+ء?|صباح\s+الخير|مساء\s+الخير|يعني\s+هذا\s+صغير|موقعكم\s+فين|موقعكم\s+وين|وين\s+موقعكم|فين\s+موقعكم)/u', $stripped_meta ) ) {
                 return true;
             }
-            $tokens = preg_split( '/\s+/u', $norm, -1, PREG_SPLIT_NO_EMPTY );
+            $tokens = preg_split( '/\s+/u', $stripped_meta, -1, PREG_SPLIT_NO_EMPTY );
             $chatter_single_words = [
                 'اسيت', 'منكم', 'عنكم', 'معكم', 'عندي', 'معي', 'عندك', 'انته', 'انت', 'انا',
                 'نحن', 'هم', 'هو', 'هي', 'هذا', 'هذه', 'هنا', 'هناك', 'كذا', 'كده', 'يعني',
-                'والله', 'فعلا', 'صحيح', 'طبعا', 'ايوه', 'نعم', 'لا', 'ايه', 'متي', 'ومتي',
+                'والله', 'فعلا', 'صحيح', 'طبعا', 'ايوه', 'نعم', 'لا', 'ايه', 'متي', 'ومتي', 'من',
             ];
             if ( 1 === count( $tokens ) && ( in_array( $tokens[0], $chatter_single_words, true ) || self::str_len( $tokens[0] ) <= 2 ) ) {
                 return true;

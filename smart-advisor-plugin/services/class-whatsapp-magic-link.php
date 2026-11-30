@@ -14,7 +14,24 @@ class SA_WhatsApp_Magic_Link {
     }
 
     public static function is_link_request( $message ) {
-        $lc = function_exists( 'mb_strtolower' ) ? mb_strtolower( trim( $message ), 'UTF-8' ) : strtolower( trim( $message ) );
+        $raw = trim( (string) $message );
+        if ( '' === $raw ) {
+            return false;
+        }
+        $lc = function_exists( 'mb_strtolower' ) ? mb_strtolower( $raw, 'UTF-8' ) : strtolower( $raw );
+        $len = function_exists( 'mb_strlen' ) ? mb_strlen( $lc, 'UTF-8' ) : strlen( $lc );
+
+        // Reject automated bank/ATM/telecom IVR menus and multi-option prompts (e.g. KuraimiIMB).
+        if ( $len > 160 ) {
+            return false;
+        }
+        if ( preg_match_all( '/(?:^|\n)\s*[1-9]\.\s+/u', $raw ) >= 2 ) {
+            return false;
+        }
+        if ( preg_match( '/(صراف|الصراف|آلي|الي|بطاق[ةه]|بنك|الكريمي|كريمي|kuraimi|مصرف|رقم السؤال|الخيارات\s*أدناه|الخيارات\s*ادناه|الإدخال غير صالح|الادخال غير صالح|المحاولة مرة أخرى|المحاوله مره اخرى|مفتاح الخدمة|التطبيق الخاص بي|عزيزي العميل)/iu', $lc ) ) {
+            return false;
+        }
+
         return (bool) preg_match( '/(اربط|حسابي|تسجيل\s*الدخول|my\s*account|link\s*account)/iu', $lc );
     }
 

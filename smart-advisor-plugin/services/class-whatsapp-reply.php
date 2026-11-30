@@ -405,7 +405,7 @@ class SA_WhatsApp_Reply {
                 if ( ! $ok_flag && 200 === (int) $status ) {
                     $anomalies[] = 'HTTP_200_LOGICAL_FAILURE';
                 }
-                if ( $is_empty && $ok_flag ) {
+                if ( $is_empty && $ok_flag && empty( $payload['skip_reply'] ) ) {
                     $anomalies[] = 'EMPTY_REPLY';
                 }
                 if ( 'failed' === $memory_status ) {
@@ -507,6 +507,40 @@ class SA_WhatsApp_Reply {
                 }
                 return $finish_fail( 'RETRYABLE', 'missing_analyzer', $err_payload, 503, [ 'Retry-After' => 15 ] );
             }
+
+            // === INPUT SANITIZATION & SYSTEM NOISE FILTERING ===
+            $message = self::strip_facebook_page_sender_prefix( $message, $request );
+            if ( self::is_non_replyable_system_noise( $message ) ) {
+                $trace_steps[] = 'ignored_system_noise';
+                return $finish_complete( [
+                    'ok'         => true,
+                    'status'     => 'ignored',
+                    'reply'      => '',
+                    'intent'     => 'IGNORED_SYSTEM_NOISE',
+                    'skip_reply' => true,
+                ], 200 );
+            }
+
+            $meta_stripped = self::strip_meta_ad_boilerplate( $message );
+            if ( $meta_stripped['had_meta'] ) {
+                $trace_steps[] = 'meta_ad_boilerplate_stripped';
+                if ( '' === $meta_stripped['cleaned'] || ! preg_match( '/[\p{L}\p{N}]/u', $meta_stripped['cleaned'] ) ) {
+                    $greet_reply = 'أهلاً بك! يسعدنا مساعدتك 🌸 ما اسم المنتج أو القسم الذي تبحث عنه تحديداً؟';
+                    $greet_payload = [
+                        'ok'     => true,
+                        'status' => 'ok',
+                        'reply'  => $orchestrator_mode ? '' : self::format_for_whatsapp( $greet_reply ),
+                        'intent' => 'GREETING',
+                    ];
+                    if ( $orchestrator_mode ) {
+                        $greet_payload['suggested_reply']                = self::format_for_whatsapp( $greet_reply );
+                        $greet_payload['reply_deferred_to_orchestrator'] = true;
+                    }
+                    return $finish_complete( $greet_payload, 200 );
+                }
+                $message = $meta_stripped['cleaned'];
+            }
+            // === END INPUT SANITIZATION ===
 
             // === REGISTRATION INTERCEPTION ===
             if ( class_exists( 'SA_WhatsApp_Registration' ) && SA_WhatsApp_Registration::is_register_request( $message ) ) {
@@ -791,6 +825,47 @@ class SA_WhatsApp_Reply {
                 }
             }
             // === END CATEGORY INTENT PIPELINE ===
+
+            // === DEICTIC PHOTO PLACEHOLDER & CUSTOMER SERVICE COMPOSER ===
+            if ( self::is_deictic_photo_placeholder( $message ) && empty( $active_context['last_product_ids'] ) && empty( $known_context['type'] ) ) {
+                $deictic_reply = 'أهلاً بك! لم تصلنا تفاصيل أو اسم المنتج المشار إليه في الصورة. فضلاً اكتب اسم المنتج أو نوعه وسنزودك بالسعر والتفاصيل فوراً.';
+                $deictic_payload = [
+                    'ok'                   => true,
+                    'status'               => 'ok',
+                    'reply'                => $orchestrator_mode ? '' : self::format_for_whatsapp( $deictic_reply ),
+                    'intent'               => 'CLARIFICATION',
+                    'clarification_needed' => true,
+                    'products'             => [],
+                ];
+                if ( $orchestrator_mode ) {
+                    $deictic_payload['suggested_reply']                = self::format_for_whatsapp( $deictic_reply );
+                    $deictic_payload['reply_deferred_to_orchestrator'] = true;
+                }
+                return $finish_complete( $deictic_payload, 200 );
+            }
+
+            if ( class_exists( 'SA_Customer_Service_Composer' )
+                && method_exists( 'SA_Customer_Service_Composer', 'is_service_turn' )
+                && SA_Customer_Service_Composer::is_service_turn( $message ) ) {
+                $cs_res = SA_Customer_Service_Composer::compose( $message, $history, [], '', [] );
+                $cs_reply = trim( (string) ( $cs_res['reply'] ?? '' ) );
+                if ( '' !== $cs_reply && 'engine' !== ( $cs_res['path'] ?? 'engine' ) ) {
+                    $formatted_cs = self::format_for_whatsapp( $cs_reply );
+                    $cs_payload = [
+                        'ok'       => true,
+                        'status'   => 'ok',
+                        'reply'    => $orchestrator_mode ? '' : $formatted_cs,
+                        'intent'   => 'CUSTOMER_SERVICE',
+                        'products' => [],
+                    ];
+                    if ( $orchestrator_mode ) {
+                        $cs_payload['suggested_reply']                = $formatted_cs;
+                        $cs_payload['reply_deferred_to_orchestrator'] = true;
+                    }
+                    return $finish_complete( $cs_payload, 200 );
+                }
+            }
+            // === END DEICTIC & CS COMPOSER ===
 
             $trace_steps[] = 'intent_analyzed';
             $trace_stage = 'intent_analyzed';
@@ -1110,6 +1185,80 @@ class SA_WhatsApp_Reply {
             || 'structured_only' === $compose_mode
             || 'automate_ai' === $reply_owner
             || 'automate_ai' === $header_owner;
+    }
+
+    private static function strip_facebook_page_sender_prefix( $message, $request = null ) {
+        $text = trim( (string) $message );
+        $text = preg_replace( '/[\x{200E}\x{200F}\x{202A}-\x{202E}]/u', '', $text );
+        $text = trim( (string) $text );
+        if ( '' === $text ) {
+            return '';
+        }
+        $pkg = '';
+        if ( is_object( $request ) && method_exists( $request, 'get_param' ) ) {
+            $pkg = strtolower( trim( (string) ( $request->get_param( 'package_name' ) ?: $request->get_param( 'app_package' ) ?: $request->get_param( 'channel' ) ?: '' ) ) );
+        }
+        if ( preg_match( '/^\s*([^\n:]{2,42})\s*:\s+(.+)$/su', $text, $m ) ) {
+            $prefix = trim( $m[1] );
+            $body   = trim( $m[2] );
+            if ( '' === $body ) {
+                return $text;
+            }
+            $is_fb = ( false !== strpos( $pkg, 'facebook' ) || false !== strpos( $pkg, 'pages' ) );
+            $is_field_label = (bool) preg_match( '/^(?:السعر|سعر|مقاس|المقاس|الطلب|طلب|عنوان|العنوان|ملاحظة|ملاحظه|لون|اللون|منتج|المنتج|رقم|بريد|هاتف|اسم|كمية|الكمية)$/iu', $prefix );
+            $is_latin_name = (bool) preg_match( '/^[A-Za-z][A-Za-z0-9._\-\s]{1,40}$/', $prefix );
+            $is_multi_word = count( preg_split( '/\s+/u', $prefix, -1, PREG_SPLIT_NO_EMPTY ) ) >= 2;
+            if ( ! $is_field_label && ( $is_fb || $is_latin_name || $is_multi_word ) ) {
+                return $body;
+            }
+        }
+        return $text;
+    }
+
+    private static function is_non_replyable_system_noise( $message ) {
+        $raw = trim( (string) $message );
+        if ( '' === $raw ) {
+            return true;
+        }
+        $stripped_html = trim( wp_strip_all_tags( $raw ) );
+        if ( '' === $stripped_html || ! preg_match( '/[\p{L}\p{N}]/u', $stripped_html ) ) {
+            return true;
+        }
+        // Meta Ad privacy notice
+        if ( preg_match( '/(?:بدأت هذه الدردشة من إعلان على\s*meta|مشاركة البيانات للأنشطة المتعلقة بالعملاء|this chat started from an ad on\s*meta)/iu', $stripped_html ) ) {
+            return true;
+        }
+        // WhatsApp progress / deletion / backup / % complete
+        if ( preg_match( '/(?:جارٍ حذف الدردشة|جاري حذف الدردشة|حذف الدردشة المحددة|جارٍ التحقق من رسائل جديدة|جاري التحقق من رسائل جديدة|^\d{1,3}%$)/iu', $stripped_html ) ) {
+            return true;
+        }
+        // Automated bank / IVR menus & validation loops (KuraimiIMB, etc.)
+        if ( preg_match( '/(?:الإدخال غير صالح|الادخال غير صالح|يرجى المحاولة مرة أخرى|الرجاء إدخال رقم السؤال من الخيارات|عزيزي العميل.*الإدخال غير صالح|عزيزي العميل.*المحاولة مرة أخرى)/iu', $stripped_html ) ) {
+            return true;
+        }
+        if ( preg_match_all( '/(?:^|\n)\s*[1-9]\.\s+/u', $stripped_html ) >= 2
+            && preg_match( '/(?:صراف|الصراف|بطاقة|بنك|كريمي|الكريمي|مصرف|تفعيل حسابي|التطبيق الخاص بي)/iu', $stripped_html ) ) {
+            return true;
+        }
+        return false;
+    }
+
+    private static function strip_meta_ad_boilerplate( $message ) {
+        $raw = trim( (string) $message );
+        $pattern = '/(?:¡?hola!?\s*quiero\s+m[aá]s\s+informaci[oó]n|hello!?\s*i\s*want\s*more\s*info|مرحب[ااً]!?[.,،؛]*\s*(?:هل\s+يمكنني\s+الحصول\s+عل[ىي]\s+مزيد\s+من\s+المعلومات\s+حول\s+هذا[؟?]?)|هل\s+يمكنني\s+الحصول\s+عل[ىي]\s+مزيد\s+من\s+المعلومات\s+حول\s+هذا[؟?]?)/iu';
+        $had = (bool) preg_match( $pattern, $raw );
+        if ( ! $had ) {
+            return [ 'had_meta' => false, 'cleaned' => $raw ];
+        }
+        $cleaned = trim( (string) preg_replace( $pattern, ' ', $raw ) );
+        $cleaned = trim( (string) preg_replace( '/\s+/u', ' ', $cleaned ) );
+        return [ 'had_meta' => true, 'cleaned' => $cleaned ];
+    }
+
+    private static function is_deictic_photo_placeholder( $message ) {
+        $clean = trim( (string) $message );
+        $clean = trim( (string) preg_replace( '/[؟?!.,،؛]+$/u', '', $clean ) );
+        return (bool) preg_match( '/^(?:📷\s*)?(?:هل\s*)?(?:يوجد|متوفر|عندكم)?\s*(?:عندكم\s*)?(?:نفس|مثل)\s+(?:هذا|هذه|هذي|ذا)(?:\s*(?:المنتج|الصوره|الصورة))?$/iu', $clean );
     }
 
     private static function format_for_whatsapp( $text ) {

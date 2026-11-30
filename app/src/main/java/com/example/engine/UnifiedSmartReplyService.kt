@@ -161,7 +161,12 @@ class UnifiedSmartReplyService internal constructor(
     private suspend fun resolveInternal(request: Request, requestTraceId: String): Decision {
         val startMs = clockMs()
         val evaluated = mutableListOf<String>()
-        val cleanMessage = request.messageText.trim()
+        val cleanMessage = ExternalReplyQualityGuard.stripFacebookPageSenderPrefix(
+            packageName = request.packageName,
+            rawMessage = request.messageText
+        )
+        val effectiveDownstreamMessage = ExternalReplyQualityGuard.stripMetaAdBoilerplate(cleanMessage)
+            .ifBlank { cleanMessage }
         val resolvedConvKey = resolveConversationKey(request)
 
         // 1. Validate message
@@ -360,7 +365,7 @@ class UnifiedSmartReplyService internal constructor(
                         phone = request.phone,
                         groupName = request.groupName,
                         isGroup = request.isGroup,
-                        messageText = cleanMessage,
+                        messageText = effectiveDownstreamMessage,
                         isSandbox = request.isSandbox,
                         conversationKeyOverride = resolvedConvKey,
                         messageId = request.msgKey,
@@ -674,7 +679,7 @@ class UnifiedSmartReplyService internal constructor(
                     )
                 }
 
-                val outboundMessage = preEval.rewrittenOutboundQuery?.takeIf { it.isNotBlank() } ?: cleanMessage
+                val outboundMessage = preEval.rewrittenOutboundQuery?.takeIf { it.isNotBlank() } ?: effectiveDownstreamMessage
                 if (isWebhookActive && serverConfig != null && webhookClient != null) {
                     evaluated += "خادم Webhook"
                     val msg = buildIncomingMessage(request, outboundMessage)
@@ -854,20 +859,29 @@ class UnifiedSmartReplyService internal constructor(
         if (text.contains("سأزودك بكافة التفاصيل والأسعار فور تفرغي")) {
             return true
         }
-        val incomingHasSubstance = incomingMessage.lines().count { it.isNotBlank() } > 1 ||
+        val strippedFromMeta = ExternalReplyQualityGuard.stripMetaAdBoilerplate(incomingMessage)
+        val hasAdditionalIntentAfterMeta = strippedFromMeta != incomingMessage.trim() &&
+            strippedFromMeta.isNotBlank()
+        val incomingHasSubstance = hasAdditionalIntentAfterMeta ||
+            incomingMessage.lines().count { it.isNotBlank() } > 1 ||
             ExternalReplyQualityGuard.extractMeaningfulProductTokens(incomingMessage).isNotEmpty() ||
             ExternalReplyQualityGuard.extractCleanProductCandidate(incomingMessage).isNotBlank() ||
+            ExternalReplyQualityGuard.isCurrencyQuestion(incomingMessage) ||
+            ExternalReplyQualityGuard.isReturnPolicyQuestion(incomingMessage) ||
             incomingMessage.contains("بكم") ||
             incomingMessage.contains("سعر") ||
             incomingMessage.contains("متوفر") ||
             incomingMessage.contains("عندكم") ||
             incomingMessage.contains("صورة") ||
             incomingMessage.contains("صوره") ||
+            incomingMessage.contains("صوؤ") ||
             incomingMessage.contains("معلومات") ||
             incomingMessage.contains("تفاصيل") ||
             incomingMessage.contains("مقاس") ||
             incomingMessage.contains("عنوان") ||
             incomingMessage.contains("موقع") ||
+            incomingMessage.contains("فين") ||
+            incomingMessage.contains("وين") ||
             incomingMessage.contains("توصيل") ||
             incomingMessage.contains("شحن") ||
             incomingMessage.contains("عرض") ||
@@ -884,7 +898,7 @@ class UnifiedSmartReplyService internal constructor(
             return true
         }
 
-        // Defer pure generic greeting/welcome rules when customer already asks a specific question/product
+        // Defer pure generic greeting/welcome/color-prompt rules when customer already asks a specific question/product
         val hasSpecificInfoInRule = text.contains("http://", ignoreCase = true) ||
             text.contains("https://", ignoreCase = true) ||
             text.any { it.isDigit() }
@@ -901,9 +915,11 @@ class UnifiedSmartReplyService internal constructor(
             "مرحبا بك",
             "كيف يمكنني مساعدتك",
             "كيف نقدر نساعدك",
-            "حياك الله"
+            "حياك الله",
+            "اختر اللون",
+            "جاهزين للتجهيز"
         ).any { normReply.contains(ExternalReplyQualityGuard.normalizeArabic(it)) }
-        return isGenericGreetingReply
+        return isGenericGreetingReply || hasAdditionalIntentAfterMeta
     }
 
     private fun buildDirectAiSystemPrompt(

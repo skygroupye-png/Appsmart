@@ -635,11 +635,14 @@ class Service_Conversation_Analyzer {
                 }
             }
         }
-        $recency = [ 'موديل احدث', 'موديل أحدث', 'الاحدث', 'الأحدث', 'جديد', 'احدث موديل' ];
-        foreach ( $recency as $p ) {
-            if ( strpos( $norm, self::normalize_ar( $p ) ) !== false ) {
-                $found['recency'] = 'newest';
-                break;
+        $is_currency_q = (bool) preg_match( '/(?:عمل[ةه]|جديد\s*(?:ولا|او|أو|ام|أم)\s*قديم|قديم\s*(?:ولا|او|أو|ام|أم)\s*جديد|بالقديم|بالجديد|سعر الصرف)/iu', $norm );
+        if ( ! $is_currency_q ) {
+            $recency = [ 'موديل احدث', 'موديل أحدث', 'الاحدث', 'الأحدث', 'جديد', 'احدث موديل' ];
+            foreach ( $recency as $p ) {
+                if ( strpos( $norm, self::normalize_ar( $p ) ) !== false ) {
+                    $found['recency'] = 'newest';
+                    break;
+                }
             }
         }
         if ( strpos( $norm, 'رجالي' ) !== false && ! isset( $found['name_contains'] ) ) {
