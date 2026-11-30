@@ -2,7 +2,7 @@
 /**
  * Plugin Name: Smart Advisor – Modular Commerce Assistant
  * Description: Modular WooCommerce assistant with AutoMate AI cooperation, multi-domain durable customer memory, product knowledge, project planning, and wishlist.
- * Version: 6.5.7
+ * Version: 6.5.8
  * Author: Smart Advisor
  * Text Domain: smart-advisor
  */
@@ -15,7 +15,7 @@ if ( version_compare( PHP_VERSION, '7.4', '<' ) ) {
     return;
 }
 
-if ( ! defined( 'MBA_VERSION' ) ) define( 'MBA_VERSION', '6.5.7' );
+if ( ! defined( 'MBA_VERSION' ) ) define( 'MBA_VERSION', '6.5.8' );
 if ( ! defined( 'MBA_SANDBOX_PATH' ) ) define( 'MBA_SANDBOX_PATH', plugin_dir_path( __FILE__ ) );
 if ( ! defined( 'MBA_SANDBOX_URL' ) ) define( 'MBA_SANDBOX_URL', plugin_dir_url( __FILE__ ) );
 
@@ -31,9 +31,14 @@ $mba_files = [
     'services/class-customer-service-composer.php',
     'services/class-advisor-skills.php',
     'services/class-whatsapp-inbox.php',
+    'services/class-whatsapp-outbox.php',
+    'services/class-whatsapp-card-builder.php',
+    'services/class-agent-store.php',
+    'services/class-agent-core.php',
     'services/class-taxonomy-tree-resolver.php',
     'services/class-category-intent-service.php',
     'services/class-whatsapp-reply.php',
+    'services/class-meta-whatsapp-webhook.php',
     'services/class-automate-integration.php',
     'services/class-whatsapp-magic-link.php',
     'services/class-whatsapp-registration.php',
@@ -107,6 +112,7 @@ add_action( 'plugins_loaded', function() {
     if ( class_exists( 'SA_Project_Type_Settings' ) ) SA_Project_Type_Settings::init();
     if ( class_exists( 'SA_Customer_Service_Settings' ) ) SA_Customer_Service_Settings::init();
     if ( class_exists( 'SA_WhatsApp_Settings' ) ) SA_WhatsApp_Settings::init();
+    if ( class_exists( 'SA_Meta_WhatsApp_Webhook' ) ) SA_Meta_WhatsApp_Webhook::init();
     if ( class_exists( 'SA_AutoMate_Integration' ) ) SA_AutoMate_Integration::init();
     if ( class_exists( 'SA_WhatsApp_Magic_Link' ) ) SA_WhatsApp_Magic_Link::init();
     if ( class_exists( 'SA_WhatsApp_Registration' ) ) SA_WhatsApp_Registration::init();
@@ -121,6 +127,12 @@ add_action( 'plugins_loaded', function() {
 add_action( 'sa_refresh_customer_prefs', function() {
     if ( class_exists( 'SA_WhatsApp_Inbox' ) ) {
         SA_WhatsApp_Inbox::purge_old_records();
+    }
+    if ( class_exists( 'SA_WhatsApp_Outbox' ) ) {
+        SA_WhatsApp_Outbox::purge_old_records();
+    }
+    if ( class_exists( 'SA_Agent_Store' ) ) {
+        SA_Agent_Store::purge_old_records();
     }
     if ( class_exists( 'SA_QTM_Database' ) ) {
         SA_QTM_Database::purge_expired_suggestion_sessions();

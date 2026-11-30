@@ -18,9 +18,16 @@ class SA_WhatsApp_Settings {
             'bot_name'       => 'مساعد المتجر',
             'memory_minutes' => 15,
             'reply_mode'     => 'single_link',
-            'whatsapp_number'       => '',
-            'strict_sender_phone'   => 0,
-            'inbox_retention_days'  => 14,
+            'whatsapp_number'            => '',
+            'strict_sender_phone'        => 0,
+            'inbox_retention_days'       => 14,
+            'meta_webhook_enabled'       => 1,
+            'meta_delivery_mode'         => 'auto_api',
+            'hybrid_day_start'           => '09:00',
+            'hybrid_day_end'             => '21:00',
+            'meta_send_product_cards'    => 1,
+            'meta_phone_echo_cooldown_min' => 15,
+            'agent_core_enabled'         => 1,
             'link_request_message'  => 'لربط حسابك بالواتساب، أرسل رقم جوالك المسجل في المتجر (مثال: 777123456).
 
 🔒 يُستخدم فقط لإنشاء رابط دخول مؤقت لمدة 10 دقائق.',
@@ -82,7 +89,7 @@ class SA_WhatsApp_Settings {
         $base           = wp_parse_args( $old, $defaults );
         $out            = $defaults;
 
-        foreach ( [ 'enabled', 'integration_enabled', 'memory_sync_enabled', 'knowledge_enabled', 'strict_sender_phone' ] as $bool_key ) {
+        foreach ( [ 'enabled', 'integration_enabled', 'memory_sync_enabled', 'knowledge_enabled', 'strict_sender_phone', 'meta_webhook_enabled', 'meta_send_product_cards', 'agent_core_enabled' ] as $bool_key ) {
             if ( $is_form_submit ) {
                 $out[ $bool_key ] = ! empty( $input[ $bool_key ] ) ? 1 : 0;
             } elseif ( array_key_exists( $bool_key, $input ) ) {
@@ -91,6 +98,16 @@ class SA_WhatsApp_Settings {
                 $out[ $bool_key ] = ! empty( $base[ $bool_key ] ) ? 1 : 0;
             }
         }
+
+        $valid_delivery = [ 'auto_api', 'draft_only', 'schedule_hybrid' ];
+        $cand_delivery  = sanitize_key( (string) ( $input['meta_delivery_mode'] ?? $base['meta_delivery_mode'] ) );
+        $out['meta_delivery_mode'] = in_array( $cand_delivery, $valid_delivery, true ) ? $cand_delivery : 'auto_api';
+
+        foreach ( [ 'hybrid_day_start', 'hybrid_day_end' ] as $time_key ) {
+            $cand_t = trim( (string) ( $input[ $time_key ] ?? $base[ $time_key ] ) );
+            $out[ $time_key ] = preg_match( '/^([01][0-9]|2[0-3]):[0-5][0-9]$/', $cand_t ) ? $cand_t : $defaults[ $time_key ];
+        }
+        $out['meta_phone_echo_cooldown_min'] = max( 1, min( 120, absint( $input['meta_phone_echo_cooldown_min'] ?? $base['meta_phone_echo_cooldown_min'] ) ) );
 
         $out['bot_name']             = sanitize_text_field( $input['bot_name'] ?? $base['bot_name'] );
         $out['memory_minutes']       = max( 0, min( 1440, absint( $input['memory_minutes'] ?? $base['memory_minutes'] ) ) );
@@ -153,6 +170,37 @@ class SA_WhatsApp_Settings {
         }
 
         return $out;
+    }
+
+    /**
+     * Resolve effective outbound delivery mode ('auto_api' vs 'draft_only') honoring scheduled day/night hybrid windows.
+     */
+    public static function resolve_effective_delivery_mode( $config = null, $now_ts = null ) {
+        $cfg  = is_array( $config ) ? $config : self::get_config();
+        $mode = sanitize_key( (string) ( $cfg['meta_delivery_mode'] ?? 'auto_api' ) );
+        if ( 'draft_only' === $mode ) {
+            return 'draft_only';
+        }
+        if ( 'schedule_hybrid' !== $mode ) {
+            return 'auto_api';
+        }
+
+        $start = (string) ( $cfg['hybrid_day_start'] ?? '09:00' );
+        $end   = (string) ( $cfg['hybrid_day_end'] ?? '21:00' );
+        $ts    = null !== $now_ts ? (int) $now_ts : time();
+
+        if ( function_exists( 'wp_timezone' ) ) {
+            $dt = new DateTimeImmutable( '@' . $ts );
+            $hm = $dt->setTimezone( wp_timezone() )->format( 'H:i' );
+        } else {
+            $hm = gmdate( 'H:i', $ts );
+        }
+
+        $in_day_window = ( $start <= $end )
+            ? ( $hm >= $start && $hm < $end )
+            : ( $hm >= $start || $hm < $end );
+
+        return $in_day_window ? 'draft_only' : 'auto_api';
     }
 
     private static function handle_automate_admin_actions() {
@@ -294,6 +342,37 @@ class SA_WhatsApp_Settings {
                         <label style="display:inline-block; margin-top:10px; padding:8px; border:1px solid #ccd0d4; border-radius:4px;">
                             <input type="checkbox" name="<?php echo esc_attr( self::OPTION ); ?>[generate_new_key]" value="1"> توليد مفتاح جديد
                         </label>
+                    </td></tr>
+                </table>
+
+                <h2 class="title">5. بوابة Meta WhatsApp Cloud API والتسليم الهجين</h2>
+                <p class="description">تحكم من الإضافة مباشرة في تشغيل البوابة المباشرة، وإرسال بطاقات المنتجات بالصور والأزرار، والتبديل بين الإرسال التلقائي عبر API والمسودة المجانية للرد من الهاتف.</p>
+                <table class="form-table">
+                    <tr><th>تفعيل بوابة Meta Cloud API المباشرة</th><td>
+                        <label><input type="checkbox" name="<?php echo esc_attr( self::OPTION ); ?>[meta_webhook_enabled]" value="1" <?php checked($c['meta_webhook_enabled'] ?? 1, 1); ?>> السماح بالرد عبر نقطة Webhook المباشرة (مستقل عن AutoMate)</label>
+                    </td></tr>
+                    <tr><th>وضع التسليم والرد</th><td>
+                        <select name="<?php echo esc_attr( self::OPTION ); ?>[meta_delivery_mode]">
+                            <option value="auto_api" <?php selected($c['meta_delivery_mode'] ?? 'auto_api', 'auto_api'); ?>>آلي فوري عبر API (مدفوع/فوري 24 ساعة مع بطاقات وصور وأزرار)</option>
+                            <option value="draft_only" <?php selected($c['meta_delivery_mode'] ?? 'auto_api', 'draft_only'); ?>>مسودة مجانية فقط (تُجهز في Outbox للنسخ والرد من هاتفك)</option>
+                            <option value="schedule_hybrid" <?php selected($c['meta_delivery_mode'] ?? 'auto_api', 'schedule_hybrid'); ?>>هجين مجدول (مسودة مجانية نهاراً + إرسال آلي ليلاً وخارج الدوام)</option>
+                        </select>
+                        <p class="description">في الوضع الهجين أو المسودة، يلتقط النظام صدى ردك من الهاتف (<code>smb_message_echoes</code>) ليغلق المسودة تلقائياً.</p>
+                    </td></tr>
+                    <tr><th>ساعات الدوام للوضع الهجين</th><td>
+                        من <input type="time" name="<?php echo esc_attr( self::OPTION ); ?>[hybrid_day_start]" value="<?php echo esc_attr($c['hybrid_day_start'] ?? '09:00'); ?>">
+                        إلى <input type="time" name="<?php echo esc_attr( self::OPTION ); ?>[hybrid_day_end]" value="<?php echo esc_attr($c['hybrid_day_end'] ?? '21:00'); ?>">
+                        <p class="description">بتوقيت الموقع المحدد في إعدادات ووردبريس: داخل هذه الساعات تُحفظ الردود كمسودة مجانية، وخارجها تُرسل آلياً عبر API.</p>
+                    </td></tr>
+                    <tr><th>إرسال بطاقات المنتجات بالصور والأزرار</th><td>
+                        <label><input type="checkbox" name="<?php echo esc_attr( self::OPTION ); ?>[meta_send_product_cards]" value="1" <?php checked($c['meta_send_product_cards'] ?? 1, 1); ?>> إرسال بطاقة صورة + سعر + زر عرض المنتج عبر Cloud API عند توفر منتجات</label>
+                    </td></tr>
+                    <tr><th>مهلة التوقف بعد ردك من الهاتف (دقائق)</th><td>
+                        <input type="number" min="1" max="120" name="<?php echo esc_attr( self::OPTION ); ?>[meta_phone_echo_cooldown_min]" value="<?php echo esc_attr($c['meta_phone_echo_cooldown_min'] ?? 15); ?>" style="width:90px"> دقيقة
+                        <p class="description">عندما ترد على العميل من تطبيق واتساب للأعمال على هاتفك، تتحول ردود الوكيل لنفس العميل إلى مسودة لمدة هذه الدقائق كي لا يقاطعك.</p>
+                    </td></tr>
+                    <tr><th>تفعيل نواة الوكيل الهجين (Agent Core)</th><td>
+                        <label><input type="checkbox" name="<?php echo esc_attr( self::OPTION ); ?>[agent_core_enabled]" value="1" <?php checked($c['agent_core_enabled'] ?? 1, 1); ?>> استخدام Core_Gemini لتوجيه النوايا المعقدة ومقارنة المنتجات مع المسار الاحتياطي المحلي</label>
                     </td></tr>
                 </table>
 

@@ -71,6 +71,14 @@
         } catch(e) { return ''; }
     }
 
+    function safeImageURL(value) {
+        try {
+            var url = new URL(String(value || ''), window.location.origin);
+            var okProto = url.protocol === 'https:' || (url.protocol === 'http:' && window.location.protocol !== 'https:');
+            return okProto ? url.href : '';
+        } catch(e) { return ''; }
+    }
+
     function setPos(x, y) {
         var w = toggle.offsetWidth || 60, h = toggle.offsetHeight || 60;
         x = Math.max(4, Math.min(x, window.innerWidth - w - 4));
@@ -205,20 +213,28 @@
             mediaTarget = link;
         }
 
-        var imageURL = safeURL(item.image);
+        var imageURL = safeImageURL(item.image);
+        function createMediaFallback() {
+            var placeholderMedia = document.createElement('div');
+            placeholderMedia.className = 'sa-card-media-fallback';
+            placeholderMedia.setAttribute('aria-hidden', 'true');
+            placeholderMedia.textContent = isCategory ? '📂' : '🛍️';
+            return placeholderMedia;
+        }
         if (imageURL) {
             var img = document.createElement('img');
             img.src = imageURL;
             img.loading = 'lazy';
             img.alt = itemTitle;
             img.decoding = 'async';
+            img.addEventListener('error', function(){
+                if (img.parentNode) {
+                    img.parentNode.replaceChild(createMediaFallback(), img);
+                }
+            });
             mediaTarget.appendChild(img);
-        } else if (isCategory) {
-            var placeholderMedia = document.createElement('div');
-            placeholderMedia.className = 'sa-card-media-fallback';
-            placeholderMedia.setAttribute('aria-hidden', 'true');
-            placeholderMedia.textContent = '📂';
-            mediaTarget.appendChild(placeholderMedia);
+        } else {
+            mediaTarget.appendChild(createMediaFallback());
         }
 
         var info = document.createElement('div');
