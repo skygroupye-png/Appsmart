@@ -24,6 +24,7 @@ $mba_files = [
     'core/class-project-type-settings.php',
     'core/class-customer-service-settings.php',
     'core/class-whatsapp-settings.php',
+    'core/class-whatsapp-outbox-admin.php',
     'core/class-security.php',
     'core/class-diagnostic-logger.php',
     'core/class-gemini.php',
@@ -35,6 +36,7 @@ $mba_files = [
     'services/class-whatsapp-card-builder.php',
     'services/class-agent-store.php',
     'services/class-agent-core.php',
+    'services/class-agent-commerce-tools.php',
     'services/class-taxonomy-tree-resolver.php',
     'services/class-category-intent-service.php',
     'services/class-whatsapp-reply.php',
@@ -83,11 +85,17 @@ function sa_smart_advisor_activate() {
     if ( ! wp_next_scheduled( 'sa_refresh_customer_prefs' ) ) {
         wp_schedule_event( time(), 'hourly', 'sa_refresh_customer_prefs' );
     }
+    if ( class_exists( 'SA_Meta_WhatsApp_Webhook' ) && ! wp_next_scheduled( SA_Meta_WhatsApp_Webhook::CRON_HOOK ) ) {
+        wp_schedule_event( time() + 120, 'sa_every_two_minutes', SA_Meta_WhatsApp_Webhook::CRON_HOOK );
+    }
 }
 register_activation_hook( __FILE__, 'sa_smart_advisor_activate' );
 
 function sa_smart_advisor_deactivate() {
     wp_clear_scheduled_hook( 'sa_refresh_customer_prefs' );
+    if ( class_exists( 'SA_Meta_WhatsApp_Webhook' ) ) {
+        wp_clear_scheduled_hook( SA_Meta_WhatsApp_Webhook::CRON_HOOK );
+    }
 }
 register_deactivation_hook( __FILE__, 'sa_smart_advisor_deactivate' );
 
@@ -112,10 +120,12 @@ add_action( 'plugins_loaded', function() {
     if ( class_exists( 'SA_Project_Type_Settings' ) ) SA_Project_Type_Settings::init();
     if ( class_exists( 'SA_Customer_Service_Settings' ) ) SA_Customer_Service_Settings::init();
     if ( class_exists( 'SA_WhatsApp_Settings' ) ) SA_WhatsApp_Settings::init();
+    if ( class_exists( 'SA_WhatsApp_Outbox_Admin' ) ) SA_WhatsApp_Outbox_Admin::init();
     if ( class_exists( 'SA_Meta_WhatsApp_Webhook' ) ) SA_Meta_WhatsApp_Webhook::init();
     if ( class_exists( 'SA_AutoMate_Integration' ) ) SA_AutoMate_Integration::init();
     if ( class_exists( 'SA_WhatsApp_Magic_Link' ) ) SA_WhatsApp_Magic_Link::init();
     if ( class_exists( 'SA_WhatsApp_Registration' ) ) SA_WhatsApp_Registration::init();
+    if ( class_exists( 'SA_Agent_Commerce_Tools' ) ) SA_Agent_Commerce_Tools::init();
     if ( class_exists( 'SA_Advisor_Skills' ) ) SA_Advisor_Skills::init();
     if ( class_exists( 'SA_QTM_WooCommerce_Reader' ) ) SA_QTM_WooCommerce_Reader::init();
     if ( class_exists( 'Core_Chat_Controller' ) ) Core_Chat_Controller::init();

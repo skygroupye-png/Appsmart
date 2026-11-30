@@ -105,6 +105,68 @@ class SA_QTM_Simulator {
             $reply_text = (string) ( $analysis['reply_text'] ?? '' );
         }
 
+        // Sandbox preview of Hybrid Agent Core routing (pure read-only planning)
+        $agent_plan = null;
+        if ( class_exists( 'SA_Agent_Core' ) ) {
+            $agent_plan = SA_Agent_Core::plan_turn( [
+                'message'            => $message,
+                'sender_hash'        => '',
+                'history'            => $history,
+                'active_context'     => [ 'type' => $type_slug ],
+                'known_context'      => $known_out,
+                'conversation_state' => $conv_state,
+                'allow_llm'          => ! empty( $input['allow_llm'] ),
+                'is_group'           => ! empty( $input['is_group'] ),
+            ] );
+
+            if ( in_array( $agent_plan['intent'] ?? '', [ 'compare_products', 'cart_add', 'order_lookup' ], true ) ) {
+                if ( 'compare_products' === $agent_plan['intent'] && empty( $sim_products ) && ! empty( $known_context['wc_context']['products'] ) ) {
+                    $sim_products = array_slice( (array) $known_context['wc_context']['products'], 0, 3 );
+                }
+                if ( 'compare_products' === $agent_plan['intent'] && ! empty( $sim_products ) && method_exists( 'SA_Agent_Core', 'build_product_comparison_reply' ) ) {
+                    $cmp_reply = SA_Agent_Core::build_product_comparison_reply( $sim_products );
+                    if ( '' !== $cmp_reply ) {
+                        $reply_text = $cmp_reply;
+                    }
+                } elseif ( 'cart_add' === $agent_plan['intent'] ) {
+                    $warnings[] = 'عملية السلة محمية بـ Permission Guard وتطلب موافقة العميل الصريحة قبل التنفيذ الفعلي.';
+                } elseif ( 'order_lookup' === $agent_plan['intent'] ) {
+                    $warnings[] = 'استعلام الطلبات يتطلب توثيق ملكية رقم الهاتف ويُحظر في المجموعات.';
+                }
+            } elseif ( '' === trim( $reply_text ) && ! empty( $agent_plan['safe_reply'] ) ) {
+                $reply_text = (string) $agent_plan['safe_reply'];
+            }
+        }
+
+        // Preview how Meta Cloud API vs Free Manual Phone mode formats cards & text
+        $wa_cfg         = class_exists( 'SA_WhatsApp_Settings' ) ? SA_WhatsApp_Settings::get_config() : [];
+        $effective_mode = class_exists( 'SA_WhatsApp_Settings' ) ? SA_WhatsApp_Settings::resolve_effective_delivery_mode( $wa_cfg ) : 'auto_api';
+        $cloud_messages = [];
+        $manual_text    = $reply_text;
+        if ( class_exists( 'SA_WhatsApp_Card_Builder' ) ) {
+            $cloud_messages = SA_WhatsApp_Card_Builder::build_cloud_api_messages( '967777000000', $reply_text, [
+                'products' => $sim_products,
+            ], [
+                'store_name'         => function_exists( 'get_bloginfo' ) ? (string) get_bloginfo( 'name' ) : 'المتجر',
+                'send_product_cards' => array_key_exists( 'meta_send_product_cards', $wa_cfg ) ? ! empty( $wa_cfg['meta_send_product_cards'] ) : true,
+            ] );
+            $manual_text = SA_WhatsApp_Card_Builder::format_for_manual_app( $reply_text, null, $sim_products, null );
+        }
+        $cards_count = 0;
+        foreach ( $cloud_messages as $cm ) {
+            if ( in_array( (string) ( $cm['type'] ?? '' ), [ 'interactive', 'image' ], true ) ) {
+                $cards_count++;
+            }
+        }
+
+        $whatsapp_preview = [
+            'effective_delivery_mode' => $effective_mode,
+            'cards_count'             => $cards_count,
+            'products'                => array_slice( $sim_products, 0, 3 ),
+            'manual_text'             => $manual_text,
+            'cloud_messages'          => $cloud_messages,
+        ];
+
         $next_state = is_array( $analysis['conversation_state'] ?? null ) ? $analysis['conversation_state'] : $conv_state;
         $next_state['sim_type'] = $type_slug;
 
@@ -117,6 +179,8 @@ class SA_QTM_Simulator {
             'updated_answers'    => $known_out,
             'active_type'        => $type_slug,
             'conversation_state' => $next_state,
+            'agent_core'         => $agent_plan,
+            'whatsapp_preview'   => $whatsapp_preview,
             'diagnostics'        => [
                 'detected_intent'    => (string) ( $analysis['intent'] ?? $action ),
                 'selected_template'  => $type_slug,
@@ -131,6 +195,12 @@ class SA_QTM_Simulator {
                 'used_wc_categories' => $used_cats,
                 'used_attributes'    => array_values( array_unique( $used_attrs ) ),
                 'simulated_products' => $sim_products,
+                'agent_core'         => $agent_plan,
+                'whatsapp_preview'   => [
+                    'effective_delivery_mode' => $effective_mode,
+                    'cards_count'             => $cards_count,
+                    'manual_text'             => $manual_text,
+                ],
                 'warnings'           => $warnings,
             ],
         ];

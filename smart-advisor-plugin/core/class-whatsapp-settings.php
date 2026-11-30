@@ -250,12 +250,16 @@ class SA_WhatsApp_Settings {
         if ( ! current_user_can( 'manage_options' ) ) return;
 
         $active_tab = isset( $_GET['tab'] ) ? sanitize_key( (string) wp_unslash( $_GET['tab'] ) ) : 'settings';
-        if ( ! in_array( $active_tab, [ 'settings', 'automate_dashboard' ], true ) ) {
+        if ( ! in_array( $active_tab, [ 'settings', 'outbox_agent', 'automate_dashboard' ], true ) ) {
             $active_tab = 'settings';
         }
         $automate_notice = self::handle_automate_admin_actions();
         if ( null !== $automate_notice ) {
             $active_tab = 'automate_dashboard';
+        }
+        $outbox_notice = class_exists( 'SA_WhatsApp_Outbox_Admin' ) ? SA_WhatsApp_Outbox_Admin::handle_actions() : null;
+        if ( null !== $outbox_notice ) {
+            $active_tab = 'outbox_agent';
         }
 
         $c = self::get_config();
@@ -265,13 +269,22 @@ class SA_WhatsApp_Settings {
         if ( $new_key_msg ) delete_user_meta( get_current_user_id(), 'sa_wa_new_key_reveal' );
         ?>
         <div class="wrap" dir="rtl">
-            <h1>📱 إعدادات الربط مع الواتساب و AutoMate AI</h1>
+            <h1>📱 إعدادات الربط مع الواتساب والوكيل الذكي</h1>
             <h2 class="nav-tab-wrapper" style="margin-bottom:16px;">
                 <a href="<?php echo esc_url( admin_url( 'admin.php?page=sa-whatsapp&tab=settings' ) ); ?>" class="nav-tab <?php echo 'settings' === $active_tab ? 'nav-tab-active' : ''; ?>">إعدادات الربط العامة</a>
+                <a href="<?php echo esc_url( admin_url( 'admin.php?page=sa-whatsapp&tab=outbox_agent' ) ); ?>" class="nav-tab <?php echo 'outbox_agent' === $active_tab ? 'nav-tab-active' : ''; ?>">📬 مركز الردود والوكيل (Outbox & Agent)</a>
                 <a href="<?php echo esc_url( admin_url( 'admin.php?page=sa-whatsapp&tab=automate_dashboard' ) ); ?>" class="nav-tab <?php echo 'automate_dashboard' === $active_tab ? 'nav-tab-active' : ''; ?>">📊 لوحة AutoMate AI (القواعد والجودة)</a>
             </h2>
 
-            <?php if ( 'automate_dashboard' === $active_tab ) : ?>
+            <?php if ( 'outbox_agent' === $active_tab ) : ?>
+                <?php
+                if ( class_exists( 'SA_WhatsApp_Outbox_Admin' ) ) {
+                    SA_WhatsApp_Outbox_Admin::render_tab( $outbox_notice );
+                } else {
+                    echo '<div class="notice notice-error"><p>تعذر تحميل وحدة Outbox & Agent.</p></div>';
+                }
+                ?>
+            <?php elseif ( 'automate_dashboard' === $active_tab ) : ?>
                 <?php self::render_automate_dashboard( $automate_notice ); ?>
             <?php else : ?>
             <?php

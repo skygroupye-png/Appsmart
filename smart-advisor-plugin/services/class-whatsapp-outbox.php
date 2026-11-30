@@ -354,6 +354,78 @@ class SA_WhatsApp_Outbox {
     }
 
     /**
+     * Requeue a FAILED or QUEUED Outbox row for immediate retry (also lifts exhausted max_attempts by +1 for manual retries).
+     */
+    public static function requeue_failed( $outbox_id ) {
+        $outbox_id = absint( $outbox_id );
+        if ( ! $outbox_id ) {
+            return false;
+        }
+        $row = self::get_by_id( $outbox_id );
+        if ( ! $row ) {
+            return false;
+        }
+        $cur = (string) ( $row['status'] ?? '' );
+        if ( ! in_array( $cur, [ self::STATUS_FAILED, self::STATUS_QUEUED ], true ) ) {
+            return false;
+        }
+        global $wpdb;
+        $table = $wpdb->prefix . self::TABLE_OUTBOX;
+        $now   = gmdate( 'Y-m-d H:i:s', time() );
+        $attempts     = (int) ( $row['attempt_count'] ?? 0 );
+        $max_attempts = max( 1, (int) ( $row['max_attempts'] ?? 3 ) );
+        $new_max      = ( $attempts >= $max_attempts ) ? ( $attempts + 1 ) : $max_attempts;
+
+        $updated = $wpdb->query( $wpdb->prepare(
+            "UPDATE {$table}
+             SET status = %s,
+                 max_attempts = %d,
+                 next_attempt_at = %s,
+                 owner_token = NULL,
+                 updated_at = %s
+             WHERE id = %d
+               AND status IN (%s, %s)",
+            self::STATUS_QUEUED,
+            $new_max,
+            $now,
+            $now,
+            $outbox_id,
+            self::STATUS_FAILED,
+            self::STATUS_QUEUED
+        ) );
+        return 1 === (int) $updated;
+    }
+
+    /**
+     * Manually close/cancel an open DRAFT_READY, QUEUED, or FAILED row (e.g., merchant answered from phone).
+     */
+    public static function cancel_row( $outbox_id ) {
+        $outbox_id = absint( $outbox_id );
+        if ( ! $outbox_id ) {
+            return false;
+        }
+        global $wpdb;
+        $table = $wpdb->prefix . self::TABLE_OUTBOX;
+        $now   = gmdate( 'Y-m-d H:i:s', time() );
+        $updated = $wpdb->query( $wpdb->prepare(
+            "UPDATE {$table}
+             SET status = %s,
+                 owner_token = NULL,
+                 next_attempt_at = NULL,
+                 updated_at = %s
+             WHERE id = %d
+               AND status IN (%s, %s, %s)",
+            self::STATUS_CANCELLED,
+            $now,
+            $outbox_id,
+            self::STATUS_DRAFT_READY,
+            self::STATUS_QUEUED,
+            self::STATUS_FAILED
+        ) );
+        return 1 === (int) $updated;
+    }
+
+    /**
      * Apply Meta Graph status webhook progression (sent -> delivered -> read / failed) using outbound_wamid.
      * Progression is monotonic so delayed older webhooks cannot downgrade DELIVERED/READ.
      */

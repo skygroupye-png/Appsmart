@@ -223,12 +223,13 @@ class SA_QTM_Admin {
                 </table>
             </section>
 
-            <!-- 5. Template Simulator -->
+            <!-- 5. Template & Unified Agent Simulator -->
             <section class="sa-qtm-panel" data-panel="simulator">
-                <h2>محاكي اختبار القوالب (بدون تعديل سلة أو طلبات حقيقية)</h2>
+                <h2>المحاكي الموحد للقوالب ونواة الوكيل وبطاقات الواتساب (معزول تماماً)</h2>
                 <div class="sa-qtm-sim-controls">
-                    <textarea id="sa-qtm-sim-input" rows="2" placeholder="اكتب رسالة عميل (مثال: بشرتي دهنية وأعاني من آثار الحبوب، عندكم واقي شمس؟)"></textarea>
+                    <textarea id="sa-qtm-sim-input" rows="2" placeholder="اكتب رسالة عميل (مثال: قارن بين سماعة برو وسماعة ميني أو ابحث عن كريم للبشرة الدهنية)"></textarea>
                     <div>
+                        <label style="margin-left:10px; font-size:13px;"><input type="checkbox" id="sa-qtm-sim-llm"> تفعيل التوجيه بالذكاء الاصطناعي (Core_Gemini)</label>
                         <button type="button" class="button button-primary" id="sa-qtm-sim-send-btn">تشغيل المحاكاة</button>
                         <button type="button" class="button" id="sa-qtm-sim-reset-btn">تصفير الجلسة</button>
                     </div>
@@ -237,6 +238,7 @@ class SA_QTM_Admin {
                     <div id="sa-qtm-sim-chat" class="sa-qtm-sim-box"></div>
                     <div id="sa-qtm-sim-diag" class="sa-qtm-sim-box" dir="ltr"></div>
                 </div>
+                <div id="sa-qtm-sim-wa-preview" class="sa-qtm-card" style="margin-top:14px;" hidden></div>
             </section>
 
             <!-- 6. Import/Export & Engine Settings -->

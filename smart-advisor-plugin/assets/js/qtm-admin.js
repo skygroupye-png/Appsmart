@@ -700,12 +700,14 @@
             if (!msg) return;
             $('#sa-qtm-sim-input').value = '';
             state.simHistory.push({ role: 'user', text: msg });
+            var allowLlmEl = $('#sa-qtm-sim-llm');
             api('admin/simulator', {
                 method: 'POST',
                 body: JSON.stringify({
                     session_id: state.simSessionId,
                     message: msg,
-                    known_answers: state.simAnswers
+                    known_answers: state.simAnswers,
+                    allow_llm: allowLlmEl ? !!allowLlmEl.checked : false
                 })
             }).then(function (res) {
                 var sim = res.simulation || {};
@@ -716,6 +718,33 @@
                         '<strong>' + (m.role === 'user' ? 'العميل:' : 'المستشار:') + '</strong> ' + esc(m.text) + '</div>';
                 }).join('');
                 $('#sa-qtm-sim-diag').innerHTML = '<pre>' + esc(JSON.stringify(sim.diagnostics || sim, null, 2)) + '</pre>';
+
+                var previewBox = $('#sa-qtm-sim-wa-preview');
+                if (previewBox && sim.whatsapp_preview) {
+                    var wpPrev = sim.whatsapp_preview;
+                    var agentInfo = sim.agent_core || {};
+                    var html = '<h3>معاينة الوكيل الهجين وبطاقات الواتساب</h3>' +
+                        '<p><strong>النية:</strong> <code>' + esc(agentInfo.intent || '-') + '</code> | ' +
+                        '<strong>الأداة:</strong> <code>' + esc(agentInfo.tool || '-') + '</code> | ' +
+                        '<strong>المحرك:</strong> <code>' + esc(agentInfo.engine_used || '-') + '</code> | ' +
+                        '<strong>بطاقات Cloud API:</strong> ' + esc(String(wpPrev.cards_count || 0)) + '</p>';
+                    if (Array.isArray(wpPrev.products) && wpPrev.products.length) {
+                        html += '<div style="display:flex; gap:10px; flex-wrap:wrap; margin:10px 0;">' + wpPrev.products.map(function (p) {
+                            var imgTag = p.image ? ('<img src="' + esc(p.image) + '" alt="" style="width:52px;height:52px;object-fit:cover;border-radius:4px;">') : '';
+                            return '<div style="display:flex;gap:8px;align-items:center;border:1px solid #dcdcde;padding:8px;border-radius:6px;background:#fff;max-width:260px;">' +
+                                imgTag +
+                                '<div style="font-size:12px;"><strong>' + esc(p.name || p.title || '') + '</strong>' +
+                                (p.price_formatted || p.price ? '<div>' + esc(String(p.price_formatted || p.price)) + '</div>' : '') +
+                                '</div></div>';
+                        }).join('') + '</div>';
+                    }
+                    if (wpPrev.manual_text) {
+                        html += '<p><strong>النص النظيف للوضع المجاني (Output Guard):</strong></p>' +
+                            '<pre style="white-space:pre-wrap;background:#f6f7f7;padding:10px;border-radius:4px;">' + esc(wpPrev.manual_text) + '</pre>';
+                    }
+                    previewBox.innerHTML = html;
+                    previewBox.hidden = false;
+                }
             }).catch(function (err) { showNotice(err.message, true); });
         });
 
@@ -725,6 +754,11 @@
             state.simAnswers = {};
             $('#sa-qtm-sim-chat').innerHTML = '';
             $('#sa-qtm-sim-diag').innerHTML = '';
+            var previewBox = $('#sa-qtm-sim-wa-preview');
+            if (previewBox) {
+                previewBox.innerHTML = '';
+                previewBox.hidden = true;
+            }
         });
 
         $('#sa-qtm-export-all-btn').addEventListener('click', function () {

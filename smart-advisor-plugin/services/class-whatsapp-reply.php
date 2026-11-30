@@ -720,6 +720,7 @@ class SA_WhatsApp_Reply {
                         $handled_pending = apply_filters( 'sa_agent_handle_pending_decision', null, $guard_plan, $request, [
                             'sender'      => $sender,
                             'sender_hash' => $identity['sender_hash'],
+                            'is_group'    => ! empty( $identity['is_group'] ),
                             'config'      => $config,
                             'trace_id'    => $trace_id,
                         ] );
@@ -1043,6 +1044,7 @@ class SA_WhatsApp_Reply {
                     $sensitive_res = apply_filters( 'sa_agent_handle_sensitive_tool', null, $agent_plan, $request, [
                         'sender'             => $sender,
                         'sender_hash'        => $identity['sender_hash'] ?? '',
+                        'is_group'           => ! empty( $identity['is_group'] ),
                         'active_context'     => $active_context,
                         'conversation_state' => $conversation_state,
                         'config'             => $config,

@@ -16,8 +16,91 @@ class SA_Meta_WhatsApp_Webhook {
     const REST_NAMESPACE = 'smart-advisor/v1';
     const REST_ROUTE     = '/meta-whatsapp/webhook';
 
+    const CRON_HOOK      = 'sa_meta_outbox_retry_cron';
+
     public static function init() {
         add_action( 'rest_api_init', [ __CLASS__, 'register_routes' ] );
+        add_filter( 'cron_schedules', [ __CLASS__, 'register_cron_schedule' ] );
+        add_action( self::CRON_HOOK, [ __CLASS__, 'cron_dispatch_due_outbox' ] );
+        if ( function_exists( 'wp_next_scheduled' ) && function_exists( 'wp_schedule_event' ) && ! wp_next_scheduled( self::CRON_HOOK ) ) {
+            wp_schedule_event( time() + 120, 'sa_every_two_minutes', self::CRON_HOOK );
+        }
+    }
+
+    public static function register_cron_schedule( $schedules ) {
+        if ( ! is_array( $schedules ) ) {
+            $schedules = [];
+        }
+        if ( ! isset( $schedules['sa_every_two_minutes'] ) ) {
+            $schedules['sa_every_two_minutes'] = [
+                'interval' => 120,
+                'display'  => 'Every 2 Minutes (Smart Advisor Outbox)',
+            ];
+        }
+        return $schedules;
+    }
+
+    public static function cron_dispatch_due_outbox() {
+        return self::dispatch_due_outbox( 15 );
+    }
+
+    /**
+     * Process due QUEUED and retry-eligible FAILED rows from Outbox safely.
+     */
+    public static function dispatch_due_outbox( $limit = 15 ) {
+        if ( ! self::is_webhook_enabled() ) {
+            return [
+                'skipped'        => true,
+                'reason'         => 'webhook_disabled',
+                'dispatched'     => 0,
+                'sent'           => 0,
+                'failed'         => 0,
+                'paused_by_echo' => 0,
+            ];
+        }
+        if ( ! class_exists( 'SA_WhatsApp_Outbox' ) ) {
+            return [
+                'skipped'        => true,
+                'reason'         => 'outbox_unavailable',
+                'dispatched'     => 0,
+                'sent'           => 0,
+                'failed'         => 0,
+                'paused_by_echo' => 0,
+            ];
+        }
+
+        $rows           = SA_WhatsApp_Outbox::get_due_queued( $limit );
+        $dispatched     = 0;
+        $sent           = 0;
+        $failed         = 0;
+        $paused_by_echo = 0;
+
+        foreach ( $rows as $row ) {
+            $id        = absint( $row['id'] ?? 0 );
+            $recipient = (string) ( $row['recipient_phone'] ?? '' );
+            if ( ! $id ) {
+                continue;
+            }
+            if ( '' !== $recipient && SA_WhatsApp_Outbox::is_phone_echo_active( $recipient ) ) {
+                $paused_by_echo++;
+                continue;
+            }
+            $dispatched++;
+            $res = self::dispatch_outbox_row( $id );
+            if ( ! empty( $res['ok'] ) ) {
+                $sent++;
+            } else {
+                $failed++;
+            }
+        }
+
+        return [
+            'skipped'        => false,
+            'dispatched'     => $dispatched,
+            'sent'           => $sent,
+            'failed'         => $failed,
+            'paused_by_echo' => $paused_by_echo,
+        ];
     }
 
     public static function register_routes() {
@@ -448,12 +531,14 @@ class SA_Meta_WhatsApp_Webhook {
             return $res;
         }
 
+        $attempt = max( 1, (int) ( $row['attempt_count'] ?? 1 ) );
+        $backoff = min( 900, 60 * (int) pow( 2, min( 4, $attempt - 1 ) ) );
         SA_WhatsApp_Outbox::mark_failed(
             (int) $row['id'],
             $owner_token,
             (string) ( $res['error'] ?? 'Graph API send failed' ),
             isset( $res['http_status'] ) ? (int) $res['http_status'] : null,
-            60
+            $backoff
         );
         return $res;
     }
