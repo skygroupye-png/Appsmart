@@ -1,18 +1,19 @@
 <?php
 /**
- * Unified Test Runner for Smart Advisor 7.0.0 (Phases 1 - 6).
+ * Unified Test Runner for Smart Advisor 7.0.0 (Phases 1 - 7).
  *
  * Usage on any PHP 7.4+ host:
  *   php tests/run-all-7.0.0-tests.php
  */
 
 $suites = [
-    'Phase 1 (Outbox & Agent Store)'          => __DIR__ . '/test-7.0.0-phase1-outbox-and-store.php',
-    'Phase 2 (Webhook, Cards & Hybrid Mode)'  => __DIR__ . '/test-7.0.0-phase2-webhook-cards-hybrid.php',
-    'Phase 3 (Hybrid Agent Core)'             => __DIR__ . '/test-7.0.0-phase3-agent-core.php',
-    'Phase 4 (Commerce Tools & Guards)'       => __DIR__ . '/test-7.0.0-phase4-commerce-tools.php',
-    'Phase 5 (Dashboard, Retry & Simulator)'  => __DIR__ . '/test-7.0.0-phase5-dashboard-and-retry.php',
-    'Phase 6 (Audit Regressions & Arabic NLU)'=> __DIR__ . '/test-7.0.0-phase6-audit-regressions.php',
+    'Phase 1 (Outbox & Agent Store)'               => __DIR__ . '/test-7.0.0-phase1-outbox-and-store.php',
+    'Phase 2 (Webhook, Cards & Hybrid Mode)'       => __DIR__ . '/test-7.0.0-phase2-webhook-cards-hybrid.php',
+    'Phase 3 (Hybrid Agent Core)'                  => __DIR__ . '/test-7.0.0-phase3-agent-core.php',
+    'Phase 4 (Commerce Tools & Guards)'            => __DIR__ . '/test-7.0.0-phase4-commerce-tools.php',
+    'Phase 5 (Dashboard, Retry & Simulator)'       => __DIR__ . '/test-7.0.0-phase5-dashboard-and-retry.php',
+    'Phase 6 (Audit Regressions & Arabic NLU)'     => __DIR__ . '/test-7.0.0-phase6-audit-regressions.php',
+    'Phase 7 (Meta Settings, AES-256-GCM & Env)'   => __DIR__ . '/test-7.0.0-phase7-meta-settings-crypto.php',
 ];
 
 $php_bin = defined( 'PHP_BINARY' ) && PHP_BINARY ? PHP_BINARY : 'php';
@@ -42,5 +43,5 @@ if ( $failed > 0 ) {
     fwrite( STDERR, "SUMMARY: {$failed} suite(s) failed.\n" );
     exit( 1 );
 }
-echo "SUMMARY: ALL 6 SMART ADVISOR 7.0.0 TEST SUITES PASSED!\n";
+echo "SUMMARY: ALL 7 SMART ADVISOR 7.0.0 TEST SUITES PASSED!\n";
 exit( 0 );

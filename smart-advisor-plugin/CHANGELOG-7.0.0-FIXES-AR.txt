@@ -130,9 +130,58 @@ Meta أو رقم WhatsApp الإنتاجي أو إرسال رسائل حقيقي
      ليطابق استعلامات `SA_WhatsApp_Outbox` الحقيقية.
 
 --------------------------------------------------------------------------------
-ثالثاً: النسخ الاحتياطية والملفات المضافة
+ثالثاً: إضافة قسم «إعدادات Meta WhatsApp Cloud API» الآمن
+--------------------------------------------------------------------------------
+
+الملفات المعدلة:
+- `core/class-settings.php`
+- `core/class-whatsapp-settings.php`
+- `services/class-meta-whatsapp-webhook.php`
+- `core/class-whatsapp-outbox-admin.php`
+
+التفاصيل:
+1) إنشاء قسم مستقل رقم `5. إعدادات Meta WhatsApp Cloud API` داخل تبويب
+   `إعدادات الربط العامة` ضمن `SA_WhatsApp_Settings` دون إنشاء نظام إعدادات
+   موازٍ، مع ترقيم قسم التسليم الهجين إلى `6`.
+2) الحقول المضافة:
+   - `Phone Number ID` (تحقق 5 إلى 32 رقماً إنجليزياً).
+   - `Access Token` (حقل سري `password`، طول 10 إلى 2048 حرفاً).
+   - `App Secret` (حقل سري `password`، طول 8 إلى 2048 حرفاً).
+   - `Graph API Version` (صيغة قياسية مثل `v23.0`، الافتراضي `v23.0`).
+3) أولوية المصدر وعرضه:
+   - أولوية مطلقة لثوابت `wp-config.php` (`SA_META_WA_PHONE_NUMBER_ID`،
+     `SA_META_WA_ACCESS_TOKEN`، `SA_META_WA_APP_SECRET`، `SA_META_WA_GRAPH_VERSION`)،
+     والرجوع إلى قاعدة البيانات فقط عند غياب الثابت أو فراغه.
+   - عرض شارة مصدر واضحة لكل حقل (`wp-config.php` أو `قاعدة البيانات` أو
+     `الافتراضي` أو `غير مضبوط`) في الإعدادات وفي بطاقة حالة Outbox.
+4) التشفير وتخزين الأسرار (`AES-256-GCM` + `autoload = false`):
+   - تشفير `Access Token` و`App Secret` عبر `AES-256-GCM` (OpenSSL الأساسي مع
+     مسار احتياطي Sodium AES-256-GCM ورفض الحفظ كنص صريح إذا تعذر التشفير)
+     باستخدام مفتاح 256-bit مشتق عبر `HKDF-SHA256` من مفاتيح وأملاح WordPress
+     (`AUTH_KEY`, `SECURE_AUTH_KEY`, ...)، مع ربط `AAD` باسم الحقل ومنع التلاعب.
+   - تخزين الأسرار المشفرة في خيار مستقل `sa_whatsapp_meta_secrets` مع
+     `autoload = false` وفصلها تماماً عن `sa_whatsapp_config` و`get_config()`.
+5) حماية العرض والتعديل والحذف:
+   - عدم إرجاع القيم السرية إلى المتصفح أبداً، وعرض الحقول السرية فارغة مع عبارة
+     «محفوظ — اتركه فارغاً للإبقاء عليه» وإبقاء السر القديم كما هو عند تركه فارغاً.
+   - إضافة زر مستقل لتغيير كل سر وخيار حذف مستقل (`clear_meta_access_token`،
+     `clear_meta_app_secret`).
+   - حماية الحفظ وطلب الاختبار عبر صلاحية `manage_options` (بما فيها مرشح
+     `option_page_capability_sa_whatsapp_group`) و`nonce` والتحقق من المدخلات.
+   - تطبيق `SA_WhatsApp_Settings::redact_secrets()` على أخطاء Meta Graph API
+     والنقل لمنع تسرب التوكن أو App Secret في السجلات أو الاستجابات.
+6) زر «اختبار اتصال Meta» والحفاظ على التوافق:
+   - فحص قراءة فقط (`GET https://graph.facebook.com/{version}/{phone_id}?fields=...`)
+     عبر AJAX (`wp_ajax_sa_test_meta_connection`) دون إرسال أي رسالة حقيقية.
+   - الإبقاء على `SA_META_WA_VERIFY_TOKEN` في `wp-config.php` كما هو دون استبدال،
+     وعدم تعديل مسارات REST أو `SA_AutoMate_Integration` أو أوضاع Outbox أو رقم
+     WhatsApp الإنتاجي أو تفعيل الإرسال التلقائي أو إضافة Embedded Signup.
+
+--------------------------------------------------------------------------------
+رابعاً: النسخ الاحتياطية والملفات المضافة
 --------------------------------------------------------------------------------
 - نُسخة احتياطية أصلية محفوظة في: `.backups/pre-7.0.0-audit/` (مكونة من 155 ملفاً، لم تُمس
   ومُستثناة من حزمة ZIP النهائية).
-- مجموعة اختبارات التراجع الجديدة: `tests/test-7.0.0-phase6-audit-regressions.php` (مربوطة
-  بـ `tests/run-all-7.0.0-tests.php`).
+- مجموعات الاختبار المضافة في التدقيق والربط:
+  - `tests/test-7.0.0-phase6-audit-regressions.php` (مربوطة بـ `tests/run-all-7.0.0-tests.php`).
+  - `tests/test-7.0.0-phase7-meta-settings-crypto.php` (مربوطة بـ `tests/run-all-7.0.0-tests.php`).

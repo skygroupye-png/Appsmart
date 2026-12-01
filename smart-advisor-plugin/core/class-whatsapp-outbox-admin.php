@@ -271,12 +271,22 @@ class SA_WhatsApp_Outbox_Admin {
         $cnt_failed    = (int) ( $stats[ SA_WhatsApp_Outbox::STATUS_FAILED ] ?? 0 );
         $cnt_uncertain = (int) ( $stats[ SA_WhatsApp_Outbox::STATUS_UNCERTAIN ] ?? 0 );
 
-        $secrets_status = [
-            'Token'        => defined( 'SA_META_WA_ACCESS_TOKEN' ) && '' !== trim( (string) SA_META_WA_ACCESS_TOKEN ),
-            'Phone ID'     => defined( 'SA_META_WA_PHONE_NUMBER_ID' ) && '' !== trim( (string) SA_META_WA_PHONE_NUMBER_ID ),
-            'App Secret'   => defined( 'SA_META_WA_APP_SECRET' ) && '' !== trim( (string) SA_META_WA_APP_SECRET ),
-            'Verify Token' => defined( 'SA_META_WA_VERIFY_TOKEN' ) && '' !== trim( (string) SA_META_WA_VERIFY_TOKEN ),
-        ];
+        if ( class_exists( 'SA_WhatsApp_Settings' ) && method_exists( 'SA_WhatsApp_Settings', 'get_meta_credentials_status' ) ) {
+            $meta_creds_status = SA_WhatsApp_Settings::get_meta_credentials_status();
+            $secrets_status    = [
+                'Token'        => $meta_creds_status['access_token'],
+                'Phone ID'     => $meta_creds_status['phone_number_id'],
+                'App Secret'   => $meta_creds_status['app_secret'],
+                'Verify Token' => $meta_creds_status['verify_token'],
+            ];
+        } else {
+            $secrets_status = [
+                'Token'        => [ 'configured' => defined( 'SA_META_WA_ACCESS_TOKEN' ) && '' !== trim( (string) SA_META_WA_ACCESS_TOKEN ), 'source_label' => 'wp-config.php' ],
+                'Phone ID'     => [ 'configured' => defined( 'SA_META_WA_PHONE_NUMBER_ID' ) && '' !== trim( (string) SA_META_WA_PHONE_NUMBER_ID ), 'source_label' => 'wp-config.php' ],
+                'App Secret'   => [ 'configured' => defined( 'SA_META_WA_APP_SECRET' ) && '' !== trim( (string) SA_META_WA_APP_SECRET ), 'source_label' => 'wp-config.php' ],
+                'Verify Token' => [ 'configured' => defined( 'SA_META_WA_VERIFY_TOKEN' ) && '' !== trim( (string) SA_META_WA_VERIFY_TOKEN ), 'source_label' => 'wp-config.php' ],
+            ];
+        }
         ?>
         <style>
             .sa-outbox-card { background:#fff; border:1px solid #ccd0d4; border-radius:8px; padding:16px; margin-bottom:18px; }
@@ -352,9 +362,12 @@ class SA_WhatsApp_Outbox_Admin {
             </div>
 
             <div class="sa-outbox-secrets">
-                <span><strong>حالة مفاتيح Meta (wp-config.php):</strong></span>
-                <?php foreach ( $secrets_status as $s_name => $s_ok ) : ?>
-                    <span><?php echo $s_ok ? '✅' : '❌'; ?> <?php echo esc_html( $s_name ); ?></span>
+                <span><strong>حالة مفاتيح Meta:</strong></span>
+                <?php foreach ( $secrets_status as $s_name => $s_info ) :
+                    $s_ok  = is_array( $s_info ) ? ! empty( $s_info['configured'] ) : ! empty( $s_info );
+                    $s_src = ( is_array( $s_info ) && ! empty( $s_info['source_label'] ) && $s_ok ) ? ' (' . $s_info['source_label'] . ')' : '';
+                    ?>
+                    <span><?php echo $s_ok ? '✅' : '❌'; ?> <?php echo esc_html( $s_name . $s_src ); ?></span>
                 <?php endforeach; ?>
                 <span>| رابط Webhook: <code><?php echo esc_html( rest_url( 'smart-advisor/v1/meta-whatsapp/webhook' ) ); ?></code></span>
             </div>

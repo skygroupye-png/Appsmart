@@ -129,6 +129,22 @@ class SA_Meta_WhatsApp_Webhook {
     }
 
     /**
+     * Resolve Meta credential honoring strict precedence: wp-config.php constant -> encrypted/saved DB fallback -> default.
+     */
+    private static function resolve_credential( $field, $const_name, $default = '' ) {
+        if ( defined( $const_name ) ) {
+            $const_val = trim( (string) constant( $const_name ) );
+            if ( '' !== $const_val ) {
+                return $const_val;
+            }
+        }
+        if ( class_exists( 'SA_WhatsApp_Settings' ) && method_exists( 'SA_WhatsApp_Settings', 'get_meta_credential_value' ) ) {
+            return SA_WhatsApp_Settings::get_meta_credential_value( $field, $default );
+        }
+        return $default;
+    }
+
+    /**
      * Enforce plugin kill-switches so admin toggles immediately govern Cloud API auto-replies.
      */
     public static function is_webhook_enabled() {
@@ -162,7 +178,7 @@ class SA_Meta_WhatsApp_Webhook {
     }
 
     public static function receive( $request ) {
-        $app_secret = self::constant( 'SA_META_WA_APP_SECRET' );
+        $app_secret = self::resolve_credential( 'app_secret', 'SA_META_WA_APP_SECRET' );
         if ( '' === $app_secret ) {
             return new WP_REST_Response( [ 'ok' => false, 'error' => 'Webhook secret is not configured.' ], 503 );
         }
@@ -821,11 +837,11 @@ class SA_Meta_WhatsApp_Webhook {
     }
 
     private static function post_graph_message( array $body_payload ) {
-        $token    = self::constant( 'SA_META_WA_ACCESS_TOKEN' );
-        $phone_id = self::constant( 'SA_META_WA_PHONE_NUMBER_ID' );
-        $version  = self::constant( 'SA_META_WA_GRAPH_VERSION', 'v23.0' );
+        $token    = self::resolve_credential( 'access_token', 'SA_META_WA_ACCESS_TOKEN' );
+        $phone_id = self::resolve_credential( 'phone_number_id', 'SA_META_WA_PHONE_NUMBER_ID' );
+        $version  = self::resolve_credential( 'graph_version', 'SA_META_WA_GRAPH_VERSION', 'v23.0' );
         if ( '' === $token || '' === $phone_id || ! preg_match( '/^v[0-9]+\.[0-9]+$/', $version ) ) {
-            return [ 'ok' => false, 'uncertain' => false, 'http_status' => 503, 'error_code' => 'sa_meta_send_not_configured', 'error' => 'Meta API constants not configured.' ];
+            return [ 'ok' => false, 'uncertain' => false, 'http_status' => 503, 'error_code' => 'sa_meta_send_not_configured', 'error' => 'Meta API credentials not configured.' ];
         }
 
         $url = 'https://graph.facebook.com/' . $version . '/' . rawurlencode( $phone_id ) . '/messages';
@@ -839,12 +855,16 @@ class SA_Meta_WhatsApp_Webhook {
         ] );
 
         if ( is_wp_error( $response ) ) {
+            $err_msg = $response->get_error_message();
+            if ( class_exists( 'SA_WhatsApp_Settings' ) && method_exists( 'SA_WhatsApp_Settings', 'redact_secrets' ) ) {
+                $err_msg = SA_WhatsApp_Settings::redact_secrets( $err_msg );
+            }
             return [
                 'ok'          => false,
                 'uncertain'   => true,
                 'http_status' => 502,
                 'error_code'  => 'sa_meta_graph_transport_error',
-                'error'       => $response->get_error_message(),
+                'error'       => $err_msg,
             ];
         }
 
@@ -857,6 +877,9 @@ class SA_Meta_WhatsApp_Webhook {
             $g_sub        = $decoded['error']['error_subcode'] ?? '';
             $g_msg        = $decoded['error']['message'] ?? 'Meta Graph API rejected the message.';
             $full_err     = trim( "Graph {$g_code}" . ( '' !== (string) $g_sub ? ".{$g_sub}" : '' ) . ": {$g_msg}" );
+            if ( class_exists( 'SA_WhatsApp_Settings' ) && method_exists( 'SA_WhatsApp_Settings', 'redact_secrets' ) ) {
+                $full_err = SA_WhatsApp_Settings::redact_secrets( $full_err );
+            }
             $is_uncertain = ( 0 === $status || 408 === $status || $status >= 500 );
             return [
                 'ok'          => false,

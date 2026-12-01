@@ -2,11 +2,19 @@
 if ( ! defined( 'ABSPATH' ) ) exit;
 
 class SA_WhatsApp_Settings {
-    const OPTION = 'sa_whatsapp_config';
+    const OPTION                     = 'sa_whatsapp_config';
+    const SECRETS_OPTION             = 'sa_whatsapp_meta_secrets';
+    const DEFAULT_META_GRAPH_VERSION = 'v23.0';
 
     public static function init() {
         add_action( 'admin_menu', [ __CLASS__, 'menu' ], 45 );
         add_action( 'admin_init', [ __CLASS__, 'register' ] );
+        add_action( 'wp_ajax_sa_test_meta_connection', [ __CLASS__, 'ajax_test_meta_connection' ] );
+        add_filter( 'option_page_capability_sa_whatsapp_group', [ __CLASS__, 'required_capability' ] );
+    }
+
+    public static function required_capability() {
+        return 'manage_options';
     }
 
     public static function defaults() {
@@ -27,6 +35,8 @@ class SA_WhatsApp_Settings {
             'hybrid_day_end'             => '21:00',
             'meta_send_product_cards'    => 1,
             'meta_phone_echo_cooldown_min' => 15,
+            'meta_phone_number_id'       => '',
+            'meta_graph_version'         => self::DEFAULT_META_GRAPH_VERSION,
             'agent_core_enabled'         => 1,
             'link_request_message'  => 'لربط حسابك بالواتساب، أرسل رقم جوالك المسجل في المتجر (مثال: 777123456).
 
@@ -64,6 +74,8 @@ class SA_WhatsApp_Settings {
         }
         // Conversational templates are intentionally not loaded: AutoMate AI owns wording.
         $config['reply_templates'] = self::defaults()['reply_templates'];
+        // Secrets must never be attached to get_config().
+        unset( $config['meta_access_token'], $config['meta_app_secret'], $config['clear_meta_access_token'], $config['clear_meta_app_secret'] );
         return $config;
     }
 
@@ -73,6 +85,397 @@ class SA_WhatsApp_Settings {
 
     public static function register() {
         register_setting( 'sa_whatsapp_group', self::OPTION, [ 'sanitize_callback' => [ __CLASS__, 'sanitize' ] ] );
+    }
+
+    public static function has_wp_config_constant( $const_name ) {
+        return defined( $const_name ) && '' !== trim( (string) constant( $const_name ) );
+    }
+
+    /**
+     * Derive a 256-bit encryption key deterministically from WordPress cryptographic keys/salts using HKDF-SHA256.
+     *
+     * @return string|WP_Error 32-byte binary key
+     */
+    private static function derive_meta_crypto_key() {
+        $parts        = [];
+        $placeholders = [ 'put your unique phrase here', 'changeme', 'replace-me' ];
+        $wp_consts    = [
+            'AUTH_KEY',
+            'SECURE_AUTH_KEY',
+            'LOGGED_IN_KEY',
+            'NONCE_KEY',
+            'AUTH_SALT',
+            'SECURE_AUTH_SALT',
+            'LOGGED_IN_SALT',
+            'NONCE_SALT',
+        ];
+        foreach ( $wp_consts as $const ) {
+            if ( defined( $const ) ) {
+                $val = (string) constant( $const );
+                if ( '' !== trim( $val ) && ! in_array( strtolower( trim( $val ) ), $placeholders, true ) ) {
+                    $parts[] = $const . '=' . $val;
+                }
+            }
+        }
+        if ( empty( $parts ) && function_exists( 'wp_salt' ) ) {
+            $s1 = (string) wp_salt( 'auth' );
+            $s2 = (string) wp_salt( 'secure_auth' );
+            if ( '' !== trim( $s1 ) ) {
+                $parts[] = 'wp_salt_auth=' . $s1;
+            }
+            if ( '' !== trim( $s2 ) ) {
+                $parts[] = 'wp_salt_secure=' . $s2;
+            }
+        }
+        if ( empty( $parts ) ) {
+            return new WP_Error( 'sa_meta_missing_master_key', 'لا تتوفر مفاتيح WordPress (AUTH_KEY / salts) اللازمة لاشتقاق مفتاح التشفير.' );
+        }
+
+        $ikm  = implode( '|', $parts );
+        $salt = 'sa_whatsapp_meta_secrets_salt_v1';
+        $info = 'smart-advisor:meta-wa-secrets:aes-256-gcm:v1';
+
+        if ( function_exists( 'hash_hkdf' ) ) {
+            $derived = hash_hkdf( 'sha256', $ikm, 32, $info, $salt );
+            if ( is_string( $derived ) && 32 === strlen( $derived ) ) {
+                return $derived;
+            }
+        }
+
+        // Pure-PHP RFC 5869 HKDF-SHA256 fallback (no extra extensions required).
+        $prk = hash_hmac( 'sha256', $ikm, $salt, true );
+        $t1  = hash_hmac( 'sha256', $info . "\x01", $prk, true );
+        return substr( $t1, 0, 32 );
+    }
+
+    /**
+     * Check whether authenticated AES-256-GCM encryption is supported on this PHP runtime.
+     */
+    public static function is_aes_256_gcm_supported() {
+        if ( function_exists( 'openssl_encrypt' ) && function_exists( 'openssl_decrypt' ) && function_exists( 'openssl_get_cipher_methods' ) ) {
+            $methods = array_map( 'strtolower', (array) openssl_get_cipher_methods( true ) );
+            if ( in_array( 'aes-256-gcm', $methods, true ) ) {
+                return true;
+            }
+        }
+        if ( function_exists( 'sodium_crypto_aead_aes256gcm_is_available' ) && sodium_crypto_aead_aes256gcm_is_available() ) {
+            return true;
+        }
+        return false;
+    }
+
+    /**
+     * Encrypt a Meta secret value with AES-256-GCM and AAD bound to the field name.
+     *
+     * @param string $plaintext
+     * @param string $field_key 'access_token' or 'app_secret'
+     * @return array|WP_Error
+     */
+    public static function encrypt_meta_secret( $plaintext, $field_key ) {
+        $plaintext = (string) $plaintext;
+        $field_key = sanitize_key( (string) $field_key );
+        if ( '' === $plaintext || ! in_array( $field_key, [ 'access_token', 'app_secret' ], true ) ) {
+            return new WP_Error( 'sa_meta_invalid_secret_payload', 'بيانات التشفير غير صالحة.' );
+        }
+
+        $key = self::derive_meta_crypto_key();
+        if ( is_wp_error( $key ) ) {
+            return $key;
+        }
+
+        $aad = 'sa_meta_wa:v1:' . $field_key;
+
+        // Primary: OpenSSL AES-256-GCM (built into standard PHP 7.4+ OpenSSL)
+        if ( function_exists( 'openssl_encrypt' ) && function_exists( 'openssl_get_cipher_methods' ) ) {
+            $methods = array_map( 'strtolower', (array) openssl_get_cipher_methods( true ) );
+            if ( in_array( 'aes-256-gcm', $methods, true ) ) {
+                try {
+                    $iv = random_bytes( 12 );
+                } catch ( Exception $e ) {
+                    return new WP_Error( 'sa_meta_rng_failed', 'تعذر توليد IV عشوائي آمن.' );
+                }
+                $tag = '';
+                $ct  = openssl_encrypt( $plaintext, 'aes-256-gcm', $key, OPENSSL_RAW_DATA, $iv, $tag, $aad, 16 );
+                if ( false === $ct || 16 !== strlen( (string) $tag ) ) {
+                    return new WP_Error( 'sa_meta_encrypt_failed', 'فشل تشفير السر عبر AES-256-GCM.' );
+                }
+                return [
+                    'v'   => 1,
+                    'alg' => 'aes-256-gcm',
+                    'iv'  => base64_encode( $iv ),
+                    'tag' => base64_encode( $tag ),
+                    'ct'  => base64_encode( $ct ),
+                    'fp'  => substr( hash( 'sha256', $key ), 0, 8 ),
+                    'at'  => gmdate( 'Y-m-d H:i:s' ),
+                ];
+            }
+        }
+
+        // Secondary fallback: libsodium hardware AES-256-GCM (if OpenSSL lacks GCM)
+        if ( function_exists( 'sodium_crypto_aead_aes256gcm_is_available' ) && sodium_crypto_aead_aes256gcm_is_available() ) {
+            try {
+                $nonce = random_bytes( SODIUM_CRYPTO_AEAD_AES256GCM_NPUBBYTES );
+            } catch ( Exception $e ) {
+                return new WP_Error( 'sa_meta_rng_failed', 'تعذر توليد Nonce عشوائي آمن.' );
+            }
+            $combined = sodium_crypto_aead_aes256gcm_encrypt( $plaintext, $aad, $nonce, $key );
+            if ( ! is_string( $combined ) || strlen( $combined ) <= 16 ) {
+                return new WP_Error( 'sa_meta_encrypt_failed', 'فشل تشفير السر عبر Sodium AES-256-GCM.' );
+            }
+            $tag = substr( $combined, -16 );
+            $ct  = substr( $combined, 0, -16 );
+            return [
+                'v'   => 1,
+                'alg' => 'sodium-aes-256-gcm',
+                'iv'  => base64_encode( $nonce ),
+                'tag' => base64_encode( $tag ),
+                'ct'  => base64_encode( $ct ),
+                'fp'  => substr( hash( 'sha256', $key ), 0, 8 ),
+                'at'  => gmdate( 'Y-m-d H:i:s' ),
+            ];
+        }
+
+        return new WP_Error( 'sa_meta_crypto_unavailable', 'امتداد AES-256-GCM غير متاح في بيئة PHP الحالية؛ لن يتم حفظ الأسرار كنص صريح.' );
+    }
+
+    /**
+     * Decrypt a stored Meta secret envelope and verify authentication tag + AAD.
+     *
+     * @param mixed  $envelope
+     * @param string $field_key
+     * @return string|WP_Error
+     */
+    public static function decrypt_meta_secret( $envelope, $field_key ) {
+        $field_key = sanitize_key( (string) $field_key );
+        if ( ! is_array( $envelope ) || 1 !== (int) ( $envelope['v'] ?? 0 ) ) {
+            return new WP_Error( 'sa_meta_invalid_envelope', 'تنسيق السر المشفر غير صالح.' );
+        }
+        $alg = (string) ( $envelope['alg'] ?? '' );
+        $iv  = base64_decode( (string) ( $envelope['iv'] ?? '' ), true );
+        $tag = base64_decode( (string) ( $envelope['tag'] ?? '' ), true );
+        $ct  = base64_decode( (string) ( $envelope['ct'] ?? '' ), true );
+
+        if ( false === $iv || false === $tag || false === $ct || 12 !== strlen( $iv ) || 16 !== strlen( $tag ) || '' === $ct ) {
+            return new WP_Error( 'sa_meta_corrupted_ciphertext', 'البيانات المشفرة تالفة أو ناقصة.' );
+        }
+
+        $key = self::derive_meta_crypto_key();
+        if ( is_wp_error( $key ) ) {
+            return $key;
+        }
+        $aad = 'sa_meta_wa:v1:' . $field_key;
+
+        if ( 'aes-256-gcm' === $alg && function_exists( 'openssl_decrypt' ) ) {
+            $plain = openssl_decrypt( $ct, 'aes-256-gcm', $key, OPENSSL_RAW_DATA, $iv, $tag, $aad );
+            if ( false === $plain || '' === $plain ) {
+                return new WP_Error( 'sa_meta_decrypt_failed', 'تعذر فك تشفير السر أو تحقق التوقيع.' );
+            }
+            return (string) $plain;
+        }
+
+        if ( 'sodium-aes-256-gcm' === $alg && function_exists( 'sodium_crypto_aead_aes256gcm_is_available' ) && sodium_crypto_aead_aes256gcm_is_available() ) {
+            $plain = sodium_crypto_aead_aes256gcm_decrypt( $ct . $tag, $aad, $iv, $key );
+            if ( false === $plain || '' === $plain ) {
+                return new WP_Error( 'sa_meta_decrypt_failed', 'تعذر فك تشفير السر أو تحقق التوقيع.' );
+            }
+            return (string) $plain;
+        }
+
+        return new WP_Error( 'sa_meta_unsupported_alg', 'خوارزمية التشفير غير مدعومة.' );
+    }
+
+    private static function get_stored_meta_secrets() {
+        $raw = get_option( self::SECRETS_OPTION, [] );
+        return is_array( $raw ) ? $raw : [];
+    }
+
+    private static function save_stored_meta_secrets( array $secrets ) {
+        $clean = [];
+        foreach ( [ 'access_token', 'app_secret' ] as $k ) {
+            if ( isset( $secrets[ $k ] ) && is_array( $secrets[ $k ] ) ) {
+                $clean[ $k ] = $secrets[ $k ];
+            }
+        }
+        if ( empty( $clean ) ) {
+            $res = delete_option( self::SECRETS_OPTION );
+        } else {
+            // Always store encrypted secrets with autoload = false.
+            $res = update_option( self::SECRETS_OPTION, $clean, false );
+        }
+        if ( class_exists( 'SA_Settings' ) && method_exists( 'SA_Settings', 'clear_option_cache' ) ) {
+            SA_Settings::clear_option_cache( self::SECRETS_OPTION );
+        }
+        return $res;
+    }
+
+    /**
+     * Resolve a single Meta WhatsApp setting honoring wp-config.php precedence over database fallback.
+     * NOTE: Internal server-side use only; never pass ['value'] for secrets into HTML/REST/logs.
+     *
+     * @param string $field 'phone_number_id'|'graph_version'|'access_token'|'app_secret'|'verify_token'
+     * @return array{value:string,configured:bool,source:string,source_label:string,db_saved:bool,decrypt_error:bool}
+     */
+    public static function resolve_meta_credential( $field ) {
+        $field = sanitize_key( (string) $field );
+        $const_map = [
+            'phone_number_id' => 'SA_META_WA_PHONE_NUMBER_ID',
+            'graph_version'   => 'SA_META_WA_GRAPH_VERSION',
+            'access_token'    => 'SA_META_WA_ACCESS_TOKEN',
+            'app_secret'      => 'SA_META_WA_APP_SECRET',
+            'verify_token'    => 'SA_META_WA_VERIFY_TOKEN',
+        ];
+        $const_name = $const_map[ $field ] ?? '';
+
+        $raw_cfg     = get_option( self::OPTION, [] );
+        $raw_cfg     = is_array( $raw_cfg ) ? $raw_cfg : [];
+        $raw_secrets = self::get_stored_meta_secrets();
+
+        $db_saved = false;
+        if ( 'phone_number_id' === $field ) {
+            $db_saved = '' !== trim( (string) ( $raw_cfg['meta_phone_number_id'] ?? '' ) );
+        } elseif ( 'graph_version' === $field ) {
+            $db_saved = '' !== trim( (string) ( $raw_cfg['meta_graph_version'] ?? '' ) );
+        } elseif ( in_array( $field, [ 'access_token', 'app_secret' ], true ) ) {
+            $db_saved = isset( $raw_secrets[ $field ] ) && is_array( $raw_secrets[ $field ] );
+        }
+
+        if ( '' !== $const_name && self::has_wp_config_constant( $const_name ) ) {
+            return [
+                'value'         => trim( (string) constant( $const_name ) ),
+                'configured'    => true,
+                'source'        => 'wp-config',
+                'source_label'  => 'wp-config.php',
+                'db_saved'      => $db_saved,
+                'decrypt_error' => false,
+            ];
+        }
+
+        if ( 'verify_token' === $field ) {
+            return [
+                'value'         => '',
+                'configured'    => false,
+                'source'        => 'none',
+                'source_label'  => 'غير مضبوط',
+                'db_saved'      => false,
+                'decrypt_error' => false,
+            ];
+        }
+
+        if ( 'phone_number_id' === $field ) {
+            $pid = trim( (string) ( $raw_cfg['meta_phone_number_id'] ?? '' ) );
+            if ( '' !== $pid ) {
+                return [
+                    'value'         => $pid,
+                    'configured'    => true,
+                    'source'        => 'database',
+                    'source_label'  => 'قاعدة البيانات',
+                    'db_saved'      => true,
+                    'decrypt_error' => false,
+                ];
+            }
+            return [
+                'value'         => '',
+                'configured'    => false,
+                'source'        => 'none',
+                'source_label'  => 'غير مضبوط',
+                'db_saved'      => false,
+                'decrypt_error' => false,
+            ];
+        }
+
+        if ( 'graph_version' === $field ) {
+            $ver = trim( (string) ( $raw_cfg['meta_graph_version'] ?? '' ) );
+            if ( '' !== $ver && preg_match( '/^v[0-9]+\.[0-9]+$/', $ver ) ) {
+                return [
+                    'value'         => $ver,
+                    'configured'    => true,
+                    'source'        => 'database',
+                    'source_label'  => 'قاعدة البيانات',
+                    'db_saved'      => true,
+                    'decrypt_error' => false,
+                ];
+            }
+            return [
+                'value'         => self::DEFAULT_META_GRAPH_VERSION,
+                'configured'    => true,
+                'source'        => 'default',
+                'source_label'  => 'الافتراضي (' . self::DEFAULT_META_GRAPH_VERSION . ')',
+                'db_saved'      => false,
+                'decrypt_error' => false,
+            ];
+        }
+
+        if ( in_array( $field, [ 'access_token', 'app_secret' ], true ) && $db_saved ) {
+            $plain = self::decrypt_meta_secret( $raw_secrets[ $field ], $field );
+            if ( is_string( $plain ) && '' !== $plain ) {
+                return [
+                    'value'         => $plain,
+                    'configured'    => true,
+                    'source'        => 'database',
+                    'source_label'  => 'قاعدة البيانات',
+                    'db_saved'      => true,
+                    'decrypt_error' => false,
+                ];
+            }
+            return [
+                'value'         => '',
+                'configured'    => false,
+                'source'        => 'database',
+                'source_label'  => 'قاعدة البيانات (تعذر فك التشفير)',
+                'db_saved'      => true,
+                'decrypt_error' => true,
+            ];
+        }
+
+        return [
+            'value'         => '',
+            'configured'    => false,
+            'source'        => 'none',
+            'source_label'  => 'غير مضبوط',
+            'db_saved'      => false,
+            'decrypt_error' => false,
+        ];
+    }
+
+    /**
+     * Server-side helper returning only the active credential value with fallback default.
+     */
+    public static function get_meta_credential_value( $field, $default = '' ) {
+        $resolved = self::resolve_meta_credential( $field );
+        return ( '' !== $resolved['value'] ) ? $resolved['value'] : $default;
+    }
+
+    /**
+     * Safe status metadata (never includes any secret values) for Admin UI and diagnostics.
+     */
+    public static function get_meta_credentials_status() {
+        $out = [];
+        foreach ( [ 'phone_number_id', 'access_token', 'app_secret', 'graph_version', 'verify_token' ] as $field ) {
+            $res = self::resolve_meta_credential( $field );
+            unset( $res['value'] );
+            $out[ $field ] = $res;
+        }
+        return $out;
+    }
+
+    /**
+     * Redact any Meta access tokens, app secrets, or Authorization bearers from logs/errors/responses.
+     */
+    public static function redact_secrets( $text ) {
+        $s = (string) $text;
+        if ( '' === $s ) {
+            return '';
+        }
+        foreach ( [ 'access_token', 'app_secret' ] as $secret_field ) {
+            $val = self::get_meta_credential_value( $secret_field );
+            if ( is_string( $val ) && strlen( $val ) >= 6 ) {
+                $s = str_replace( $val, '[REDACTED_' . strtoupper( $secret_field ) . ']', $s );
+            }
+        }
+        $s = (string) preg_replace( '/(Authorization\s*:\s*Bearer\s+|Bearer\s+)[A-Za-z0-9._\-~+\/=]{6,}/i', '$1[REDACTED]', $s );
+        $s = (string) preg_replace( '/\bEAA[A-Za-z0-9]{12,}\b/', '[REDACTED_META_TOKEN]', $s );
+        $s = (string) preg_replace( '/([?&](?:access_token|appsecret_proof)=)[^&\s]+/i', '$1[REDACTED]', $s );
+        return $s;
     }
 
     public static function sanitize( $input ) {
@@ -108,6 +511,114 @@ class SA_WhatsApp_Settings {
             $out[ $time_key ] = preg_match( '/^([01][0-9]|2[0-3]):[0-5][0-9]$/', $cand_t ) ? $cand_t : $defaults[ $time_key ];
         }
         $out['meta_phone_echo_cooldown_min'] = max( 1, min( 120, absint( $input['meta_phone_echo_cooldown_min'] ?? $base['meta_phone_echo_cooldown_min'] ) ) );
+
+        $has_meta_input = array_key_exists( 'meta_phone_number_id', $input )
+            || array_key_exists( 'meta_graph_version', $input )
+            || array_key_exists( 'meta_access_token', $input )
+            || array_key_exists( 'meta_app_secret', $input )
+            || ! empty( $input['clear_meta_access_token'] )
+            || ! empty( $input['clear_meta_app_secret'] );
+
+        $can_manage = ! function_exists( 'current_user_can' ) || current_user_can( 'manage_options' );
+        if ( $has_meta_input && ! $can_manage ) {
+            if ( function_exists( 'add_settings_error' ) ) {
+                add_settings_error( self::OPTION, 'sa_meta_cap_denied', 'صلاحيات غير كافية لتعديل إعدادات Meta WhatsApp Cloud API.', 'error' );
+            }
+            $out['meta_phone_number_id'] = (string) ( $base['meta_phone_number_id'] ?? '' );
+            $out['meta_graph_version']   = (string) ( $base['meta_graph_version'] ?? self::DEFAULT_META_GRAPH_VERSION );
+        } else {
+            // 1) Meta Phone Number ID (keep existing DB value if wp-config.php constant locks UI or field absent)
+            if ( ! self::has_wp_config_constant( 'SA_META_WA_PHONE_NUMBER_ID' ) && array_key_exists( 'meta_phone_number_id', $input ) ) {
+                $raw_pid = trim( sanitize_text_field( (string) $input['meta_phone_number_id'] ) );
+                if ( '' === $raw_pid ) {
+                    $out['meta_phone_number_id'] = '';
+                } elseif ( preg_match( '/^[0-9]{5,32}$/', $raw_pid ) ) {
+                    $out['meta_phone_number_id'] = $raw_pid;
+                } else {
+                    if ( function_exists( 'add_settings_error' ) ) {
+                        add_settings_error( self::OPTION, 'invalid_meta_phone_id', 'رقم تعريف الهاتف (Phone Number ID) غير صالح؛ يجب أن يتكون من 5 إلى 32 رقماً إنجليزياً فقط.', 'error' );
+                    }
+                    $out['meta_phone_number_id'] = (string) ( $base['meta_phone_number_id'] ?? '' );
+                }
+            } else {
+                $out['meta_phone_number_id'] = (string) ( $base['meta_phone_number_id'] ?? '' );
+            }
+
+            // 2) Meta Graph API Version (e.g., v23.0)
+            if ( ! self::has_wp_config_constant( 'SA_META_WA_GRAPH_VERSION' ) && array_key_exists( 'meta_graph_version', $input ) ) {
+                $raw_ver = trim( sanitize_text_field( (string) $input['meta_graph_version'] ) );
+                if ( '' === $raw_ver ) {
+                    $out['meta_graph_version'] = self::DEFAULT_META_GRAPH_VERSION;
+                } elseif ( preg_match( '/^v[0-9]{1,2}\.[0-9]{1,2}$/', $raw_ver ) ) {
+                    $out['meta_graph_version'] = $raw_ver;
+                } else {
+                    if ( function_exists( 'add_settings_error' ) ) {
+                        add_settings_error( self::OPTION, 'invalid_meta_graph_version', 'إصدار Graph API غير صالح. استخدم الصيغة القياسية مثل v23.0.', 'error' );
+                    }
+                    $out['meta_graph_version'] = (string) ( $base['meta_graph_version'] ?? self::DEFAULT_META_GRAPH_VERSION );
+                }
+            } else {
+                $out['meta_graph_version'] = (string) ( $base['meta_graph_version'] ?? self::DEFAULT_META_GRAPH_VERSION );
+            }
+
+            // 3) Encrypted Meta Secrets (stored separately in SECRETS_OPTION with autoload=false; never in sa_whatsapp_config)
+            if ( $has_meta_input ) {
+                $secrets        = self::get_stored_meta_secrets();
+                $secrets_dirty  = false;
+                $secret_specs   = [
+                    'access_token' => [
+                        'input'     => 'meta_access_token',
+                        'clear'     => 'clear_meta_access_token',
+                        'const'     => 'SA_META_WA_ACCESS_TOKEN',
+                        'label'     => 'Access Token',
+                        'min_len'   => 10,
+                    ],
+                    'app_secret' => [
+                        'input'     => 'meta_app_secret',
+                        'clear'     => 'clear_meta_app_secret',
+                        'const'     => 'SA_META_WA_APP_SECRET',
+                        'label'     => 'App Secret',
+                        'min_len'   => 8,
+                    ],
+                ];
+
+                foreach ( $secret_specs as $s_key => $spec ) {
+                    if ( ! empty( $input[ $spec['clear'] ] ) ) {
+                        if ( isset( $secrets[ $s_key ] ) ) {
+                            unset( $secrets[ $s_key ] );
+                            $secrets_dirty = true;
+                        }
+                        continue;
+                    }
+                    if ( ! self::has_wp_config_constant( $spec['const'] ) && array_key_exists( $spec['input'], $input ) ) {
+                        $raw_secret = trim( (string) preg_replace( '/[\r\n\t\x00-\x1F\x7F]/', '', (string) $input[ $spec['input'] ] ) );
+                        if ( '' === $raw_secret ) {
+                            // Leave blank to preserve existing encrypted secret.
+                            continue;
+                        }
+                        if ( strlen( $raw_secret ) < $spec['min_len'] || strlen( $raw_secret ) > 2048 ) {
+                            if ( function_exists( 'add_settings_error' ) ) {
+                                add_settings_error( self::OPTION, 'invalid_' . $s_key, sprintf( 'قيمة %s غير صالحة (الطول المطلوب %d إلى 2048 حرفاً).', $spec['label'], $spec['min_len'] ), 'error' );
+                            }
+                            continue;
+                        }
+                        $encrypted = self::encrypt_meta_secret( $raw_secret, $s_key );
+                        if ( is_wp_error( $encrypted ) ) {
+                            if ( function_exists( 'add_settings_error' ) ) {
+                                add_settings_error( self::OPTION, 'encrypt_failed_' . $s_key, $encrypted->get_error_message(), 'error' );
+                            }
+                            continue;
+                        }
+                        $secrets[ $s_key ] = $encrypted;
+                        $secrets_dirty     = true;
+                    }
+                }
+
+                if ( $secrets_dirty ) {
+                    self::save_stored_meta_secrets( $secrets );
+                }
+            }
+        }
 
         $out['bot_name']             = sanitize_text_field( $input['bot_name'] ?? $base['bot_name'] );
         $out['memory_minutes']       = max( 0, min( 1440, absint( $input['memory_minutes'] ?? $base['memory_minutes'] ) ) );
@@ -164,12 +675,147 @@ class SA_WhatsApp_Settings {
             update_user_meta( get_current_user_id(), 'sa_wa_new_key_reveal', $new_key );
         }
 
+        // Explicitly guarantee no secret fields ever enter sa_whatsapp_config.
+        unset( $out['meta_access_token'], $out['meta_app_secret'], $out['clear_meta_access_token'], $out['clear_meta_app_secret'] );
+
         if ( class_exists( 'SA_Settings' ) ) {
             $out = SA_Settings::ensure_db_storable( $out );
             SA_Settings::record_pending_write( self::OPTION, $out );
         }
 
         return $out;
+    }
+
+    /**
+     * Read-only Meta Graph API connectivity test (GET /{phone_number_id}); never sends any customer message.
+     *
+     * @return array{ok:bool,http_status:int,message:string,sources:array}
+     */
+    public static function test_meta_connection() {
+        $pid = self::resolve_meta_credential( 'phone_number_id' );
+        $tok = self::resolve_meta_credential( 'access_token' );
+        $sec = self::resolve_meta_credential( 'app_secret' );
+        $ver = self::resolve_meta_credential( 'graph_version' );
+        $vt  = self::resolve_meta_credential( 'verify_token' );
+
+        $sources = [
+            'phone_number_id' => $pid['source_label'],
+            'access_token'    => $tok['source_label'],
+            'app_secret'      => $sec['source_label'],
+            'graph_version'   => $ver['source_label'],
+            'verify_token'    => $vt['source_label'],
+        ];
+
+        if ( ! empty( $tok['decrypt_error'] ) ) {
+            return [
+                'ok'          => false,
+                'http_status' => 500,
+                'message'     => 'تعذر فك تشفير Access Token المحفوظ في قاعدة البيانات (ربما تغيرت مفاتيح WordPress). يرجى إعادة إدخاله.',
+                'sources'     => $sources,
+            ];
+        }
+        if ( '' === $pid['value'] ) {
+            return [
+                'ok'          => false,
+                'http_status' => 400,
+                'message'     => 'رقم تعريف الهاتف (Phone Number ID) غير مضبوط.',
+                'sources'     => $sources,
+            ];
+        }
+        if ( '' === $tok['value'] ) {
+            return [
+                'ok'          => false,
+                'http_status' => 400,
+                'message'     => 'Access Token غير مضبوط.',
+                'sources'     => $sources,
+            ];
+        }
+        $graph_version = preg_match( '/^v[0-9]+\.[0-9]+$/', $ver['value'] ) ? $ver['value'] : self::DEFAULT_META_GRAPH_VERSION;
+
+        if ( ! function_exists( 'wp_remote_get' ) ) {
+            return [
+                'ok'          => false,
+                'http_status' => 500,
+                'message'     => 'دالة الاتصال HTTP غير متوفرة.',
+                'sources'     => $sources,
+            ];
+        }
+
+        $url = 'https://graph.facebook.com/' . $graph_version . '/' . rawurlencode( $pid['value'] ) . '?fields=id,display_phone_number,verified_name,quality_rating';
+        $response = wp_remote_get( $url, [
+            'timeout' => 12,
+            'headers' => [
+                'Authorization' => 'Bearer ' . $tok['value'],
+            ],
+        ] );
+
+        if ( is_wp_error( $response ) ) {
+            return [
+                'ok'          => false,
+                'http_status' => 502,
+                'message'     => 'خطأ شبكة: ' . self::redact_secrets( $response->get_error_message() ),
+                'sources'     => $sources,
+            ];
+        }
+
+        $status  = (int) wp_remote_retrieve_response_code( $response );
+        $body    = (string) wp_remote_retrieve_body( $response );
+        $decoded = json_decode( $body, true );
+
+        if ( $status >= 200 && $status < 300 && is_array( $decoded ) && ! empty( $decoded['id'] ) ) {
+            $verified_name = sanitize_text_field( (string) ( $decoded['verified_name'] ?? '' ) );
+            $quality       = sanitize_text_field( (string) ( $decoded['quality_rating'] ?? '' ) );
+            $sec_note      = $sec['configured']
+                ? "App Secret: {$sec['source_label']}"
+                : 'تنبيه: App Secret غير مضبوط بعد (مطلوب للتحقق من توقيع Webhook الوارد)';
+
+            $parts = [ "متصل بنجاح (HTTP {$status}، {$graph_version})" ];
+            if ( '' !== $verified_name ) {
+                $parts[] = "الاسم الموثق: {$verified_name}";
+            }
+            if ( '' !== $quality ) {
+                $parts[] = "الجودة: {$quality}";
+            }
+            $parts[] = "مصدر Token: {$tok['source_label']}";
+            $parts[] = $sec_note;
+
+            return [
+                'ok'          => true,
+                'http_status' => $status,
+                'message'     => implode( ' | ', $parts ),
+                'sources'     => $sources,
+            ];
+        }
+
+        $g_code = $decoded['error']['code'] ?? $status;
+        $g_msg  = $decoded['error']['message'] ?? 'فشل التحقق من Meta Graph API.';
+        return [
+            'ok'          => false,
+            'http_status' => $status ?: 502,
+            'message'     => self::redact_secrets( trim( "HTTP {$status} (رمز {$g_code}): {$g_msg}" ) ),
+            'sources'     => $sources,
+        ];
+    }
+
+    /**
+     * AJAX handler for «اختبار اتصال Meta» button (read-only Graph GET, never sends messages or exposes secrets).
+     */
+    public static function ajax_test_meta_connection() {
+        check_ajax_referer( 'sa_test_meta_connection', 'nonce' );
+        if ( ! current_user_can( 'manage_options' ) ) {
+            wp_send_json_error( [ 'message' => 'صلاحيات غير كافية.' ], 403 );
+        }
+        $res = self::test_meta_connection();
+        if ( ! empty( $res['ok'] ) ) {
+            wp_send_json_success( [
+                'message' => $res['message'],
+                'sources' => $res['sources'],
+            ] );
+        }
+        wp_send_json_error( [
+            'message' => $res['message'],
+            'sources' => $res['sources'],
+        ], 400 );
     }
 
     /**
@@ -394,7 +1040,136 @@ class SA_WhatsApp_Settings {
                     </td></tr>
                 </table>
 
-                <h2 class="title">5. بوابة Meta WhatsApp Cloud API والتسليم الهجين</h2>
+                <?php
+                $meta_status   = self::get_meta_credentials_status();
+                $pid_stat      = $meta_status['phone_number_id'];
+                $tok_stat      = $meta_status['access_token'];
+                $sec_stat      = $meta_status['app_secret'];
+                $ver_stat      = $meta_status['graph_version'];
+                $vt_stat       = $meta_status['verify_token'];
+                $crypto_ok     = self::is_aes_256_gcm_supported();
+
+                $pid_is_const  = ( 'wp-config' === $pid_stat['source'] );
+                $tok_is_const  = ( 'wp-config' === $tok_stat['source'] );
+                $sec_is_const  = ( 'wp-config' === $sec_stat['source'] );
+                $ver_is_const  = ( 'wp-config' === $ver_stat['source'] );
+
+                $badge_html = function( array $st ) {
+                    if ( ! empty( $st['decrypt_error'] ) ) {
+                        return '<span style="display:inline-block;padding:2px 8px;border-radius:4px;font-size:11px;font-weight:600;background:#fcf0f1;color:#d63638;">⚠️ قاعدة البيانات (تعذر فك التشفير)</span>';
+                    }
+                    if ( 'wp-config' === $st['source'] ) {
+                        return '<span style="display:inline-block;padding:2px 8px;border-radius:4px;font-size:11px;font-weight:600;background:#edfaef;color:#007017;">🔒 المصدر: wp-config.php</span>';
+                    }
+                    if ( 'database' === $st['source'] ) {
+                        return '<span style="display:inline-block;padding:2px 8px;border-radius:4px;font-size:11px;font-weight:600;background:#f0f6fc;color:#135e96;">🗄️ المصدر: قاعدة البيانات</span>';
+                    }
+                    if ( 'default' === $st['source'] ) {
+                        return '<span style="display:inline-block;padding:2px 8px;border-radius:4px;font-size:11px;font-weight:600;background:#f6f7f7;color:#50575e;">⚙️ المصدر: الافتراضي (' . esc_html( self::DEFAULT_META_GRAPH_VERSION ) . ')</span>';
+                    }
+                    return '<span style="display:inline-block;padding:2px 8px;border-radius:4px;font-size:11px;font-weight:600;background:#fcf9e8;color:#996800;">❌ غير مضبوط</span>';
+                };
+                ?>
+                <h2 class="title">5. إعدادات Meta WhatsApp Cloud API</h2>
+                <p class="description">تُعطى الأولوية دائماً لثوابت <code>wp-config.php</code> عند تعريفها، وتُستخدم قاعدة البيانات كبديل عند غيابها مع تشفير <strong>Access Token</strong> و<strong>App Secret</strong> بخوارزمية <code>AES-256-GCM</code> (وتخزينها بـ <code>autoload = false</code>).</p>
+                <?php if ( ! $crypto_ok ) : ?>
+                    <div class="notice notice-warning inline"><p>⚠️ امتداد AES-256-GCM غير متاح في بيئة PHP الحالية؛ لن يتم حفظ الأسرار في قاعدة البيانات ويمكنك استخدام ثوابت <code>wp-config.php</code> بدلاً منها.</p></div>
+                <?php endif; ?>
+                <table class="form-table">
+                    <tr>
+                        <th><label for="sa_meta_phone_number_id">Phone Number ID</label></th>
+                        <td>
+                            <input id="sa_meta_phone_number_id" type="text" inputmode="numeric" pattern="[0-9]{5,32}" name="<?php echo esc_attr( self::OPTION ); ?>[meta_phone_number_id]" value="<?php echo esc_attr( $pid_is_const ? '' : (string) ( $c['meta_phone_number_id'] ?? '' ) ); ?>" placeholder="<?php echo esc_attr( $pid_is_const ? 'مُعرَّف عبر wp-config.php' : 'مثال: 100200300400500' ); ?>" class="regular-text" dir="ltr" <?php disabled( $pid_is_const ); ?>>
+                            <?php echo $badge_html( $pid_stat ); ?>
+                            <p class="description">معرّف رقم الهاتف من لوحة Meta Developers &gt; WhatsApp &gt; API Setup. <?php if ( $pid_is_const ) : ?>تُطبّق قيمة <code>SA_META_WA_PHONE_NUMBER_ID</code> من <code>wp-config.php</code> تلقائياً.<?php endif; ?></p>
+                        </td>
+                    </tr>
+                    <tr>
+                        <th><label for="sa_meta_access_token">Access Token</label></th>
+                        <td>
+                            <input id="sa_meta_access_token" type="password" name="<?php echo esc_attr( self::OPTION ); ?>[meta_access_token]" value="" placeholder="<?php echo esc_attr( $tok_stat['db_saved'] ? 'محفوظ — اتركه فارغاً للإبقاء عليه' : 'أدخل System User Permanent Token...' ); ?>" class="regular-text sa-meta-secret-input" dir="ltr" autocomplete="new-password" <?php disabled( $tok_is_const ); ?>>
+                            <?php echo $badge_html( $tok_stat ); ?>
+                            <?php if ( ! $tok_is_const && $tok_stat['db_saved'] ) : ?>
+                                <button type="button" class="button button-small sa-meta-change-secret" data-target="sa_meta_access_token">تغيير Access Token</button>
+                                <label style="display:inline-flex;align-items:center;gap:6px;margin-right:8px;color:#d63638;font-size:12px;cursor:pointer;">
+                                    <input type="checkbox" name="<?php echo esc_attr( self::OPTION ); ?>[clear_meta_access_token]" value="1" class="sa-meta-clear-secret" data-target="sa_meta_access_token">
+                                    حذف Access Token المحفوظ
+                                </label>
+                            <?php elseif ( $tok_is_const && $tok_stat['db_saved'] ) : ?>
+                                <label style="display:inline-flex;align-items:center;gap:6px;margin-right:8px;color:#d63638;font-size:12px;cursor:pointer;">
+                                    <input type="checkbox" name="<?php echo esc_attr( self::OPTION ); ?>[clear_meta_access_token]" value="1">
+                                    حذف النسخة الاحتياطية في قاعدة البيانات
+                                </label>
+                            <?php endif; ?>
+                            <p class="description">
+                                <?php if ( $tok_is_const ) : ?>
+                                    يُستخدم حالياً ثابت <code>SA_META_WA_ACCESS_TOKEN</code> من <code>wp-config.php</code>.
+                                <?php elseif ( ! empty( $tok_stat['decrypt_error'] ) ) : ?>
+                                    ⚠️ تعذر فك تشفير القيمة المحفوظة (ربما تغيرت مفاتيح WordPress). أدخل Token جديداً أو احذفه.
+                                <?php elseif ( $tok_stat['db_saved'] ) : ?>
+                                    ✅ محفوظ ومشفّر في قاعدة البيانات (AES-256-GCM، autoload=false) ولا يُرسل للمتصفح أبداً.
+                                <?php else : ?>
+                                    يُنصح باستخدام System User Permanent Token من Meta Business Manager.
+                                <?php endif; ?>
+                            </p>
+                        </td>
+                    </tr>
+                    <tr>
+                        <th><label for="sa_meta_app_secret">App Secret</label></th>
+                        <td>
+                            <input id="sa_meta_app_secret" type="password" name="<?php echo esc_attr( self::OPTION ); ?>[meta_app_secret]" value="" placeholder="<?php echo esc_attr( $sec_stat['db_saved'] ? 'محفوظ — اتركه فارغاً للإبقاء عليه' : 'أدخل App Secret من إعدادات تطبيق Meta...' ); ?>" class="regular-text sa-meta-secret-input" dir="ltr" autocomplete="new-password" <?php disabled( $sec_is_const ); ?>>
+                            <?php echo $badge_html( $sec_stat ); ?>
+                            <?php if ( ! $sec_is_const && $sec_stat['db_saved'] ) : ?>
+                                <button type="button" class="button button-small sa-meta-change-secret" data-target="sa_meta_app_secret">تغيير App Secret</button>
+                                <label style="display:inline-flex;align-items:center;gap:6px;margin-right:8px;color:#d63638;font-size:12px;cursor:pointer;">
+                                    <input type="checkbox" name="<?php echo esc_attr( self::OPTION ); ?>[clear_meta_app_secret]" value="1" class="sa-meta-clear-secret" data-target="sa_meta_app_secret">
+                                    حذف App Secret المحفوظ
+                                </label>
+                            <?php elseif ( $sec_is_const && $sec_stat['db_saved'] ) : ?>
+                                <label style="display:inline-flex;align-items:center;gap:6px;margin-right:8px;color:#d63638;font-size:12px;cursor:pointer;">
+                                    <input type="checkbox" name="<?php echo esc_attr( self::OPTION ); ?>[clear_meta_app_secret]" value="1">
+                                    حذف النسخة الاحتياطية في قاعدة البيانات
+                                </label>
+                            <?php endif; ?>
+                            <p class="description">
+                                <?php if ( $sec_is_const ) : ?>
+                                    يُستخدم حالياً ثابت <code>SA_META_WA_APP_SECRET</code> من <code>wp-config.php</code> للتحقق من توقيع Webhook.
+                                <?php elseif ( ! empty( $sec_stat['decrypt_error'] ) ) : ?>
+                                    ⚠️ تعذر فك تشفير App Secret المحفوظ. أدخل قيمة جديدة أو احذفه.
+                                <?php elseif ( $sec_stat['db_saved'] ) : ?>
+                                    ✅ محفوظ ومشفّر في قاعدة البيانات (AES-256-GCM، autoload=false) ولا يُرسل للمتصفح أبداً.
+                                <?php else : ?>
+                                    مطلوب للتحقق من ترويسة <code>X-Hub-Signature-256</code> في إشعارات Webhook الواردة.
+                                <?php endif; ?>
+                            </p>
+                        </td>
+                    </tr>
+                    <tr>
+                        <th><label for="sa_meta_graph_version">Graph API Version</label></th>
+                        <td>
+                            <input id="sa_meta_graph_version" type="text" pattern="v[0-9]{1,2}\.[0-9]{1,2}" name="<?php echo esc_attr( self::OPTION ); ?>[meta_graph_version]" value="<?php echo esc_attr( $ver_is_const ? '' : (string) ( $c['meta_graph_version'] ?? self::DEFAULT_META_GRAPH_VERSION ) ); ?>" placeholder="<?php echo esc_attr( $ver_is_const ? 'مُعرَّف عبر wp-config.php' : self::DEFAULT_META_GRAPH_VERSION ); ?>" dir="ltr" style="width:130px" <?php disabled( $ver_is_const ); ?>>
+                            <?php echo $badge_html( $ver_stat ); ?>
+                            <p class="description">الصيغة القياسية مثل <code>v23.0</code>.</p>
+                        </td>
+                    </tr>
+                    <tr>
+                        <th>Verify Token (Webhook)</th>
+                        <td>
+                            <?php echo $badge_html( $vt_stat ); ?>
+                            <p class="description">يظل <code>SA_META_WA_VERIFY_TOKEN</code> مُداراً عبر <code>wp-config.php</code> كما هو دون استبدال. رابط Webhook: <code><?php echo esc_html( rest_url( 'smart-advisor/v1/meta-whatsapp/webhook' ) ); ?></code></p>
+                        </td>
+                    </tr>
+                    <tr>
+                        <th>اختبار الاتصال</th>
+                        <td>
+                            <button type="button" id="sa_test_meta_btn" class="button button-secondary">اختبار اتصال Meta</button>
+                            <span id="sa_test_meta_result" style="margin-right:10px;font-weight:bold;"></span>
+                            <p class="description">يجري فحص قراءة فقط (<code>GET</code>) لبيانات الرقم على Meta Graph API باستخدام الإعدادات النشطة حالياً دون إرسال أي رسالة واتساب.</p>
+                        </td>
+                    </tr>
+                </table>
+
+                <h2 class="title">6. بوابة Meta WhatsApp Cloud API والتسليم الهجين</h2>
                 <p class="description">تحكم من الإضافة مباشرة في تشغيل البوابة المباشرة، وإرسال بطاقات المنتجات بالصور والأزرار، والتبديل بين الإرسال التلقائي عبر API والمسودة المجانية للرد من الهاتف.</p>
                 <table class="form-table">
                     <tr><th>تفعيل بوابة Meta Cloud API المباشرة</th><td>
@@ -427,6 +1202,61 @@ class SA_WhatsApp_Settings {
 
                 <?php submit_button( 'حفظ الإعدادات' ); ?>
             </form>
+            <script>
+            (function(){
+                'use strict';
+                var metaBtn = document.getElementById('sa_test_meta_btn');
+                var metaRes = document.getElementById('sa_test_meta_result');
+                var metaNonce = <?php echo wp_json_encode( wp_create_nonce( 'sa_test_meta_connection' ) ); ?>;
+                if (metaBtn && metaRes) {
+                    metaBtn.addEventListener('click', async function(){
+                        metaRes.textContent = '⏳ جارٍ اختبار الاتصال بـ Meta Graph API...';
+                        metaRes.style.color = '#646970';
+                        metaBtn.disabled = true;
+                        try {
+                            var res = await fetch(ajaxurl, {
+                                method: 'POST',
+                                headers: {'Content-Type': 'application/x-www-form-urlencoded; charset=UTF-8'},
+                                body: new URLSearchParams({ action: 'sa_test_meta_connection', nonce: metaNonce })
+                            });
+                            var data = await res.json();
+                            if (data && data.success) {
+                                metaRes.textContent = '✅ ' + (data.data && data.data.message ? data.data.message : 'تم الاتصال بنجاح');
+                                metaRes.style.color = '#00a32a';
+                            } else {
+                                metaRes.textContent = '❌ ' + (data && data.data && data.data.message ? data.data.message : 'فشل الاتصال');
+                                metaRes.style.color = '#d63638';
+                            }
+                        } catch (e) {
+                            metaRes.textContent = '❌ ' + e.message;
+                            metaRes.style.color = '#d63638';
+                        } finally {
+                            metaBtn.disabled = false;
+                        }
+                    });
+                }
+                document.querySelectorAll('.sa-meta-change-secret').forEach(function(btn){
+                    btn.addEventListener('click', function(){
+                        var targetId = btn.getAttribute('data-target');
+                        var inp = targetId ? document.getElementById(targetId) : null;
+                        if (!inp) return;
+                        var clr = document.querySelector('.sa-meta-clear-secret[data-target="' + targetId + '"]');
+                        if (clr) clr.checked = false;
+                        inp.placeholder = 'أدخل القيمة الجديدة ثم اضغط حفظ الإعدادات...';
+                        inp.focus();
+                    });
+                });
+                document.querySelectorAll('.sa-meta-clear-secret').forEach(function(chk){
+                    chk.addEventListener('change', function(){
+                        var targetId = chk.getAttribute('data-target');
+                        var inp = targetId ? document.getElementById(targetId) : null;
+                        if (inp && chk.checked) {
+                            inp.value = '';
+                        }
+                    });
+                });
+            })();
+            </script>
             <?php endif; ?>
         </div>
         <?php

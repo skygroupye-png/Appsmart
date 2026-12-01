@@ -165,6 +165,7 @@ class SA_Settings {
         $watched = [
             self::OPTION,
             'sa_whatsapp_config',
+            'sa_whatsapp_meta_secrets',
             'sa_project_type_configs',
             'sa_customer_service_config',
             'sa_whatsapp_business_number',
