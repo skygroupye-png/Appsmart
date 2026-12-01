@@ -43,6 +43,7 @@ class SA_WhatsApp_Outbox_Admin {
             'outbox_id'      => absint( wp_unslash( $_POST['outbox_id'] ?? 0 ) ),
             'target_mode'    => sanitize_key( (string) wp_unslash( $_POST['target_mode'] ?? 'auto_api' ) ),
             'target_enabled' => ! empty( $_POST['target_enabled'] ) ? 1 : 0,
+            'manual_wamid'   => sanitize_text_field( (string) wp_unslash( $_POST['manual_wamid'] ?? '' ) ),
         ];
 
         $result = self::execute_action( $action, $params );
@@ -122,11 +123,13 @@ class SA_WhatsApp_Outbox_Admin {
             return [
                 'ok'      => true,
                 'message' => sprintf(
-                    '🔄 تمت معالجة الطابور: %d عنصر (%d أُرسل، %d فشل، %d مؤجل بسبب رد الهاتف).',
+                    '🔄 تمت معالجة الطابور: %d عنصر (%d أُرسل، %d فشل، %d غير مؤكد، %d مؤجل، %d قفل منتهٍ نُقل للمراجعة).',
                     (int) $res['dispatched'],
                     (int) $res['sent'],
                     (int) $res['failed'],
-                    (int) $res['paused_by_echo']
+                    (int) ( $res['uncertain'] ?? 0 ),
+                    (int) $res['paused_by_echo'],
+                    (int) ( $res['reconciled_stale'] ?? 0 )
                 ),
             ];
         }
@@ -140,6 +143,9 @@ class SA_WhatsApp_Outbox_Admin {
             if ( ! empty( $res['ok'] ) ) {
                 return [ 'ok' => true, 'message' => '🚀 تم إرسال المسودة #' . $outbox_id . ' عبر Meta Cloud API بنجاح.' ];
             }
+            if ( ! empty( $res['uncertain'] ) ) {
+                return [ 'ok' => false, 'message' => '⚠️ حالة الإرسال #' . $outbox_id . ' غير مؤكدة (UNCERTAIN) وتحتاج مراجعة إدارية قبل أي محاولة جديدة: ' . self::redact_sensitive_text( (string) ( $res['error'] ?? '' ) ) ];
+            }
             return [ 'ok' => false, 'message' => '❌ تعذر إرسال #' . $outbox_id . ': ' . self::redact_sensitive_text( (string) ( $res['error'] ?? 'خطأ غير معروف' ) ) ];
         }
 
@@ -149,13 +155,45 @@ class SA_WhatsApp_Outbox_Admin {
             }
             $ok = SA_WhatsApp_Outbox::prepare_for_immediate_retry( $outbox_id );
             if ( ! $ok ) {
-                return [ 'ok' => false, 'message' => 'هذه الرسالة ليست بحالة قابلة لإعادة المحاولة.' ];
+                return [ 'ok' => false, 'message' => 'هذه الرسالة ليست بحالة قابلة لإعادة المحاولة (الحالات غير المؤكدة UNCERTAIN تتطلب مراجعة صريحة).' ];
             }
             $res = SA_Meta_WhatsApp_Webhook::dispatch_outbox_row( $outbox_id );
             if ( ! empty( $res['ok'] ) ) {
                 return [ 'ok' => true, 'message' => '✅ نجحت إعادة إرسال #' . $outbox_id . ' عبر Cloud API.' ];
             }
+            if ( ! empty( $res['uncertain'] ) ) {
+                return [ 'ok' => false, 'message' => '⚠️ النتيجة غير مؤكدة لـ #' . $outbox_id . ' (UNCERTAIN): ' . self::redact_sensitive_text( (string) ( $res['error'] ?? '' ) ) ];
+            }
+            if ( ! empty( $res['partial'] ) ) {
+                return [ 'ok' => false, 'message' => '⚠️ نجاح جزئي لـ #' . $outbox_id . ' (تم حفظ الرسائل الناجحة ولن يُعاد إرسالها): ' . self::redact_sensitive_text( (string) ( $res['error'] ?? '' ) ) ];
+            }
             return [ 'ok' => false, 'message' => '❌ فشلت إعادة المحاولة لـ #' . $outbox_id . ': ' . self::redact_sensitive_text( (string) ( $res['error'] ?? 'خطأ غير معروف' ) ) ];
+        }
+
+        if ( 'confirm_uncertain_sent' === $action ) {
+            if ( ! $outbox_id || ! class_exists( 'SA_WhatsApp_Outbox' ) ) {
+                return [ 'ok' => false, 'message' => 'معرف الرسالة أو خدمة Outbox غير متوفرة.' ];
+            }
+            $manual_wamid = sanitize_text_field( (string) ( $params['manual_wamid'] ?? '' ) );
+            $ok = SA_WhatsApp_Outbox::confirm_uncertain_sent( $outbox_id, $manual_wamid );
+            return $ok
+                ? [ 'ok' => true, 'message' => '✅ تم اعتماد العنصر #' . $outbox_id . ' كمرسل (SENT) بعد المراجعة الإدارية.' ]
+                : [ 'ok' => false, 'message' => 'تعذر تأكيد هذا العنصر (تأكد أن حالته ما زالت UNCERTAIN).' ];
+        }
+
+        if ( 'force_retry_uncertain' === $action ) {
+            if ( ! $outbox_id || ! class_exists( 'SA_WhatsApp_Outbox' ) || ! class_exists( 'SA_Meta_WhatsApp_Webhook' ) ) {
+                return [ 'ok' => false, 'message' => 'معرف الرسالة أو خدمة Outbox غير متوفرة.' ];
+            }
+            $ok = SA_WhatsApp_Outbox::force_retry_uncertain( $outbox_id );
+            if ( ! $ok ) {
+                return [ 'ok' => false, 'message' => 'تعذر تحويل العنصر #' . $outbox_id . ' لإعادة المحاولة (تأكد أنه بحالة UNCERTAIN).' ];
+            }
+            $res = SA_Meta_WhatsApp_Webhook::dispatch_outbox_row( $outbox_id );
+            if ( ! empty( $res['ok'] ) ) {
+                return [ 'ok' => true, 'message' => '✅ تم إعادة إرسال الحالة غير المؤكدة #' . $outbox_id . ' بنجاح.' ];
+            }
+            return [ 'ok' => false, 'message' => '⚠️ محاولة إعادة الإرسال اليدوية لـ #' . $outbox_id . ' انتهت بنتيجة: ' . self::redact_sensitive_text( (string) ( $res['error'] ?? 'غير مكتمل' ) ) ];
         }
 
         if ( 'mark_closed' === $action ) {
@@ -222,14 +260,16 @@ class SA_WhatsApp_Outbox_Admin {
 
         $form_url = admin_url( 'admin.php?page=sa-whatsapp&tab=outbox_agent' . ( '' !== $filter_status ? '&outbox_status=' . rawurlencode( $filter_status ) : '' ) );
 
-        $cnt_drafts = (int) ( $stats[ SA_WhatsApp_Outbox::STATUS_DRAFT_READY ] ?? 0 );
-        $cnt_queued = (int) ( $stats[ SA_WhatsApp_Outbox::STATUS_QUEUED ] ?? 0 );
-        $cnt_sent   = (int) ( $stats[ SA_WhatsApp_Outbox::STATUS_SENT ] ?? 0 )
+        $cnt_drafts    = (int) ( $stats[ SA_WhatsApp_Outbox::STATUS_DRAFT_READY ] ?? 0 );
+        $cnt_queued    = (int) ( $stats[ SA_WhatsApp_Outbox::STATUS_QUEUED ] ?? 0 );
+        $cnt_sent      = (int) ( $stats[ SA_WhatsApp_Outbox::STATUS_SENT ] ?? 0 )
             + (int) ( $stats[ SA_WhatsApp_Outbox::STATUS_DELIVERED ] ?? 0 )
             + (int) ( $stats[ SA_WhatsApp_Outbox::STATUS_READ ] ?? 0 );
-        $cnt_echo   = (int) ( $stats[ SA_WhatsApp_Outbox::STATUS_SENT_VIA_PHONE_ECHO ] ?? 0 )
+        $cnt_echo      = (int) ( $stats[ SA_WhatsApp_Outbox::STATUS_SENT_VIA_PHONE_ECHO ] ?? 0 )
             + (int) ( $stats[ SA_WhatsApp_Outbox::STATUS_SUPERSEDED_BY_PHONE ] ?? 0 );
-        $cnt_failed = (int) ( $stats[ SA_WhatsApp_Outbox::STATUS_FAILED ] ?? 0 );
+        $cnt_partial   = (int) ( $stats[ SA_WhatsApp_Outbox::STATUS_PARTIAL_FAILED ] ?? 0 );
+        $cnt_failed    = (int) ( $stats[ SA_WhatsApp_Outbox::STATUS_FAILED ] ?? 0 );
+        $cnt_uncertain = (int) ( $stats[ SA_WhatsApp_Outbox::STATUS_UNCERTAIN ] ?? 0 );
 
         $secrets_status = [
             'Token'        => defined( 'SA_META_WA_ACCESS_TOKEN' ) && '' !== trim( (string) SA_META_WA_ACCESS_TOKEN ),
@@ -339,7 +379,11 @@ class SA_WhatsApp_Outbox_Admin {
             </div>
             <div class="sa-outbox-stat" style="border-right-color:#d63638;">
                 <div class="sa-outbox-stat-label">فشل الإرسال (للمحاولة)</div>
-                <div class="sa-outbox-stat-val" style="color:#d63638;"><?php echo esc_html( (string) $cnt_failed ); ?></div>
+                <div class="sa-outbox-stat-val" style="color:#d63638;"><?php echo esc_html( (string) ( $cnt_failed + $cnt_partial ) ); ?></div>
+            </div>
+            <div class="sa-outbox-stat" style="border-right-color:#8c54ff;">
+                <div class="sa-outbox-stat-label">غير مؤكدة (تتطلب مراجعة)</div>
+                <div class="sa-outbox-stat-val" style="color:#5b2ca0;"><?php echo esc_html( (string) $cnt_uncertain ); ?></div>
             </div>
         </div>
 
@@ -353,6 +397,8 @@ class SA_WhatsApp_Outbox_Admin {
                             ''                    => 'الكل',
                             'DRAFT_READY'         => 'المسودات الجاهزة (' . $cnt_drafts . ')',
                             'QUEUED'              => 'قيد الانتظار (' . $cnt_queued . ')',
+                            'UNCERTAIN'           => 'غير مؤكدة (' . $cnt_uncertain . ')',
+                            'PARTIAL_FAILED'      => 'إرسال جزئي (' . $cnt_partial . ')',
                             'FAILED'              => 'الفاشلة (' . $cnt_failed . ')',
                             'SENT'                => 'المرسلة',
                             'SENT_VIA_PHONE_ECHO' => 'ردود الهاتف',
@@ -417,6 +463,46 @@ class SA_WhatsApp_Outbox_Admin {
                                     <?php if ( ! empty( $row['outbound_wamid'] ) ) : ?>
                                         <div style="font-size:10px; color:#50575e; word-break:break-all;">wamid: <?php echo esc_html( substr( (string) $row['outbound_wamid'], 0, 26 ) ); ?>…</div>
                                     <?php endif; ?>
+                                    <?php
+                                    $delivery_results = is_array( $payload['delivery_results'] ?? null ) ? $payload['delivery_results'] : [];
+                                    if ( ! empty( $delivery_results ) ) :
+                                        $dr_total = count( $delivery_results );
+                                        $dr_sent  = 0;
+                                        foreach ( $delivery_results as $dr_item ) {
+                                            if ( 'sent' === (string) ( $dr_item['status'] ?? '' ) ) {
+                                                $dr_sent++;
+                                            }
+                                        }
+                                    ?>
+                                        <div style="font-size:11px; margin-top:4px; color:#1d2327;">
+                                            <strong>الرسائل: <?php echo esc_html( $dr_sent . '/' . $dr_total ); ?></strong>
+                                            <?php foreach ( $delivery_results as $dr_item ) :
+                                                $dr_idx  = (int) ( $dr_item['index'] ?? 0 ) + 1;
+                                                $dr_st   = (string) ( $dr_item['status'] ?? '' );
+                                                $dr_wid  = (string) ( $dr_item['wamid'] ?? '' );
+                                            ?>
+                                                <div style="font-size:10px; color:#50575e;">
+                                                    #<?php echo esc_html( (string) $dr_idx ); ?> (<?php echo esc_html( (string) ( $dr_item['type'] ?? 'msg' ) ); ?>): <?php echo esc_html( $dr_st ); ?>
+                                                    <?php if ( '' !== $dr_wid ) : ?>
+                                                        <code><?php echo esc_html( substr( $dr_wid, 0, 14 ) ); ?>…</code>
+                                                    <?php endif; ?>
+                                                </div>
+                                            <?php endforeach; ?>
+                                        </div>
+                                    <?php endif; ?>
+                                    <?php if ( SA_WhatsApp_Outbox::STATUS_UNCERTAIN === $status ) :
+                                        $um = is_array( $payload['uncertain_meta'] ?? null ) ? $payload['uncertain_meta'] : [];
+                                    ?>
+                                        <div style="font-size:10px; color:#5b2ca0; background:#f5f0ff; border:1px solid #d5c4ff; border-radius:4px; padding:4px 6px; margin-top:4px;">
+                                            ⚠️ محاولات: <?php echo esc_html( (string) ( $um['attempt_count'] ?? $row['attempt_count'] ?? 1 ) ); ?>
+                                            <?php if ( ! empty( $um['attempted_at'] ) ) : ?>
+                                                | وقت المحاولة: <?php echo esc_html( (string) $um['attempted_at'] ); ?>
+                                            <?php endif; ?>
+                                            <?php if ( ! empty( $row['inbound_message_id'] ) ) : ?>
+                                                <br>inbound: <code><?php echo esc_html( substr( (string) $row['inbound_message_id'], 0, 18 ) ); ?>…</code>
+                                            <?php endif; ?>
+                                        </div>
+                                    <?php endif; ?>
                                     <?php if ( ! empty( $row['last_error'] ) ) : ?>
                                         <div class="sa-outbox-err"><?php echo esc_html( self::redact_sensitive_text( (string) $row['last_error'] ) ); ?></div>
                                     <?php endif; ?>
@@ -457,16 +543,29 @@ class SA_WhatsApp_Outbox_Admin {
                                                 <input type="hidden" name="outbox_id" value="<?php echo esc_attr( (string) $oid ); ?>">
                                                 <button type="submit" class="button button-primary button-small">🚀 إرسال الآن عبر API</button>
                                             </form>
-                                        <?php elseif ( in_array( $status, [ SA_WhatsApp_Outbox::STATUS_FAILED, SA_WhatsApp_Outbox::STATUS_QUEUED ], true ) ) : ?>
+                                        <?php elseif ( SA_WhatsApp_Outbox::STATUS_UNCERTAIN === $status ) : ?>
+                                            <form method="post" action="<?php echo esc_url( $form_url ); ?>" style="margin:0;">
+                                                <?php wp_nonce_field( self::NONCE_ACTION, self::NONCE_FIELD ); ?>
+                                                <input type="hidden" name="sa_outbox_action" value="confirm_uncertain_sent">
+                                                <input type="hidden" name="outbox_id" value="<?php echo esc_attr( (string) $oid ); ?>">
+                                                <button type="submit" class="button button-primary button-small">✅ تأكيد كمرسلة</button>
+                                            </form>
+                                            <form method="post" action="<?php echo esc_url( $form_url ); ?>" style="margin:0;">
+                                                <?php wp_nonce_field( self::NONCE_ACTION, self::NONCE_FIELD ); ?>
+                                                <input type="hidden" name="sa_outbox_action" value="force_retry_uncertain">
+                                                <input type="hidden" name="outbox_id" value="<?php echo esc_attr( (string) $oid ); ?>">
+                                                <button type="submit" class="button button-secondary button-small">⚠️ إعادة الإرسال يدوياً</button>
+                                            </form>
+                                        <?php elseif ( in_array( $status, [ SA_WhatsApp_Outbox::STATUS_FAILED, SA_WhatsApp_Outbox::STATUS_PARTIAL_FAILED, SA_WhatsApp_Outbox::STATUS_QUEUED ], true ) ) : ?>
                                             <form method="post" action="<?php echo esc_url( $form_url ); ?>" style="margin:0;">
                                                 <?php wp_nonce_field( self::NONCE_ACTION, self::NONCE_FIELD ); ?>
                                                 <input type="hidden" name="sa_outbox_action" value="retry_now">
                                                 <input type="hidden" name="outbox_id" value="<?php echo esc_attr( (string) $oid ); ?>">
-                                                <button type="submit" class="button button-secondary button-small">🔁 إعادة المحاولة الآن</button>
+                                                <button type="submit" class="button button-secondary button-small"><?php echo SA_WhatsApp_Outbox::STATUS_PARTIAL_FAILED === $status ? '🔁 استكمال البطاقات المتبقية' : '🔁 إعادة المحاولة الآن'; ?></button>
                                             </form>
                                         <?php endif; ?>
 
-                                        <?php if ( in_array( $status, [ SA_WhatsApp_Outbox::STATUS_DRAFT_READY, SA_WhatsApp_Outbox::STATUS_QUEUED, SA_WhatsApp_Outbox::STATUS_FAILED ], true ) ) : ?>
+                                        <?php if ( in_array( $status, [ SA_WhatsApp_Outbox::STATUS_DRAFT_READY, SA_WhatsApp_Outbox::STATUS_QUEUED, SA_WhatsApp_Outbox::STATUS_FAILED, SA_WhatsApp_Outbox::STATUS_PARTIAL_FAILED, SA_WhatsApp_Outbox::STATUS_UNCERTAIN ], true ) ) : ?>
                                             <form method="post" action="<?php echo esc_url( $form_url ); ?>" style="margin:0;">
                                                 <?php wp_nonce_field( self::NONCE_ACTION, self::NONCE_FIELD ); ?>
                                                 <input type="hidden" name="sa_outbox_action" value="mark_closed">

@@ -289,6 +289,20 @@ class SA_Taxonomy_Tree_Resolver {
                 'keywords'       => [ 'غلايه', 'غلايات', 'كتل', 'kettle' ],
                 'narrowing_hint' => 'هل تفضل غلاية ستانلس أم زجاج، وما السعة المطلوبة؟',
             ],
+            'kitchen_organizer' => [
+                'domain'                           => 'kitchen',
+                'product_type'                     => 'منظم مطبخ',
+                'is_broad'                         => false,
+                'prefer_products_on_parent_fallback' => true,
+                'keywords'                         => [
+                    'منظم مطبخ', 'منظمات مطبخ', 'منظمات المطبخ', 'منظم ادراج', 'منظم بهارات',
+                    'منظم صحون', 'منظم ثلاجه', 'ترتيب المطبخ', 'تنظيم المطبخ', 'تخزين المطبخ',
+                    'يرتب المطبخ', 'يرتب اغراضي', 'منظم', 'منظمات', 'ترتيب', 'تنظيم', 'تخزين',
+                    'رف مطبخ', 'رفوف مطبخ', 'سله مطبخ', 'حافظات مطبخ', 'حافظات طعام',
+                    'kitchen organizer', 'kitchen storage', 'organizer', 'spice rack',
+                ],
+                'narrowing_hint'                   => 'هل تبحث عن منظم بهارات أم رف تخزين أم منظم أدراج المطبخ؟',
+            ],
             'kitchen_parent' => [
                 'domain'         => 'kitchen',
                 'product_type'   => 'أجهزة مطبخ',

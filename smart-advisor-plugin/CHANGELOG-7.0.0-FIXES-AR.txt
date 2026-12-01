@@ -1,0 +1,138 @@
+================================================================================
+سجل الإصلاحات والتدقيق - إضافة Smart Advisor AI Agent (الإصدار 7.0.0)
+================================================================================
+
+تم فحص الإضافة بالكامل مع الحفاظ على جميع وظائف الإصدار 7.0.0، والمهارات،
+ومسارات REST (`smart-advisor/v1/...`)، وتكامل `SA_AutoMate_Integration`، وسلسلة
+مزوّدي الذكاء الاصطناعي (`Gateway -> Ollama -> Gemini`) دون المساس بإعدادات
+Meta أو رقم WhatsApp الإنتاجي أو إرسال رسائل حقيقية أثناء الاختبار.
+
+--------------------------------------------------------------------------------
+أولاً: الإصلاحات الحرجة المطلوبة
+--------------------------------------------------------------------------------
+
+1) استعادة Outbox عند تكرار Webhook (`Idempotency-Replayed`)
+   الملفات المعدلة:
+   - `services/class-meta-whatsapp-webhook.php`
+   - `services/class-whatsapp-outbox.php`
+   التفاصيل:
+   - عند استلام `Idempotency-Replayed: true` من `SA_WhatsApp_Reply` (أي أن الرد
+     حُفظ في Inbox سابقاً وانقطعت العملية قبل إنشاء Outbox)، يتم استرجاع الرد
+     المحفوظ مباشرة دون إعادة استدعاء النموذج أو توليد رد جديد.
+   - يتم التحقق أولاً من `SA_WhatsApp_Outbox::get_by_idempotency_key(...)`؛ فإذا لم
+     يوجد سجل Outbox مرتبط بالرسالة الواردة يُنشأ السجل من الرد المحفوظ باستخدام
+     مفتاح تفرد `whatsapp_cloud:{inbound_message_id}` (المرتبط بـ UNIQUE KEY في
+     قاعدة البيانات) لمنع إنشاء أكثر من سجل للرسالة نفسها.
+   - إذا وُجد السجل مسبقاً في أي حالة (`SENT`، `DELIVERED`، `READ`، `SENDING`،
+     `UNCERTAIN`، `PARTIAL_FAILED`، `FAILED`، `CANCELLED`، `DRAFT_READY`) يتم
+     تجاهل إعادة الإرسال بالكامل مع احترام أوضاع `draft_only` و`schedule_hybrid`
+     و`auto_api`.
+
+2) معالجة حالة عدم الجزم (`UNCERTAIN`) ومنع إعادة الإرسال التلقائي الأعمى
+   الملفات المعدلة:
+   - `services/class-whatsapp-outbox.php`
+   - `services/class-meta-whatsapp-webhook.php`
+   - `core/class-whatsapp-outbox-admin.php`
+   التفاصيل:
+   - إضافة الحالة الجديدة `STATUS_UNCERTAIN` (`UNCERTAIN`) إلى `SA_WhatsApp_Outbox`
+     وإخراجها نهائياً من `get_due_queued()` و`claim_for_send()` و`prepare_for_immediate_retry()`.
+   - إزالة فك قفل `SENDING` التلقائي وإعادة إرساله من `claim_for_send()` لأن واجهة
+     Meta `/messages` لا توفر idempotency تلقائياً عند انقطاع الشبكة (ولذلك لا يُدّعى
+     وجود ضمان exactly-once تلقائي من طرف Meta).
+   - إضافة `reconcile_stale_sending_locks()` لتصفية الأقفال المنتهية وتحويلها إلى
+     `UNCERTAIN` للمراجعة الإدارية بدلاً من إعادة الإرسال التلقائي.
+   - انتقال أي محاولة إرسال غير محسومة (مهلة/خطأ اتصال `WP_Error`، HTTP 408، HTTP >= 500،
+     أو استجابة 2xx بدون `messages[0].id`) إلى `UNCERTAIN` عبر `mark_uncertain()` مع حفظ
+     `inbound_message_id` و`attempt_count` و`attempted_at` وسبب الحالة داخل
+     `payload_json['uncertain_meta']`.
+   - تحديث `get_by_wamid()` و`apply_status_webhook()` لدعم ترقية `UNCERTAIN` إلى
+     `SENT`/`DELIVERED`/`READ` عند وصول إشعار Meta Webhook يحمل الـ `wamid`.
+   - إضافة أدوات المراجعة الإدارية الصريحة في لوحة التحكم:
+     - `confirm_uncertain_sent`: اعتماد العنصر كمرسل (مع إمكانية إدخال `wamid` يدوي).
+     - `force_retry_uncertain`: إعادة إدخال العنصر يدوياً في الطابور بعد التحقق.
+     - `mark_closed`: إغلاق العنصر نهائياً كـ `CANCELLED`.
+
+3) إصلاح إرسال بطاقات المنتجات المتعددة والنتائج الجزئية (`PARTIAL_FAILED`)
+   الملفات المعدلة:
+   - `services/class-meta-whatsapp-webhook.php`
+   - `services/class-whatsapp-outbox.php`
+   - `core/class-whatsapp-outbox-admin.php`
+   التفاصيل:
+   - إضافة الحالة الجديدة `STATUS_PARTIAL_FAILED` (`PARTIAL_FAILED`).
+   - تطوير `send_graph_messages( $messages, $prior_results )` لتتبع نتيجة كل رسالة/بطاقة
+     على حدة في مصفوفة `delivery_results` (حالة كل فهرس، رقم `wamid` الخاص به،
+     رمز HTTP، نص الخطأ المقتضب، حالة التوصيل من Webhook).
+   - الحفاظ على ترتيب الرسائل وروابط المنتجات والصور، والتوقف المنضبط عند أول فشل حتمي
+     أو خطأ غير مؤكد دون إرسال البطاقات اللاحقة خارج الترتيب، مع تعطيل التدهور التلقائي
+     بعد أي استجابة غير مؤكدة.
+   - عدم تسجيل الدفعة كـ `SENT` أبداً إذا نجحت بعض الرسائل وفشلت أخرى: تُحفظ الدفعة
+     بـ `PARTIAL_FAILED` (أو `UNCERTAIN` إن وقع غموض شبكي بعد نجاحات سابقة) مع حفظ جميع
+     `wamids` للرسائل الناجحة.
+   - عند إعادة المحاولة اللاحقة، يتخطى النظام تلقائياً كل فهرس حالته `sent` في
+     `delivery_results` ويرسل الرسائل المتبقية فقط، وتدعم `get_by_wamid()` و`apply_status_webhook()`
+     تحديث حالة كل بطاقة عبر الـ `wamid` الثانوي دون إنهاء حالة `PARTIAL_FAILED` قبل اكتمال الكل.
+
+4) إصلاح فهم اللغة العربية والبحث والميزانية في المتجر
+   الملفات المعدلة:
+   - `services/class-agent-core.php`
+   - `services/class-conversation-analyzer.php`
+   - `services/class-taxonomy-tree-resolver.php`
+   - `services/class-category-intent-service.php`
+   - `services/class-smart-search.php`
+   - `services/class-whatsapp-reply.php`
+   التفاصيل:
+   - توحيد `normalize_ar()` (الألف والهمزات `أ/إ/آ/ٱ -> ا`، التاء المربوطة `ة -> ه`،
+     الياء والألف المقصورة والهمزة على نبرة `ى/ئ -> ي`، `ؤ -> و`، الأرقام العربية/الفارسية
+     `٠-٩ / ۰-۹ -> 0-9`، إزالة التشكيل والتطويل وعلامات الترقيم وتوحيد المسافات) دون
+     تشويه معنى الكلمات.
+   - إضافة `extract_budget_max()` و`extract_search_keywords()` في `SA_Agent_Core`، وتوسيع
+     المصنف المحلي `local_classify_fallback()` و`detect_deterministic_intent()` ليشمل
+     اللهجات (ابغى/ابي/اشتي/بدي/عايز/بكم...) والتحيات المركبة (مثل "هلا والله صباح النور")
+     والموافقات المركبة (مثل "نعم اعتمد").
+   - إضافة مفهوم `kitchen_organizer` في `SA_Taxonomy_Tree_Resolver` قبل المفهوم العام للمطبخ
+     لتحسين دقة البحث عن منظمات المطبخ.
+   - ربط حالة الاختبار: `"ابغى شيء يرتب اغراضي في المطبخ بحدود 300"` -> `intent: product_search`,
+     `tool: smart_search`, `budget_max: 300`، والبحث في منتجات WooCommerce الحقيقية فقط
+     دون اختراع منتجات أو أسعار عند عدم التوفر.
+
+--------------------------------------------------------------------------------
+ثانياً: مشاكل إضافية مكتشفة وموثقة ومعالجة أثناء التدقيق (قاعدة 10)
+--------------------------------------------------------------------------------
+
+1) حذف الميزانية صامتاً في `Service_Conversation_Analyzer::analyze()`
+   - كانت `analyze()` تنفذ `unset( $known['budget_max'], $known['budget_sort'] )` في 3 مواضع،
+     مما يضيع الحد الأعلى للميزانية قبل وصوله لـ `Service_Smart_Search`. تم الإبقاء على
+     `budget_max` و`budget_sort` واستخراجهما في `extract_search_filters()`.
+
+2) تجاهل `budget_max` في مسار البحث التكميلي داخل `Service_Smart_Search`
+   - `find_with_category_filters()` كانت تستدعي `find_by_name_contains()` دون تمرير
+     `budget_max` و`budget_sort`، كما لم تكن `find_by_name_contains()` تستدعي
+     `apply_budget_filter()`. تم إصلاح الموضعين وإضافة تفكيك الكلمات والمرادفات العربية.
+
+3) سقوط فلاتر الميزانية وكلمات التنظيم في `SA_Category_Intent_Service`
+   - `find_direct_products_for_unmatched_query()` لم تكن تمرر `$extracted['filters']`
+     (وبالتالي لم يُطبق `budget_max`)، وكانت كلمات اللهجة/التنظيم مثل "شيء / اغراضي / يرتب /
+     بحدود" تمنع استخراج الكلمات المفتاحية النظيفة. تمت معالجة الموضعين.
+
+4) تسرب نصوص أخطاء حساسة في `Core_Gemini`
+   - أضيفت دالة `Core_Gemini::redact_error_text()` وطُبقت على سجلات الأخطاء ورسائل
+     `WP_Error` المرجعة لإخفاء مفاتيح API ورموز Bearer ورموز Meta قبل الحفظ أو العرض.
+
+5) سقوط احتمالي إلى التوليد العام عند فراغ نتائج `Agent Core` في `SA_WhatsApp_Reply`
+   - عند رجوع 0 منتجات من `TOOL_SMART_SEARCH` أو `TOOL_CATEGORY_PIPELINE` كان المسار قد
+     يسقط إلى رد مولد قد يذكر منتجات غير موجودة؛ أُضيف رد واضح بعدم توفر منتجات مطابقة
+     في المخزون الحقيقي، مع ترقية `search_catalog_by_keyword()` لتطبيق `budget_max`.
+
+6) ثغرة في محاكي قاعدة البيانات داخل `tests/test-7.0.0-phase5-dashboard-and-retry.php`
+   - لم يكن `SA_Phase5_Mock_WPDB::query()` يعالج استعلام `INSERT IGNORE INTO wp_sa_whatsapp_outbox`
+     الفعلي الذي يستخدمه `SA_WhatsApp_Outbox::enqueue()`، كما لم يكن يتعامل مع حالات
+     `PARTIAL_FAILED` و`UNCERTAIN` واستعلام `WHERE status = 'SENDING'`. تم إصلاح المحاكي
+     ليطابق استعلامات `SA_WhatsApp_Outbox` الحقيقية.
+
+--------------------------------------------------------------------------------
+ثالثاً: النسخ الاحتياطية والملفات المضافة
+--------------------------------------------------------------------------------
+- نُسخة احتياطية أصلية محفوظة في: `.backups/pre-7.0.0-audit/` (مكونة من 155 ملفاً، لم تُمس
+  ومُستثناة من حزمة ZIP النهائية).
+- مجموعة اختبارات التراجع الجديدة: `tests/test-7.0.0-phase6-audit-regressions.php` (مربوطة
+  بـ `tests/run-all-7.0.0-tests.php`).

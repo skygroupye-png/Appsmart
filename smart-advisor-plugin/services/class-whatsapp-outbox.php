@@ -20,7 +20,9 @@ class SA_WhatsApp_Outbox {
     const STATUS_SENT                = 'SENT';
     const STATUS_DELIVERED           = 'DELIVERED';
     const STATUS_READ                = 'READ';
+    const STATUS_PARTIAL_FAILED      = 'PARTIAL_FAILED';
     const STATUS_FAILED              = 'FAILED';
+    const STATUS_UNCERTAIN           = 'UNCERTAIN';
     const STATUS_SENT_VIA_PHONE_ECHO = 'SENT_VIA_PHONE_ECHO';
     const STATUS_SUPERSEDED_BY_PHONE = 'SUPERSEDED_BY_PHONE';
     const STATUS_CANCELLED           = 'CANCELLED';
@@ -184,9 +186,11 @@ class SA_WhatsApp_Outbox {
 
         $status = (string) ( $row['status'] ?? '' );
         $blocked_statuses = [
+            self::STATUS_SENDING,
             self::STATUS_SENT,
             self::STATUS_DELIVERED,
             self::STATUS_READ,
+            self::STATUS_UNCERTAIN,
             self::STATUS_SENT_VIA_PHONE_ECHO,
             self::STATUS_SUPERSEDED_BY_PHONE,
             self::STATUS_CANCELLED,
@@ -195,12 +199,14 @@ class SA_WhatsApp_Outbox {
             $blocked_statuses[] = self::STATUS_DRAFT_READY;
         }
         if ( in_array( $status, $blocked_statuses, true ) ) {
-            return [ 'claimed' => false, 'reason' => 'terminal_or_draft', 'row' => $row ];
+            $reason = self::STATUS_UNCERTAIN === $status
+                ? 'uncertain_requires_review'
+                : ( self::STATUS_SENDING === $status ? 'already_sending' : 'terminal_or_draft' );
+            return [ 'claimed' => false, 'reason' => $reason, 'row' => $row ];
         }
 
-        $now_ts = time();
-        $now    = gmdate( 'Y-m-d H:i:s', $now_ts );
-        $lease_stale_before = gmdate( 'Y-m-d H:i:s', $now_ts - self::SENDING_LEASE_SECONDS );
+        $now_ts      = time();
+        $now         = gmdate( 'Y-m-d H:i:s', $now_ts );
         $owner_token = self::generate_token();
 
         $queued_cond = $allow_draft ? 'status IN (%s, %s)' : 'status = %s';
@@ -215,10 +221,11 @@ class SA_WhatsApp_Outbox {
             $params[] = self::STATUS_DRAFT_READY;
         }
         $params[] = self::STATUS_FAILED;
+        $params[] = self::STATUS_PARTIAL_FAILED;
         $params[] = $now;
-        $params[] = self::STATUS_SENDING;
-        $params[] = $lease_stale_before;
 
+        // Note: Stale SENDING locks are NEVER auto-reclaimed/re-sent because Meta Cloud API
+        // /messages lacks automatic idempotency on timeout; stale locks reconcile to UNCERTAIN.
         $updated = $wpdb->query( $wpdb->prepare(
             "UPDATE {$table}
              SET status = %s,
@@ -228,8 +235,7 @@ class SA_WhatsApp_Outbox {
              WHERE id = %d
                AND (
                     {$queued_cond}
-                    OR (status = %s AND attempt_count < max_attempts AND (next_attempt_at IS NULL OR next_attempt_at <= %s))
-                    OR (status = %s AND updated_at <= %s)
+                    OR (status IN (%s, %s) AND attempt_count < max_attempts AND (next_attempt_at IS NULL OR next_attempt_at <= %s))
                )",
             $params
         ) );
@@ -246,9 +252,78 @@ class SA_WhatsApp_Outbox {
     }
 
     /**
-     * Mark claimed Outbox row as SENT and persist Meta outbound wamid.
+     * Reconcile expired SENDING locks into UNCERTAIN instead of blindly auto-resending.
+     *
+     * @param int $lease_seconds
+     * @return int Number of rows transitioned to UNCERTAIN.
      */
-    public static function mark_sent( $outbox_id, $owner_token, $outbound_wamid = '', $http_status = 200 ) {
+    public static function reconcile_stale_sending_locks( $lease_seconds = self::SENDING_LEASE_SECONDS ) {
+        global $wpdb;
+        $table  = $wpdb->prefix . self::TABLE_OUTBOX;
+        $lease  = max( 10, (int) $lease_seconds );
+        $now_ts = time();
+        $now    = gmdate( 'Y-m-d H:i:s', $now_ts );
+        $cutoff = gmdate( 'Y-m-d H:i:s', $now_ts - $lease );
+
+        $stale_rows = (array) $wpdb->get_results( $wpdb->prepare(
+            "SELECT * FROM {$table} WHERE status = %s AND updated_at <= %s ORDER BY id ASC LIMIT 50",
+            self::STATUS_SENDING,
+            $cutoff
+        ), ARRAY_A );
+
+        if ( empty( $stale_rows ) ) {
+            return 0;
+        }
+
+        $count = 0;
+        $err   = 'انتهت مهلة قفل الإرسال دون تأكيد استجابة Meta؛ نُقلت الحالة إلى UNCERTAIN لمنع الإرسال المكرر.';
+        foreach ( $stale_rows as $row ) {
+            $id = absint( $row['id'] ?? 0 );
+            if ( ! $id ) {
+                continue;
+            }
+            $decoded = json_decode( (string) ( $row['payload_json'] ?? '' ), true );
+            $decoded = is_array( $decoded ) ? $decoded : [];
+            $decoded['uncertain_meta'] = [
+                'inbound_message_id'  => (string) ( $row['inbound_message_id'] ?? '' ),
+                'attempt_count'       => (int) ( $row['attempt_count'] ?? 1 ),
+                'attempted_at'        => (string) ( $row['updated_at'] ?? $now ),
+                'reconciled_at'       => $now,
+                'reason'              => 'sending_lease_expired',
+                'previous_updated_at' => (string) ( $row['updated_at'] ?? '' ),
+            ];
+            $pjson = wp_json_encode( $decoded );
+
+            $updated = $wpdb->query( $wpdb->prepare(
+                "UPDATE {$table}
+                 SET status = %s,
+                     owner_token = NULL,
+                     next_attempt_at = NULL,
+                     last_error = %s,
+                     payload_json = %s,
+                     updated_at = %s
+                 WHERE id = %d
+                   AND status = %s
+                   AND updated_at <= %s",
+                self::STATUS_UNCERTAIN,
+                $err,
+                (string) $pjson,
+                $now,
+                $id,
+                self::STATUS_SENDING,
+                $cutoff
+            ) );
+            if ( 1 === (int) $updated ) {
+                $count++;
+            }
+        }
+        return $count;
+    }
+
+    /**
+     * Mark claimed Outbox row as SENT and persist Meta outbound wamid (and optional payload_json).
+     */
+    public static function mark_sent( $outbox_id, $owner_token, $outbound_wamid = '', $http_status = 200, $payload_json = null ) {
         $outbox_id = absint( $outbox_id );
         if ( ! $outbox_id || '' === (string) $owner_token ) {
             return false;
@@ -266,6 +341,11 @@ class SA_WhatsApp_Outbox {
         $params[] = (int) $http_status;
         $params[] = $now;
         $params[] = $now;
+        $payload_sql = '';
+        if ( null !== $payload_json ) {
+            $payload_sql = ', payload_json = %s';
+            $params[] = (string) $payload_json;
+        }
         $params[] = $outbox_id;
         $params[] = (string) $owner_token;
         $params[] = self::STATUS_SENDING;
@@ -279,7 +359,7 @@ class SA_WhatsApp_Outbox {
                  last_error = NULL,
                  next_attempt_at = NULL,
                  sent_at = %s,
-                 updated_at = %s
+                 updated_at = %s{$payload_sql}
              WHERE id = %d
                AND owner_token = %s
                AND status = %s",
@@ -290,9 +370,9 @@ class SA_WhatsApp_Outbox {
     }
 
     /**
-     * Mark claimed Outbox row as FAILED with optional retry schedule.
+     * Mark claimed Outbox row as FAILED with optional retry schedule (and optional payload_json).
      */
-    public static function mark_failed( $outbox_id, $owner_token, $error_message = '', $http_status = null, $retry_delay_seconds = 60 ) {
+    public static function mark_failed( $outbox_id, $owner_token, $error_message = '', $http_status = null, $retry_delay_seconds = 60, $payload_json = null ) {
         $outbox_id = absint( $outbox_id );
         if ( ! $outbox_id || '' === (string) $owner_token ) {
             return false;
@@ -317,6 +397,11 @@ class SA_WhatsApp_Outbox {
             $params[] = $next_at;
         }
         $params[] = $now;
+        $payload_sql = '';
+        if ( null !== $payload_json ) {
+            $payload_sql = ', payload_json = %s';
+            $params[] = (string) $payload_json;
+        }
         $params[] = $outbox_id;
         $params[] = (string) $owner_token;
         $params[] = self::STATUS_SENDING;
@@ -328,7 +413,123 @@ class SA_WhatsApp_Outbox {
                  owner_token = NULL,
                  last_error = %s,
                  next_attempt_at = {$next_at_sql},
-                 updated_at = %s
+                 updated_at = %s{$payload_sql}
+             WHERE id = %d
+               AND owner_token = %s
+               AND status = %s",
+            $params
+        ) );
+
+        return 1 === (int) $updated;
+    }
+
+    /**
+     * Mark claimed Outbox row as PARTIAL_FAILED when some messages in a batch succeeded and others failed.
+     * Preserves primary_wamid and per-message delivery_results so retries skip already-sent cards.
+     */
+    public static function mark_partial_failed( $outbox_id, $owner_token, $primary_wamid = '', $error_message = '', $http_status = null, $retry_delay_seconds = 60, $payload_json = null ) {
+        $outbox_id = absint( $outbox_id );
+        if ( ! $outbox_id || '' === (string) $owner_token ) {
+            return false;
+        }
+        global $wpdb;
+        $table  = $wpdb->prefix . self::TABLE_OUTBOX;
+        $now_ts = time();
+        $now    = gmdate( 'Y-m-d H:i:s', $now_ts );
+        $next_at = null !== $retry_delay_seconds && $retry_delay_seconds > 0
+            ? gmdate( 'Y-m-d H:i:s', $now_ts + min( 3600, (int) $retry_delay_seconds ) )
+            : null;
+        $clean_error = substr( sanitize_text_field( (string) $error_message ), 0, 500 );
+        $wamid       = substr( sanitize_text_field( (string) $primary_wamid ), 0, 191 );
+        $wamid_sql   = '' !== $wamid ? '%s' : 'outbound_wamid';
+        $http_sql    = null === $http_status ? 'NULL' : '%d';
+        $next_at_sql = ( is_string( $next_at ) && '' !== $next_at ) ? '%s' : 'NULL';
+
+        $params = [ self::STATUS_PARTIAL_FAILED ];
+        if ( '' !== $wamid ) {
+            $params[] = $wamid;
+        }
+        if ( null !== $http_status ) {
+            $params[] = (int) $http_status;
+        }
+        $params[] = $clean_error;
+        if ( is_string( $next_at ) && '' !== $next_at ) {
+            $params[] = $next_at;
+        }
+        $params[] = $now;
+        $params[] = $now;
+        $payload_sql = '';
+        if ( null !== $payload_json ) {
+            $payload_sql = ', payload_json = %s';
+            $params[] = (string) $payload_json;
+        }
+        $params[] = $outbox_id;
+        $params[] = (string) $owner_token;
+        $params[] = self::STATUS_SENDING;
+
+        $updated = $wpdb->query( $wpdb->prepare(
+            "UPDATE {$table}
+             SET status = %s,
+                 outbound_wamid = {$wamid_sql},
+                 graph_http_status = {$http_sql},
+                 owner_token = NULL,
+                 last_error = %s,
+                 next_attempt_at = {$next_at_sql},
+                 sent_at = COALESCE(sent_at, %s),
+                 updated_at = %s{$payload_sql}
+             WHERE id = %d
+               AND owner_token = %s
+               AND status = %s",
+            $params
+        ) );
+
+        return 1 === (int) $updated;
+    }
+
+    /**
+     * Mark claimed Outbox row as UNCERTAIN when Meta delivery outcome cannot be verified
+     * (e.g., network timeout, 5xx ambiguity, or 200 OK without wamid). Auto-retry is blocked.
+     */
+    public static function mark_uncertain( $outbox_id, $owner_token, $error_message = '', $http_status = null, $outbound_wamid = '', $payload_json = null ) {
+        $outbox_id = absint( $outbox_id );
+        if ( ! $outbox_id || '' === (string) $owner_token ) {
+            return false;
+        }
+        global $wpdb;
+        $table       = $wpdb->prefix . self::TABLE_OUTBOX;
+        $now         = gmdate( 'Y-m-d H:i:s', time() );
+        $clean_error = substr( sanitize_text_field( (string) $error_message ), 0, 500 );
+        $wamid       = substr( sanitize_text_field( (string) $outbound_wamid ), 0, 191 );
+        $wamid_sql   = '' !== $wamid ? '%s' : 'outbound_wamid';
+        $http_sql    = null === $http_status ? 'NULL' : '%d';
+
+        $params = [ self::STATUS_UNCERTAIN ];
+        if ( '' !== $wamid ) {
+            $params[] = $wamid;
+        }
+        if ( null !== $http_status ) {
+            $params[] = (int) $http_status;
+        }
+        $params[] = $clean_error;
+        $params[] = $now;
+        $payload_sql = '';
+        if ( null !== $payload_json ) {
+            $payload_sql = ', payload_json = %s';
+            $params[] = (string) $payload_json;
+        }
+        $params[] = $outbox_id;
+        $params[] = (string) $owner_token;
+        $params[] = self::STATUS_SENDING;
+
+        $updated = $wpdb->query( $wpdb->prepare(
+            "UPDATE {$table}
+             SET status = %s,
+                 outbound_wamid = {$wamid_sql},
+                 graph_http_status = {$http_sql},
+                 owner_token = NULL,
+                 last_error = %s,
+                 next_attempt_at = NULL,
+                 updated_at = %s{$payload_sql}
              WHERE id = %d
                AND owner_token = %s
                AND status = %s",
@@ -366,8 +567,8 @@ class SA_WhatsApp_Outbox {
     }
 
     /**
-     * Prepare a FAILED or QUEUED Outbox row for immediate manual retry.
-     * Avoids MySQL 0-affected-rows false-negative when a row is already QUEUED.
+     * Prepare a FAILED, PARTIAL_FAILED, or QUEUED Outbox row for immediate manual retry.
+     * Strictly rejects UNCERTAIN rows so they require explicit admin review.
      */
     public static function prepare_for_immediate_retry( $outbox_id ) {
         $outbox_id = absint( $outbox_id );
@@ -379,7 +580,7 @@ class SA_WhatsApp_Outbox {
             return false;
         }
         $cur = (string) ( $row['status'] ?? '' );
-        if ( ! in_array( $cur, [ self::STATUS_FAILED, self::STATUS_QUEUED ], true ) ) {
+        if ( ! in_array( $cur, [ self::STATUS_FAILED, self::STATUS_PARTIAL_FAILED, self::STATUS_QUEUED ], true ) ) {
             return false;
         }
         global $wpdb;
@@ -397,13 +598,14 @@ class SA_WhatsApp_Outbox {
                  owner_token = NULL,
                  updated_at = %s
              WHERE id = %d
-               AND status IN (%s, %s)",
+               AND status IN (%s, %s, %s)",
             self::STATUS_QUEUED,
             $new_max,
             $now,
             $now,
             $outbox_id,
             self::STATUS_FAILED,
+            self::STATUS_PARTIAL_FAILED,
             self::STATUS_QUEUED
         ) );
 
@@ -424,7 +626,109 @@ class SA_WhatsApp_Outbox {
     }
 
     /**
-     * Manually close/cancel an open DRAFT_READY, QUEUED, or FAILED row (e.g., merchant answered from phone).
+     * Explicit admin review action: confirm an UNCERTAIN row was delivered (e.g. checked on WhatsApp/Meta).
+     */
+    public static function confirm_uncertain_sent( $outbox_id, $manual_wamid = '' ) {
+        $outbox_id = absint( $outbox_id );
+        if ( ! $outbox_id ) {
+            return false;
+        }
+        $row = self::get_by_id( $outbox_id );
+        if ( ! $row || self::STATUS_UNCERTAIN !== (string) ( $row['status'] ?? '' ) ) {
+            return false;
+        }
+        global $wpdb;
+        $table   = $wpdb->prefix . self::TABLE_OUTBOX;
+        $now     = gmdate( 'Y-m-d H:i:s', time() );
+        $wamid   = substr( sanitize_text_field( (string) $manual_wamid ), 0, 191 );
+        $decoded = json_decode( (string) ( $row['payload_json'] ?? '' ), true );
+        $decoded = is_array( $decoded ) ? $decoded : [];
+        if ( ! isset( $decoded['uncertain_meta'] ) || ! is_array( $decoded['uncertain_meta'] ) ) {
+            $decoded['uncertain_meta'] = [];
+        }
+        $decoded['uncertain_meta']['resolved_by'] = 'admin_confirm_sent';
+        $decoded['uncertain_meta']['resolved_at'] = $now;
+        $pjson = wp_json_encode( $decoded );
+
+        $wamid_sql = '' !== $wamid ? '%s' : 'outbound_wamid';
+        $params    = [ self::STATUS_SENT ];
+        if ( '' !== $wamid ) {
+            $params[] = $wamid;
+        }
+        $params[] = $now;
+        $params[] = $now;
+        $params[] = (string) $pjson;
+        $params[] = $outbox_id;
+        $params[] = self::STATUS_UNCERTAIN;
+
+        $updated = $wpdb->query( $wpdb->prepare(
+            "UPDATE {$table}
+             SET status = %s,
+                 outbound_wamid = {$wamid_sql},
+                 owner_token = NULL,
+                 last_error = NULL,
+                 next_attempt_at = NULL,
+                 sent_at = COALESCE(sent_at, %s),
+                 updated_at = %s,
+                 payload_json = %s
+             WHERE id = %d
+               AND status = %s",
+            $params
+        ) );
+        return 1 === (int) $updated;
+    }
+
+    /**
+     * Explicit admin review action: manually requeue an UNCERTAIN row after verifying it was not sent.
+     */
+    public static function force_retry_uncertain( $outbox_id ) {
+        $outbox_id = absint( $outbox_id );
+        if ( ! $outbox_id ) {
+            return false;
+        }
+        $row = self::get_by_id( $outbox_id );
+        if ( ! $row || self::STATUS_UNCERTAIN !== (string) ( $row['status'] ?? '' ) ) {
+            return false;
+        }
+        global $wpdb;
+        $table        = $wpdb->prefix . self::TABLE_OUTBOX;
+        $now          = gmdate( 'Y-m-d H:i:s', time() );
+        $attempts     = (int) ( $row['attempt_count'] ?? 0 );
+        $max_attempts = max( 1, (int) ( $row['max_attempts'] ?? 3 ) );
+        $new_max      = ( $attempts >= $max_attempts ) ? ( $attempts + 1 ) : $max_attempts;
+
+        $decoded = json_decode( (string) ( $row['payload_json'] ?? '' ), true );
+        $decoded = is_array( $decoded ) ? $decoded : [];
+        if ( ! isset( $decoded['uncertain_meta'] ) || ! is_array( $decoded['uncertain_meta'] ) ) {
+            $decoded['uncertain_meta'] = [];
+        }
+        $decoded['uncertain_meta']['resolved_by'] = 'admin_force_retry';
+        $decoded['uncertain_meta']['resolved_at'] = $now;
+        $pjson = wp_json_encode( $decoded );
+
+        $updated = $wpdb->query( $wpdb->prepare(
+            "UPDATE {$table}
+             SET status = %s,
+                 max_attempts = %d,
+                 next_attempt_at = %s,
+                 owner_token = NULL,
+                 payload_json = %s,
+                 updated_at = %s
+             WHERE id = %d
+               AND status = %s",
+            self::STATUS_QUEUED,
+            $new_max,
+            $now,
+            (string) $pjson,
+            $now,
+            $outbox_id,
+            self::STATUS_UNCERTAIN
+        ) );
+        return 1 === (int) $updated;
+    }
+
+    /**
+     * Manually close/cancel an open DRAFT_READY, QUEUED, FAILED, PARTIAL_FAILED, or UNCERTAIN row.
      */
     public static function cancel_row( $outbox_id ) {
         $outbox_id = absint( $outbox_id );
@@ -441,13 +745,15 @@ class SA_WhatsApp_Outbox {
                  next_attempt_at = NULL,
                  updated_at = %s
              WHERE id = %d
-               AND status IN (%s, %s, %s)",
+               AND status IN (%s, %s, %s, %s, %s)",
             self::STATUS_CANCELLED,
             $now,
             $outbox_id,
             self::STATUS_DRAFT_READY,
             self::STATUS_QUEUED,
-            self::STATUS_FAILED
+            self::STATUS_FAILED,
+            self::STATUS_PARTIAL_FAILED,
+            self::STATUS_UNCERTAIN
         ) );
         return 1 === (int) $updated;
     }
@@ -479,28 +785,70 @@ class SA_WhatsApp_Outbox {
         $target = $target_map[ $key ];
 
         $rank = [
-            self::STATUS_QUEUED    => 1,
-            self::STATUS_SENDING   => 2,
-            self::STATUS_SENT      => 3,
-            self::STATUS_FAILED    => 3,
-            self::STATUS_DELIVERED => 4,
-            self::STATUS_READ      => 5,
+            self::STATUS_QUEUED         => 1,
+            self::STATUS_SENDING        => 2,
+            self::STATUS_UNCERTAIN      => 2,
+            self::STATUS_PARTIAL_FAILED => 2,
+            self::STATUS_SENT           => 3,
+            self::STATUS_FAILED         => 3,
+            self::STATUS_DELIVERED      => 4,
+            self::STATUS_READ           => 5,
         ];
         $current = (string) ( $row['status'] ?? '' );
-        $cur_rank = $rank[ $current ] ?? 0;
-        $new_rank = $rank[ $target ] ?? 0;
-
-        if ( $new_rank < $cur_rank ) {
-            return false;
-        }
-        if ( $target === $current && self::STATUS_FAILED !== $target ) {
-            return true;
-        }
 
         global $wpdb;
         $table = $wpdb->prefix . self::TABLE_OUTBOX;
         $ts    = ( is_numeric( $timestamp ) && (int) $timestamp > 0 ) ? gmdate( 'Y-m-d H:i:s', (int) $timestamp ) : gmdate( 'Y-m-d H:i:s', time() );
         $now   = gmdate( 'Y-m-d H:i:s', time() );
+
+        // Update per-message delivery_results inside payload_json if present.
+        $decoded         = json_decode( (string) ( $row['payload_json'] ?? '' ), true );
+        $payload_updated = false;
+        $has_unfinished  = false;
+        if ( is_array( $decoded ) && ! empty( $decoded['delivery_results'] ) && is_array( $decoded['delivery_results'] ) ) {
+            foreach ( $decoded['delivery_results'] as &$dr ) {
+                if ( is_array( $dr ) && (string) ( $dr['wamid'] ?? '' ) === $wamid ) {
+                    $dr['delivery_status']     = $key;
+                    $dr['delivery_updated_at'] = $ts;
+                    if ( 'failed' === $key ) {
+                        $dr['status'] = 'failed';
+                        if ( '' !== trim( (string) $error_summary ) ) {
+                            $dr['error'] = substr( sanitize_text_field( (string) $error_summary ), 0, 200 );
+                        }
+                    }
+                    $payload_updated = true;
+                }
+                $item_status = (string) ( $dr['status'] ?? '' );
+                if ( in_array( $item_status, [ 'failed', 'pending', 'uncertain' ], true ) ) {
+                    $has_unfinished = true;
+                }
+            }
+            unset( $dr );
+        }
+
+        if ( $payload_updated ) {
+            $wpdb->query( $wpdb->prepare(
+                "UPDATE {$table} SET payload_json = %s, updated_at = %s WHERE id = %d",
+                (string) wp_json_encode( $decoded ),
+                $now,
+                (int) $row['id']
+            ) );
+        }
+
+        // Preserve PARTIAL_FAILED row status if other cards in the batch are still failed/pending.
+        if ( self::STATUS_PARTIAL_FAILED === $current && $has_unfinished && self::STATUS_FAILED !== $target ) {
+            $target = self::STATUS_PARTIAL_FAILED;
+        }
+
+        $cur_rank = $rank[ $current ] ?? 0;
+        $new_rank = $rank[ $target ] ?? 0;
+
+        if ( $new_rank < $cur_rank ) {
+            return $payload_updated;
+        }
+        if ( $target === $current && self::STATUS_FAILED !== $target && self::STATUS_PARTIAL_FAILED !== $target ) {
+            return true;
+        }
 
         $sent_at      = $row['sent_at'] ?? null;
         $delivered_at = $row['delivered_at'] ?? null;
@@ -516,8 +864,11 @@ class SA_WhatsApp_Outbox {
             if ( empty( $sent_at ) ) { $sent_at = $ts; }
             if ( empty( $delivered_at ) ) { $delivered_at = $ts; }
             if ( empty( $read_at ) ) { $read_at = $ts; }
-        } elseif ( self::STATUS_FAILED === $target && '' !== trim( (string) $error_summary ) ) {
+        } elseif ( ( self::STATUS_FAILED === $target || self::STATUS_PARTIAL_FAILED === $target ) && '' !== trim( (string) $error_summary ) ) {
             $last_error = substr( sanitize_text_field( (string) $error_summary ), 0, 500 );
+        }
+        if ( self::STATUS_UNCERTAIN === $current && in_array( $target, [ self::STATUS_SENT, self::STATUS_DELIVERED, self::STATUS_READ ], true ) ) {
+            $last_error = null;
         }
 
         $sent_has      = is_string( $sent_at ) && '' !== $sent_at;
@@ -645,6 +996,7 @@ class SA_WhatsApp_Outbox {
 
     /**
      * Fetch Outbox rows ready for scheduled background retry or hybrid delay dispatch.
+     * Strictly excludes UNCERTAIN and SENDING rows so ambiguous deliveries never auto-resend.
      */
     public static function get_due_queued( $limit = 20 ) {
         global $wpdb;
@@ -655,13 +1007,14 @@ class SA_WhatsApp_Outbox {
             "SELECT * FROM {$table}
              WHERE (
                 status = %s
-                OR (status = %s AND attempt_count < max_attempts)
+                OR (status IN (%s, %s) AND attempt_count < max_attempts)
              )
                AND (next_attempt_at IS NULL OR next_attempt_at <= %s)
              ORDER BY id ASC
              LIMIT %d",
             self::STATUS_QUEUED,
             self::STATUS_FAILED,
+            self::STATUS_PARTIAL_FAILED,
             $now,
             $limit
         ), ARRAY_A );
@@ -709,9 +1062,38 @@ class SA_WhatsApp_Outbox {
     }
 
     public static function get_by_wamid( $wamid ) {
+        $wamid = trim( (string) $wamid );
+        if ( '' === $wamid ) {
+            return null;
+        }
         global $wpdb;
         $table = $wpdb->prefix . self::TABLE_OUTBOX;
-        return $wpdb->get_row( $wpdb->prepare( "SELECT * FROM {$table} WHERE outbound_wamid = %s LIMIT 1", (string) $wamid ), ARRAY_A );
+        $row   = $wpdb->get_row( $wpdb->prepare( "SELECT * FROM {$table} WHERE outbound_wamid = %s LIMIT 1", $wamid ), ARRAY_A );
+        if ( is_array( $row ) ) {
+            return $row;
+        }
+        $like = '%' . ( method_exists( $wpdb, 'esc_like' ) ? $wpdb->esc_like( $wamid ) : addcslashes( $wamid, '_%\\' ) ) . '%';
+        $candidates = (array) $wpdb->get_results( $wpdb->prepare(
+            "SELECT * FROM {$table} WHERE payload_json LIKE %s ORDER BY id DESC LIMIT 20",
+            $like
+        ), ARRAY_A );
+        foreach ( $candidates as $cand ) {
+            $decoded = json_decode( (string) ( $cand['payload_json'] ?? '' ), true );
+            if ( ! is_array( $decoded ) ) {
+                continue;
+            }
+            if ( ! empty( $decoded['wamids'] ) && is_array( $decoded['wamids'] ) && in_array( $wamid, $decoded['wamids'], true ) ) {
+                return $cand;
+            }
+            if ( ! empty( $decoded['delivery_results'] ) && is_array( $decoded['delivery_results'] ) ) {
+                foreach ( $decoded['delivery_results'] as $dr ) {
+                    if ( is_array( $dr ) && (string) ( $dr['wamid'] ?? '' ) === $wamid ) {
+                        return $cand;
+                    }
+                }
+            }
+        }
+        return null;
     }
 
     public static function purge_old_records( $retention_days = null ) {
@@ -748,7 +1130,9 @@ class SA_WhatsApp_Outbox {
             self::STATUS_SENT,
             self::STATUS_DELIVERED,
             self::STATUS_READ,
+            self::STATUS_PARTIAL_FAILED,
             self::STATUS_FAILED,
+            self::STATUS_UNCERTAIN,
             self::STATUS_SENT_VIA_PHONE_ECHO,
             self::STATUS_SUPERSEDED_BY_PHONE,
             self::STATUS_CANCELLED,

@@ -158,7 +158,7 @@ class SA_Agent_Core {
                 return 'approve';
             }
         }
-        if ( preg_match( '/^(?:نعم|موافق|اكد|اعتمد)\s+(?:اضف|نفذ|ارسل|اكمل|الطلب|السله|السلة)$/u', $norm ) ) {
+        if ( preg_match( '/^(?:نعم|ايوه|ايوا|موافق|اكيد|اكد|اعتمد)\s+(?:موافق|اكد|تاكيد|اعتمد|تم|اضف|نفذ|ارسل|اكمل|الطلب|السله|السلة)$/u', $norm ) ) {
             return 'approve';
         }
 
@@ -190,8 +190,8 @@ class SA_Agent_Core {
             ];
         }
 
-        // Handoff to human support
-        if ( preg_match( '/(?:اريد موظف|موظف خدمه|موظف خدمة|تحدث مع شخص|التحدث مع موظف|خدمه العملاء|خدمة العملاء|اريد تقديم شكوي|اريد تقديم شكوى|شكوي|شكوى)/u', $norm ) ) {
+        // Handoff to human support (MSA + Gulf/Egyptian/Levantine/Yemeni dialects)
+        if ( preg_match( '/(?:اريد موظف|ابغى موظف|ابغي موظف|ابي موظف|اشتي موظف|بدي موظف|عايز موظف|اكلم موظف|كلمني موظف|تحويل لموظف|حولني لموظف|موظف خدمه|موظف خدمة|تحدث مع شخص|التحدث مع موظف|خدمه العملاء|خدمة العملاء|دعم بشري|مندوب المبيعات|اريد تقديم شكوى|تقديم شكوى|شكوى)/u', $norm ) ) {
             return [
                 'intent'      => self::INTENT_HANDOFF,
                 'tool'        => self::TOOL_CUSTOMER_SERVICE,
@@ -201,8 +201,8 @@ class SA_Agent_Core {
             ];
         }
 
-        // Product comparison
-        if ( preg_match( '/(?:قارن|مقارنه|مقارنة|الفرق بين|وش الفرق|ما الفرق|ايهما افضل|أيهما أفضل|compare)/u', $norm ) ) {
+        // Product comparison (MSA + dialects)
+        if ( preg_match( '/(?:قارن|مقارنه|مقارنة|الفرق بين|وش الفرق|ايش الفرق|شو الفرق|ايه الفرق|ما الفرق|ايهما افضل|أيهما أفضل|اي واحد افضل|ايهم افضل|ايش الاحسن|وش الاحسن|compare)/u', $norm ) ) {
             return [
                 'intent'       => self::INTENT_COMPARE_PRODUCTS,
                 'tool'         => self::TOOL_COMPARE_PRODUCTS,
@@ -253,8 +253,9 @@ class SA_Agent_Core {
             ];
         }
 
-        // Short greeting
-        if ( self::utf8_len( $norm ) <= 40 && preg_match( '/^(?:السلام عليكم|وعليكم السلام|مرحبا|مرحباً|اهلا|اهلا وسهلا|هلا|هاي|صباح الخير|صباح النور|مساء الخير|مساء النور|كيف الحال|شلونك|hi|hello)$/u', $norm ) ) {
+        // Short greeting (MSA + Arabic dialects, including compound greetings like "هلا والله صباح النور")
+        $greet_atom = '(?:السلام عليكم ورحمه الله وبركاته|السلام عليكم ورحمه الله|السلام عليكم|وعليكم السلام|مرحبا بكم|مرحبا|اهلا وسهلا|اهلا|اهلين|مراحب|هلا والله|يا هلا|هلا|حيالله|الله يسعدك|صباح الخير|صباح النور|صبحكم الله بالخير|مساء الخير|مساء النور|مساكم الله بالخير|كيف الحال|كيف حالك|شلونك|ازيك|عامل ايه|هاي|سلام|hi|hello)';
+        if ( self::utf8_len( $norm ) <= 50 && preg_match( '/^' . $greet_atom . '(?:\s+' . $greet_atom . ')?$/u', $norm ) ) {
             return [
                 'intent'      => self::INTENT_GREETING,
                 'tool'        => self::TOOL_NONE,
@@ -394,28 +395,31 @@ PROMPT;
      * Local deterministic fallback classifier when Core_Gemini is unavailable or returns invalid JSON.
      */
     public static function local_classify_fallback( $message, array $active_ctx = [], array $known_ctx = [], $fallback_triggered = true, $trace_id = '' ) {
-        $norm = self::normalize_ar( $message );
+        $norm       = self::normalize_ar( $message );
+        $budget_max = self::extract_budget_max( $message );
+        $keywords   = self::extract_search_keywords( $message );
+
         $has_search_signal = (bool) preg_match(
-            '/(?:ابحث|بحث|عندكم|متوفر|يوجد|بكم|سعر|كم سعر|اريد|ابغى|احتاج|افضل|رشح|اقترح|مواصفات|مقاس|لون|ماركه|ماركة|موديل|بديل|منتج|منتجات)/u',
+            '/(?:ابحث|بحث|عندكم|لديكم|متوفر|يوجد|تبيعون|بكم|بكام|كم سعر|سعره|سعر|اريد|ابغي|ابغى|ابي|اشتي|بدي|عايز|عاوز|ودي|احتاج|افضل|رشح|اقترح|مواصفات|مقاس|لون|ماركه|موديل|بديل|منتج|منتجات|شيء|شي|حاجه|غرض|اغراض|يرتب|ترتيب|ينظم|تنظيم|منظم|تخزين|مطبخ|هدايا|هديه|ساعه|حذاء|عطر|مفروشات|ملابس|شنطه|حقيبه|سماعه|كريم|بشره|شعر)/u',
             $norm
         );
 
-        // Extract optional numeric budget constraint cleanly (ignores small numbers < 50 like shoe sizes)
-        $budget_max = null;
-        if ( preg_match( '/(?:تحت|اقل من|بحدود|ميزانيه|ميزانية|ما يتجاوز|لا يزيد عن)\s*([0-9]{2,6})/u', $norm, $bm ) ) {
-            $budget_max = (float) $bm[1];
+        // Price inquiry or explicit budget paired with at least one content word also signals product search
+        if ( ! $has_search_signal && null !== $budget_max && '' !== $keywords ) {
+            $has_search_signal = true;
         }
 
         if ( $has_search_signal || ! empty( $active_ctx['product_type'] ) || ! empty( $known_ctx['type'] ) ) {
+            $search_query = '' !== $keywords ? $keywords : sanitize_text_field( $message );
             return [
                 'trace_id'           => $trace_id ?: self::generate_trace_id(),
                 'intent'             => self::INTENT_PRODUCT_SEARCH,
                 'tool'               => self::TOOL_SMART_SEARCH,
-                'search_query'       => sanitize_text_field( $message ),
+                'search_query'       => $search_query,
                 'category_hint'      => sanitize_text_field( (string) ( $active_ctx['product_type'] ?? $known_ctx['type'] ?? '' ) ),
                 'attributes'         => [ 'budget_max' => $budget_max ],
                 'requires_approval'  => false,
-                'confidence'         => 0.7,
+                'confidence'         => null !== $budget_max ? 0.85 : 0.75,
                 'engine_used'        => 'local_rules',
                 'fallback_triggered' => (bool) $fallback_triggered,
                 'safe_reply'         => '',
@@ -437,6 +441,74 @@ PROMPT;
             'safe_reply'         => 'أهلاً بك! فضلاً اكتب اسم المنتج أو القسم الذي تبحث عنه (أو اكتب *عروض* لمشاهدة التخفيضات الحالية) وسأخدمك فوراً.',
             'source'             => 'local_fallback',
         ];
+    }
+
+    /**
+     * Extract numeric maximum budget constraint from Arabic/English phrases cleanly.
+     * Supports Arabic-Indic (٠-٩) & Persian (۰-۹) digits and dialect phrasing.
+     *
+     * @param string $message
+     * @return float|null
+     */
+    public static function extract_budget_max( $message ) {
+        $norm = self::normalize_ar( $message );
+        if ( '' === $norm ) {
+            return null;
+        }
+        // Explicitly support "من 100 الى 300" / "بين 100 و 300"
+        if ( preg_match( '/(?:من|بين)\s*(\d+(?:\.\d+)?)\s*(?:الى|حتي|حتى|و|\-)\s*(\d+(?:\.\d+)?)/u', $norm, $rm ) ) {
+            $hi = (float) $rm[2];
+            if ( $hi > 0 ) {
+                return $hi;
+            }
+        }
+        $pattern = '/(?:تحت|اقل من|دون|بحدود|في حدود|علي حدود|على حدود|ميزانيه|ميزانيتي|لا يتجاوز|ما يتجاوز|لا تتجاوز|ما تتجاوز|لا يزيد عن|ما يزيد عن|حد اقصي|بحد اقصي|بحد اقصى|حتي|حتى|بسعر لا يتجاوز|بسعر)\s*[:\-]?\s*(\d+(?:\.\d+)?)/u';
+        if ( preg_match( $pattern, $norm, $m ) ) {
+            $val = (float) $m[1];
+            return $val > 0 ? $val : null;
+        }
+        return null;
+    }
+
+    /**
+     * Extract meaningful catalog search keywords from a colloquial Arabic query
+     * without stripping semantic meaning (e.g. "يرتب اغراضي في المطبخ" -> retains kitchen/organizer cues).
+     *
+     * @param string $message
+     * @return string
+     */
+    public static function extract_search_keywords( $message ) {
+        $norm = self::normalize_ar( $message );
+        if ( '' === $norm ) {
+            return '';
+        }
+        // Strip budget phrase first so price digits do not pollute product name search
+        $clean = preg_replace(
+            '/(?:من|بين)\s*\d+(?:\.\d+)?\s*(?:الى|حتي|حتى|و|\-)\s*\d+(?:\.\d+)?|(?:تحت|اقل من|دون|بحدود|في حدود|ميزانيه|ميزانيتي|لا يتجاوز|ما يتجاوز|لا يزيد عن|ما يزيد عن|حد اقصي|بحد اقصي|حتي|حتى|بسعر لا يتجاوز|بسعر)\s*[:\-]?\s*\d+(?:\.\d+)?\s*(?:ريال|ر\.?س|رس|درهم|دولار|جنيه|دينار)?/u',
+            ' ',
+            $norm
+        );
+        $stopwords = [
+            'ابغي', 'ابغى', 'ابي', 'اشتي', 'بدي', 'عايز', 'عاوز', 'ودي', 'اريد', 'ابحث', 'بحث',
+            'عن', 'في', 'من', 'علي', 'على', 'الي', 'إلى', 'مع', 'و', 'او', 'ام', 'هل', 'لي', 'لك',
+            'عندكم', 'لديكم', 'متوفر', 'يوجد', 'تبيعون', 'ممكن', 'لو', 'سمحت', 'فضلك',
+            'بكم', 'بكام', 'كم', 'سعر', 'سعره', 'اسعار', 'شيء', 'شئ', 'شي', 'حاجه', 'غرض', 'اغراض', 'اغراضي',
+            'حق', 'حقت', 'حقين', 'بتاع', 'تبع', 'اللي', 'الي', 'عشان', 'علشان', 'لجل', 'لاجل',
+            'ريال', 'رس', 'درهم', 'دولار', 'جنيه', 'دينار', 'ممتاز', 'كويس', 'زين', 'حلو',
+        ];
+        $stop_map = array_flip( $stopwords );
+        $tokens   = preg_split( '/\s+/u', trim( (string) $clean ), -1, PREG_SPLIT_NO_EMPTY );
+        $kept     = [];
+        foreach ( $tokens as $tok ) {
+            if ( isset( $stop_map[ $tok ] ) ) {
+                continue;
+            }
+            if ( preg_match( '/^\d+(?:\.\d+)?$/', $tok ) ) {
+                continue;
+            }
+            $kept[] = $tok;
+        }
+        return trim( implode( ' ', $kept ) );
     }
 
     /**
@@ -581,11 +653,21 @@ PROMPT;
         return null;
     }
 
-    private static function normalize_ar( $text ) {
+    public static function normalize_ar( $text ) {
         $s = trim( strip_tags( (string) $text ) );
+        $digits = [
+            '٠'=>'0','١'=>'1','٢'=>'2','٣'=>'3','٤'=>'4','٥'=>'5','٦'=>'6','٧'=>'7','٨'=>'8','٩'=>'9',
+            '۰'=>'0','۱'=>'1','۲'=>'2','۳'=>'3','۴'=>'4','۵'=>'5','۶'=>'6','۷'=>'7','۸'=>'8','۹'=>'9',
+        ];
+        $s = strtr( $s, $digits );
         $s = preg_replace( '/[\x{064B}-\x{065F}\x{0670}\x{0640}]/u', '', $s );
-        $s = str_replace( [ 'أ', 'إ', 'آ', 'ة', 'ى' ], [ 'ا', 'ا', 'ا', 'ه', 'ي' ], $s );
+        $s = str_replace(
+            [ 'أ', 'إ', 'آ', 'ٱ', 'ة', 'ى', 'ؤ', 'ئ' ],
+            [ 'ا', 'ا', 'ا', 'ا', 'ه', 'ي', 'و', 'ي' ],
+            $s
+        );
         $s = function_exists( 'mb_strtolower' ) ? mb_strtolower( $s, 'UTF-8' ) : strtolower( $s );
+        $s = preg_replace( '/[؟?!.,،؛:"\'()\[\]{}\/\\\\]+/u', ' ', (string) $s );
         return trim( preg_replace( '/\s+/u', ' ', (string) $s ) );
     }
 

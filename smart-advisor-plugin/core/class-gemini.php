@@ -129,6 +129,7 @@ class Core_Gemini {
                         'steps'              => $steps,
                     ];
                     if ( class_exists( 'SA_Diagnostic_Logger' ) ) {
+                        $err_msg = self::redact_error_text( $result->get_error_message() );
                         SA_Diagnostic_Logger::log_event( [
                             'operation'          => 'wp_ai_engine',
                             'method'             => 'INTERNAL',
@@ -137,7 +138,7 @@ class Core_Gemini {
                             'auth_state'         => ( 'auth_error' === $code ) ? 'AUTH_REJECTED' : 'NONE',
                             'stage'              => 'engine_selected',
                             'error_code'         => $code,
-                            'short_description'  => $result->get_error_message(),
+                            'short_description'  => $err_msg,
                             'engine'             => $engine_label,
                             'fallback_triggered' => $fallback_triggered,
                             'outcome'            => 'FAILURE',
@@ -241,14 +242,34 @@ class Core_Gemini {
     }
 
     // -------------------------------------------------------------------------
-    // Throttled logging
+    // Throttled logging & Secret redaction
     // -------------------------------------------------------------------------
 
+    private static function redact_error_text( $text ) {
+        $text = (string) $text;
+        if ( '' === $text ) {
+            return '';
+        }
+        if ( class_exists( 'SA_Diagnostic_Logger' ) && method_exists( 'SA_Diagnostic_Logger', 'redact_text' ) ) {
+            $text = SA_Diagnostic_Logger::redact_text( $text );
+        }
+        $patterns = [
+            '/\bBearer\s+[A-Za-z0-9._\-]{8,}\b/i',
+            '/\bAIza[0-9A-Za-z\-_]{20,}\b/',
+            '/\bsk-[A-Za-z0-9]{16,}\b/',
+            '/\bEAA[A-Za-z0-9]{16,}\b/',
+            '/([?&](?:key|api_key|token|access_token|secret)=)[^&\s]+/i',
+        ];
+        $text = (string) preg_replace( $patterns, '[REDACTED]', $text );
+        return sanitize_text_field( $text );
+    }
+
     private static function throttled_log( $msg ) {
-        $key = 'sa_log_' . md5( $msg );
+        $clean = self::redact_error_text( $msg );
+        $key   = 'sa_log_' . md5( $clean );
         if ( get_transient( $key ) !== false ) return;
         set_transient( $key, 1, 60 );
-        error_log( '[SA] ' . $msg );
+        error_log( '[SA] ' . $clean );
     }
 
     // -------------------------------------------------------------------------
@@ -297,7 +318,7 @@ class Core_Gemini {
         if ( $code < 200 || $code >= 300 ) {
             $type = self::classify_http_error( $code );
             $msg  = $data['error']['message'] ?? "HTTP {$code}";
-            return new WP_Error( $type, sanitize_text_field( $msg ) );
+            return new WP_Error( $type, self::redact_error_text( $msg ) );
         }
 
         $reply = $data['choices'][0]['message']['content'] ?? '';
@@ -434,7 +455,7 @@ class Core_Gemini {
         if ( $code < 200 || $code >= 300 ) {
             $type = self::classify_http_error( $code );
             $msg  = $data['error']['message'] ?? "HTTP {$code}";
-            return new WP_Error( $type, sanitize_text_field( $msg ) );
+            return new WP_Error( $type, self::redact_error_text( $msg ) );
         }
 
         $reply = $data['candidates'][0]['content']['parts'][0]['text'] ?? '';

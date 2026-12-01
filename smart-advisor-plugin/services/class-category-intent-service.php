@@ -655,7 +655,7 @@ class SA_Category_Intent_Service {
                 : ( class_exists( 'SA_Taxonomy_Tree_Resolver' )
                     ? SA_Taxonomy_Tree_Resolver::get_synonym_pool( $direct_needle . ' ' . $raw_message )
                     : [] );
-            $direct_products = self::find_direct_products_for_unmatched_query( $direct_needle, $raw_message, $fallback_synonyms );
+            $direct_products = self::find_direct_products_for_unmatched_query( $direct_needle, $raw_message, $fallback_synonyms, (array) ( $extracted['filters'] ?? [] ) );
             if ( ! empty( $direct_products ) ) {
                 return self::build_direct_product_fallback_result( $direct_needle, $direct_products, $ctx, $config );
             }
@@ -933,8 +933,8 @@ class SA_Category_Intent_Service {
             $filters['size'] = 'نفر';
         }
 
-        // Budget / price limit ("تحت 200", "أقل من 150", "بحدود 100", "ميزانية 300")
-        if ( preg_match( '/(?:تحت|اقل من|بحدود|لا يتجاوز|حتى|ميزانيه|بسعر)\s*(\d+(?:\.\d+)?)/iu', $norm, $m ) ) {
+        // Budget / price limit ("تحت 200", "أقل من 150", "بحدود 100", "ما يتجاوز 300", "ميزانية 300")
+        if ( preg_match( '/(?:تحت|اقل من|دون|بحدود|في حدود|لا يتجاوز|ما يتجاوز|لا يزيد عن|ما يزيد عن|حتي|حتى|ميزانيه|ميزانيتي|بسعر لا يتجاوز|بسعر)\s*[:\-]?\s*(\d+(?:\.\d+)?)/iu', $norm, $m ) ) {
             $cap = (float) $m[1];
             if ( $cap > 0 ) {
                 $filters['budget_max'] = $cap;
@@ -1980,7 +1980,7 @@ class SA_Category_Intent_Service {
         return trim( (string) $stripped );
     }
 
-    private static function find_direct_products_for_unmatched_query( $needle, $raw_message, $synonym_terms = [] ) {
+    private static function find_direct_products_for_unmatched_query( $needle, $raw_message, $synonym_terms = [], $filters = [] ) {
         $needle = trim( (string) $needle );
         if ( '' === $needle ) {
             return [];
@@ -1992,17 +1992,25 @@ class SA_Category_Intent_Service {
             return [];
         }
 
+        $budget_max = ( isset( $filters['budget_max'] ) && is_numeric( $filters['budget_max'] ) && (float) $filters['budget_max'] > 0 )
+            ? (float) $filters['budget_max']
+            : null;
+
         $noise_terms = [
             'علي', 'الي', 'من', 'عن', 'في', 'مع', 'هذا', 'هذه', 'هذي', 'يعني', 'انتبه',
             'صوره', 'صور', 'بالطبيعه', 'طبيعه', 'حقيقه', 'ممكن', 'سمحت', 'طيب', 'شكرا',
             'سلام', 'سلامه', 'كبير', 'كبيره', 'صغير', 'صغيره', 'صغار', 'طويل', 'عريض',
             'جوار', 'شارع', 'حاره', 'جسر', 'غير', 'رئيك', 'رايك', 'اسيت', 'منكم',
+            'شيء', 'شئ', 'شي', 'حاجه', 'غرض', 'اغراض', 'اغراضي', 'بحدود', 'حدود', 'تحت', 'اقل', 'ميزانيه', 'ريال', 'رس',
             'hola', 'quiero', 'mas', 'informacion', 'more', 'info', 'photo', 'picture',
         ];
         $needle_tokens = array_values( array_diff(
             preg_split( '/\s+/u', self::normalize_ar( $needle ), -1, PREG_SPLIT_NO_EMPTY ),
             $noise_terms
         ) );
+        $needle_tokens = array_values( array_filter( $needle_tokens, function( $t ) {
+            return ! preg_match( '/^\d+(?:\.\d+)?$/', (string) $t );
+        } ) );
         $has_substantive_token = false;
         foreach ( $needle_tokens as $nt ) {
             if ( self::str_len( $nt ) >= 3 ) {
@@ -2018,6 +2026,8 @@ class SA_Category_Intent_Service {
             $clean_needle = ! empty( $needle_tokens ) ? implode( ' ', $needle_tokens ) : $needle;
             $found = Service_Smart_Search::find_by_name_contains( $clean_needle, 5, [
                 'synonym_terms' => (array) $synonym_terms,
+                'budget_max'    => $budget_max,
+                'budget_sort'   => $filters['budget_sort'] ?? null,
             ] );
             if ( ! empty( $found ) ) {
                 return $found;
@@ -2052,6 +2062,10 @@ class SA_Category_Intent_Service {
             if ( ! is_object( $p ) ) continue;
             if ( method_exists( $p, 'is_visible' ) && ! $p->is_visible() ) continue;
             if ( method_exists( $p, 'is_in_stock' ) && ! $p->is_in_stock() ) continue;
+            $pprice = method_exists( $p, 'get_price' ) ? (float) $p->get_price() : 0.0;
+            if ( $pprice <= 0 || ( null !== $budget_max && $pprice > $budget_max ) ) {
+                continue;
+            }
             $pname = self::normalize_ar( (string) $p->get_name() );
             $pdesc = self::normalize_ar( method_exists( $p, 'get_short_description' ) ? (string) $p->get_short_description() : '' );
             $hit_score = 0;
@@ -2088,7 +2102,7 @@ class SA_Category_Intent_Service {
                     'id'                => $pid,
                     'name'              => (string) $p->get_name(),
                     'price'             => $price,
-                    'price_numeric'     => (float) $p->get_price(),
+                    'price_numeric'     => $pprice,
                     'currency'          => function_exists( 'get_woocommerce_currency' ) ? get_woocommerce_currency() : '',
                     'short_description' => trim( wp_strip_all_tags( (string) $p->get_short_description() ) ),
                     'image'             => $img_url,
@@ -2176,13 +2190,15 @@ class SA_Category_Intent_Service {
         }
 
         $explained = [
-            'في', 'من', 'علي', 'على', 'عن', 'و', 'ال', 'مع', 'ل', 'ام', 'او', 'ولا', 'هل', 'لي', 'لك', 'كم', 'بكم',
-            'اشتي', 'ابغي', 'ابغى', 'ابي', 'اريد', 'عايز', 'ابحث', 'عندكم', 'لديكم', 'معكم', 'لكم',
+            'في', 'من', 'علي', 'على', 'عن', 'و', 'ال', 'مع', 'ل', 'ام', 'او', 'ولا', 'هل', 'لي', 'لك', 'كم', 'بكم', 'بكام',
+            'اشتي', 'ابغي', 'ابغى', 'ابي', 'بدي', 'اريد', 'عايز', 'عاوز', 'ودي', 'ابحث', 'عندكم', 'لديكم', 'معكم', 'لكم',
             'يوجد', 'متوفر', 'متوفرة', 'متوفره', 'متاح', 'متاحة', 'متاحه', 'موجود', 'موجوده', 'موجودة',
             'تبيعون', 'ارسل', 'اعطني', 'عطني', 'ابعت', 'ابعث', 'هات', 'وين', 'فين', 'شوف',
             'اشتري', 'شراء', 'ارغب', 'ممكن', 'لو', 'سمحت', 'سمحتم', 'فضلك', 'بليز', 'متجر', 'بالمتجر',
-            'محل', 'حاليا', 'يا', 'اخي', 'اختي', 'بس', 'فقط', 'طيب', 'اذا', 'تكرمت', 'ما',
+            'محل', 'حاليا', 'يا', 'اخي', 'اختي', 'بس', 'فقط', 'طيب', 'اذا', 'تكرمت', 'ما', 'لا',
             'اسم', 'منتج', 'منتجات', 'نوع', 'موديل', 'ماركه', 'ماركة', 'رابط', 'لينك', 'تصنيف', 'قسم', 'فئه',
+            'شيء', 'شئ', 'شي', 'حاجه', 'غرض', 'اغراض', 'اغراضي', 'يرتب', 'رتب', 'ترتيب', 'لترتيب', 'ينظم', 'نظم', 'تنظيم', 'لتنظيم', 'تخزين',
+            'افضل', 'احسن', 'مناسب', 'مناسبه', 'عملي', 'عمليه', 'ممتاز', 'كويس', 'زين', 'حدود', 'يتجاوز', 'يزيد',
             'هذا', 'هذه', 'هذي', 'هو', 'هي', 'تصفح', 'عرض', 'اعرض', 'مشاهده', 'مواصفات', 'تفاصيل',
             'صوره', 'صور', 'صوؤ', 'صوور', 'بالطبيعه', 'طبيعه', 'حقيقه', 'فعليه', 'فيديو',
             'مرحبا', 'يمكنني', 'الحصول', 'حصول', 'مزيد', 'معلومات', 'حول', 'موقعكم',

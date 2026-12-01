@@ -175,11 +175,21 @@ class SA_Phase5_Mock_WPDB {
             }
             return [];
         }
+        if ( preg_match( "/WHERE status = 'SENDING' AND updated_at <= '([^']+)'/", $s, $m ) ) {
+            $cutoff = stripslashes( $m[1] );
+            $out = [];
+            foreach ( $this->rows as $r ) {
+                if ( 'SENDING' === $r['status'] && (string) ( $r['updated_at'] ?? '' ) <= $cutoff ) {
+                    $out[] = $r;
+                }
+            }
+            return $out;
+        }
         if ( false !== strpos( $s, 'WHERE (' ) && false !== strpos( $s, 'next_attempt_at' ) ) {
             $now = gmdate( 'Y-m-d H:i:s', time() );
             $out = [];
             foreach ( $this->rows as $r ) {
-                $ok_status = ( 'QUEUED' === $r['status'] ) || ( 'FAILED' === $r['status'] && (int) $r['attempt_count'] < (int) $r['max_attempts'] );
+                $ok_status = ( 'QUEUED' === $r['status'] ) || ( in_array( $r['status'], [ 'FAILED', 'PARTIAL_FAILED' ], true ) && (int) $r['attempt_count'] < (int) $r['max_attempts'] );
                 $ok_due    = ( null === $r['next_attempt_at'] || $r['next_attempt_at'] <= $now );
                 if ( $ok_status && $ok_due ) $out[] = $r;
             }
@@ -202,12 +212,37 @@ class SA_Phase5_Mock_WPDB {
 
     public function query( $sql ) {
         $s = (string) $sql;
+        // enqueue (INSERT IGNORE INTO wp_sa_whatsapp_outbox)
+        if ( false !== strpos( $s, 'INSERT IGNORE INTO ' . $this->prefix . 'sa_whatsapp_outbox' ) ) {
+            if ( preg_match( "/VALUES \('([^']*)', '([^']*)', '([^']*)', (?:NULL|(\d+)), '([^']*)', '([^']*)', '([^']*)', '([^']*)', '([^']*)', (?:NULL|'([^']*)'), '([^']*)', (\d+), (?:NULL|'([^']*)'), '([^']*)', '([^']*)'\)/s", $s, $m ) ) {
+                $idem = stripslashes( $m[1] );
+                foreach ( $this->rows as $existing ) {
+                    if ( $existing['idempotency_key'] === $idem ) return 0;
+                }
+                $id = $this->next_id++;
+                $this->insert_id = $id;
+                $this->rows[ $id ] = [
+                    'id' => $id, 'idempotency_key' => $idem, 'provider' => stripslashes( $m[2] ),
+                    'inbound_message_id' => stripslashes( $m[3] ), 'inbox_id' => '' !== $m[4] ? (int) $m[4] : null,
+                    'recipient_phone' => stripslashes( $m[5] ), 'sender_hash' => stripslashes( $m[6] ),
+                    'delivery_mode' => stripslashes( $m[7] ), 'message_type' => stripslashes( $m[8] ),
+                    'reply_text' => stripslashes( $m[9] ), 'payload_json' => '' !== $m[10] ? stripslashes( $m[10] ) : null,
+                    'status' => stripslashes( $m[11] ), 'owner_token' => null, 'outbound_wamid' => null,
+                    'echo_wamid' => null, 'attempt_count' => 0, 'max_attempts' => (int) $m[12],
+                    'next_attempt_at' => '' !== $m[13] ? stripslashes( $m[13] ) : null,
+                    'last_error' => null, 'graph_http_status' => null,
+                    'sent_at' => null, 'delivered_at' => null, 'read_at' => null,
+                    'created_at' => stripslashes( $m[14] ), 'updated_at' => stripslashes( $m[15] ),
+                ];
+                return 1;
+            }
+        }
         // claim_for_send (supports $allow_draft via presence of 'DRAFT_READY' in IN clause)
         if ( preg_match( "/SET status = 'SENDING',\s*owner_token = '([^']+)',\s*attempt_count = attempt_count \+ 1.*?WHERE id = (\d+)/s", $s, $m ) ) {
             $tok         = stripslashes( $m[1] );
             $id          = (int) $m[2];
             $allow_draft = false !== strpos( $s, "'DRAFT_READY'" );
-            $allowed     = $allow_draft ? [ 'QUEUED', 'DRAFT_READY', 'FAILED' ] : [ 'QUEUED', 'FAILED' ];
+            $allowed     = $allow_draft ? [ 'QUEUED', 'DRAFT_READY', 'FAILED', 'PARTIAL_FAILED' ] : [ 'QUEUED', 'FAILED', 'PARTIAL_FAILED' ];
             if ( ! isset( $this->rows[ $id ] ) || ! in_array( $this->rows[ $id ]['status'], $allowed, true ) ) {
                 return 0;
             }
@@ -252,9 +287,9 @@ class SA_Phase5_Mock_WPDB {
             return 1;
         }
         // prepare_for_immediate_retry / requeue_failed (simulate MySQL returning 0 when row is already QUEUED with same values)
-        if ( preg_match( "/SET status = 'QUEUED',\s*max_attempts = (\d+),\s*next_attempt_at = '([^']+)'.*?WHERE id = (\d+)\s+AND status IN \('FAILED', 'QUEUED'\)/s", $s, $m ) ) {
+        if ( preg_match( "/SET status = 'QUEUED',\s*max_attempts = (\d+),\s*next_attempt_at = '([^']+)'.*?WHERE id = (\d+)\s+AND status IN \('FAILED', 'PARTIAL_FAILED', 'QUEUED'\)/s", $s, $m ) ) {
             $id = (int) $m[3];
-            if ( ! isset( $this->rows[ $id ] ) || ! in_array( $this->rows[ $id ]['status'], [ 'FAILED', 'QUEUED' ], true ) ) return 0;
+            if ( ! isset( $this->rows[ $id ] ) || ! in_array( $this->rows[ $id ]['status'], [ 'FAILED', 'PARTIAL_FAILED', 'QUEUED' ], true ) ) return 0;
             $was_queued = ( 'QUEUED' === $this->rows[ $id ]['status'] ) && ( (int) $this->rows[ $id ]['max_attempts'] === (int) $m[1] );
             $this->rows[ $id ]['status'] = 'QUEUED';
             $this->rows[ $id ]['max_attempts'] = (int) $m[1];
@@ -263,9 +298,9 @@ class SA_Phase5_Mock_WPDB {
             return $was_queued ? 0 : 1;
         }
         // cancel_row
-        if ( preg_match( "/SET status = 'CANCELLED'.*?WHERE id = (\d+)\s+AND status IN \('DRAFT_READY', 'QUEUED', 'FAILED'\)/s", $s, $m ) ) {
+        if ( preg_match( "/SET status = 'CANCELLED'.*?WHERE id = (\d+)\s+AND status IN \('DRAFT_READY', 'QUEUED', 'FAILED', 'PARTIAL_FAILED', 'UNCERTAIN'\)/s", $s, $m ) ) {
             $id = (int) $m[1];
-            if ( ! isset( $this->rows[ $id ] ) || ! in_array( $this->rows[ $id ]['status'], [ 'DRAFT_READY', 'QUEUED', 'FAILED' ], true ) ) return 0;
+            if ( ! isset( $this->rows[ $id ] ) || ! in_array( $this->rows[ $id ]['status'], [ 'DRAFT_READY', 'QUEUED', 'FAILED', 'PARTIAL_FAILED', 'UNCERTAIN' ], true ) ) return 0;
             $this->rows[ $id ]['status'] = 'CANCELLED';
             return 1;
         }

@@ -69,10 +69,12 @@ class SA_Meta_WhatsApp_Webhook {
             ];
         }
 
+        $reconciled     = SA_WhatsApp_Outbox::reconcile_stale_sending_locks();
         $rows           = SA_WhatsApp_Outbox::get_due_queued( $limit );
         $dispatched     = 0;
         $sent           = 0;
         $failed         = 0;
+        $uncertain      = 0;
         $paused_by_echo = 0;
 
         foreach ( $rows as $row ) {
@@ -89,17 +91,21 @@ class SA_Meta_WhatsApp_Webhook {
             $res = self::dispatch_outbox_row( $id );
             if ( ! empty( $res['ok'] ) ) {
                 $sent++;
+            } elseif ( ! empty( $res['uncertain'] ) ) {
+                $uncertain++;
             } else {
                 $failed++;
             }
         }
 
         return [
-            'skipped'        => false,
-            'dispatched'     => $dispatched,
-            'sent'           => $sent,
-            'failed'         => $failed,
-            'paused_by_echo' => $paused_by_echo,
+            'skipped'          => false,
+            'reconciled_stale' => $reconciled,
+            'dispatched'       => $dispatched,
+            'sent'             => $sent,
+            'failed'           => $failed,
+            'uncertain'        => $uncertain,
+            'paused_by_echo'   => $paused_by_echo,
         ];
     }
 
@@ -331,9 +337,25 @@ class SA_Meta_WhatsApp_Webhook {
             return $reply_response;
         }
 
-        // Strict replay guard: inspect Idempotency-Replayed header even if body had legacy fields.
-        if ( self::is_replayed_response( $reply_response ) ) {
-            return true;
+        $http_status = ( is_object( $reply_response ) && method_exists( $reply_response, 'get_status' ) )
+            ? (int) $reply_response->get_status()
+            : 200;
+
+        // If Inbox lock is currently held in-flight by another worker, check if Outbox exists;
+        // otherwise return WP_Error so Meta retries once the short lock resolves.
+        if ( 409 === $http_status ) {
+            if ( class_exists( 'SA_WhatsApp_Outbox' ) ) {
+                $existing_inflight = SA_WhatsApp_Outbox::get_by_idempotency_key(
+                    SA_WhatsApp_Outbox::build_idempotency_key( 'whatsapp_cloud', $id )
+                );
+                if ( is_array( $existing_inflight ) ) {
+                    return true;
+                }
+            }
+            return new WP_Error( 'sa_meta_reply_in_flight', 'Message is currently being processed.' );
+        }
+        if ( $http_status >= 400 ) {
+            return new WP_Error( 'sa_meta_reply_error', 'HTTP ' . $http_status );
         }
 
         $data = is_object( $reply_response ) && method_exists( $reply_response, 'get_data' ) ? $reply_response->get_data() : [];
@@ -353,6 +375,45 @@ class SA_Meta_WhatsApp_Webhook {
 
         if ( '' === trim( $reply ) && empty( $products ) && empty( $category_card ) ) {
             return true;
+        }
+
+        // Inbox replay recovery: if Inbox cached the reply but the worker died before creating Outbox,
+        // recover the Outbox row strictly from the cached response without re-invoking AI.
+        if ( self::is_replayed_response( $reply_response ) ) {
+            if ( ! class_exists( 'SA_WhatsApp_Outbox' ) ) {
+                return true;
+            }
+            $idem_key = SA_WhatsApp_Outbox::build_idempotency_key( 'whatsapp_cloud', $id );
+            $existing = SA_WhatsApp_Outbox::get_by_idempotency_key( $idem_key );
+            if ( is_array( $existing ) ) {
+                $existing_status = (string) ( $existing['status'] ?? '' );
+                $effective_mode  = class_exists( 'SA_WhatsApp_Settings' )
+                    ? SA_WhatsApp_Settings::resolve_effective_delivery_mode( $wa_cfg )
+                    : SA_WhatsApp_Outbox::MODE_AUTO_API;
+                $echo_paused = SA_WhatsApp_Outbox::is_phone_echo_active( $from );
+                if ( SA_WhatsApp_Outbox::STATUS_QUEUED === $existing_status
+                    && SA_WhatsApp_Outbox::MODE_DRAFT_ONLY !== $effective_mode
+                    && ! $echo_paused ) {
+                    self::dispatch_outbox_row( (int) $existing['id'] );
+                }
+                return true;
+            }
+
+            if ( class_exists( 'SA_Diagnostic_Logger' ) ) {
+                SA_Diagnostic_Logger::log_event( [
+                    'operation'         => 'wp_meta_replay_outbox_recovery',
+                    'method'            => 'POST',
+                    'path'              => '/wp-json/smart-advisor/v1/meta-whatsapp/webhook',
+                    'http_status'       => 200,
+                    'auth_state'        => 'HMAC_VERIFIED',
+                    'stage'             => 'outbox_recovery',
+                    'error_code'        => 'replay_missing_outbox',
+                    'short_description' => 'استرجاع وإنشاء سجل Outbox من رد Inbox المخزن عند تكرار Webhook بدون إعادة استدعاء النموذج',
+                    'outcome'           => 'SUCCESS',
+                    'steps'             => [ 'idempotency_replayed', 'outbox_recovered_from_inbox' ],
+                ] );
+            }
+            return self::queue_and_maybe_deliver( $id, $from, $reply, $data, $wa_cfg );
         }
 
         return self::queue_and_maybe_deliver( $id, $from, $reply, $data, $wa_cfg );
@@ -468,6 +529,10 @@ class SA_Meta_WhatsApp_Webhook {
                 SA_WhatsApp_Outbox::STATUS_DELIVERED,
                 SA_WhatsApp_Outbox::STATUS_READ,
                 SA_WhatsApp_Outbox::STATUS_SENDING,
+                SA_WhatsApp_Outbox::STATUS_UNCERTAIN,
+                SA_WhatsApp_Outbox::STATUS_PARTIAL_FAILED,
+                SA_WhatsApp_Outbox::STATUS_FAILED,
+                SA_WhatsApp_Outbox::STATUS_CANCELLED,
                 SA_WhatsApp_Outbox::STATUS_SENT_VIA_PHONE_ECHO,
                 SA_WhatsApp_Outbox::STATUS_SUPERSEDED_BY_PHONE,
                 SA_WhatsApp_Outbox::STATUS_DRAFT_READY,
@@ -483,6 +548,9 @@ class SA_Meta_WhatsApp_Webhook {
         $send_res = self::dispatch_outbox_row( (int) $enq['id'] );
         // Outbox owns retries once queued safely; return true to Meta so batch webhooks don't replay other messages.
         if ( empty( $send_res['ok'] ) && class_exists( 'SA_Diagnostic_Logger' ) ) {
+            $outcome_label = ! empty( $send_res['uncertain'] )
+                ? 'UNCERTAIN'
+                : ( ! empty( $send_res['partial'] ) ? 'PARTIAL_FAILED' : 'FAILED' );
             SA_Diagnostic_Logger::log_event( [
                 'operation'         => 'wp_meta_outbox_send',
                 'method'            => 'POST',
@@ -492,8 +560,8 @@ class SA_Meta_WhatsApp_Webhook {
                 'stage'             => 'outbox_dispatch',
                 'error_code'        => (string) ( $send_res['error_code'] ?? 'graph_send_failed' ),
                 'short_description' => (string) ( $send_res['error'] ?? 'فشل إرسال الرد عبر Meta Cloud API' ),
-                'outcome'           => 'FAILED',
-                'steps'             => [ 'outbox_claimed', 'graph_api_failed' ],
+                'outcome'           => $outcome_label,
+                'steps'             => [ 'outbox_claimed', 'graph_api_' . strtolower( $outcome_label ) ],
             ] );
         }
         return true;
@@ -514,11 +582,13 @@ class SA_Meta_WhatsApp_Webhook {
             return [ 'ok' => false, 'error_code' => (string) ( $claim['reason'] ?? 'not_claimed' ), 'error' => 'الرسالة قيد الإرسال بالفعل أو تمت معالجتها مسبقاً.' ];
         }
 
-        $row          = $claim['row'];
-        $owner_token  = (string) $claim['owner_token'];
-        $decoded      = json_decode( (string) ( $row['payload_json'] ?? '' ), true );
-        $cloud_msgs   = is_array( $decoded['cloud_messages'] ?? null ) ? $decoded['cloud_messages'] : [];
-        $recipient    = (string) ( $row['recipient_phone'] ?? '' );
+        $row           = $claim['row'];
+        $owner_token   = (string) $claim['owner_token'];
+        $decoded       = json_decode( (string) ( $row['payload_json'] ?? '' ), true );
+        $decoded       = is_array( $decoded ) ? $decoded : [];
+        $cloud_msgs    = is_array( $decoded['cloud_messages'] ?? null ) ? $decoded['cloud_messages'] : [];
+        $prior_results = is_array( $decoded['delivery_results'] ?? null ) ? $decoded['delivery_results'] : [];
+        $recipient     = (string) ( $row['recipient_phone'] ?? '' );
 
         if ( empty( $cloud_msgs ) && '' !== trim( (string) ( $row['reply_text'] ?? '' ) ) ) {
             $cloud_msgs = [
@@ -528,74 +598,225 @@ class SA_Meta_WhatsApp_Webhook {
             ];
         }
 
-        $res = self::send_graph_messages( $cloud_msgs );
+        $res = self::send_graph_messages( $cloud_msgs, $prior_results );
+        if ( isset( $res['delivery_results'] ) && is_array( $res['delivery_results'] ) ) {
+            $decoded['delivery_results'] = $res['delivery_results'];
+        }
+        if ( isset( $res['wamids'] ) && is_array( $res['wamids'] ) ) {
+            $decoded['wamids'] = $res['wamids'];
+        }
+
         if ( ! empty( $res['ok'] ) ) {
-            SA_WhatsApp_Outbox::mark_sent( (int) $row['id'], $owner_token, (string) ( $res['primary_wamid'] ?? '' ), (int) ( $res['http_status'] ?? 200 ) );
+            unset( $decoded['uncertain_meta'] );
+            SA_WhatsApp_Outbox::mark_sent(
+                (int) $row['id'],
+                $owner_token,
+                (string) ( $res['primary_wamid'] ?? '' ),
+                (int) ( $res['http_status'] ?? 200 ),
+                wp_json_encode( $decoded )
+            );
+            return $res;
+        }
+
+        if ( ! empty( $res['uncertain'] ) ) {
+            $decoded['uncertain_meta'] = [
+                'inbound_message_id' => (string) ( $row['inbound_message_id'] ?? '' ),
+                'attempt_count'      => (int) ( $row['attempt_count'] ?? 1 ),
+                'attempted_at'       => gmdate( 'Y-m-d H:i:s', time() ),
+                'reason'             => (string) ( $res['error_code'] ?? 'uncertain_outcome' ),
+                'sent_count'         => (int) ( $res['sent_count'] ?? 0 ),
+                'total_count'        => (int) ( $res['total_count'] ?? count( $cloud_msgs ) ),
+                'primary_wamid'      => (string) ( $res['primary_wamid'] ?? '' ),
+                'note'               => 'Meta Cloud API /messages does not provide automatic idempotency keys across timeouts; auto-retry is blocked pending admin review or status webhook.',
+            ];
+            SA_WhatsApp_Outbox::mark_uncertain(
+                (int) $row['id'],
+                $owner_token,
+                (string) ( $res['error'] ?? 'تعذر تأكيد نتيجة الإرسال عبر Meta Cloud API.' ),
+                isset( $res['http_status'] ) ? (int) $res['http_status'] : null,
+                (string) ( $res['primary_wamid'] ?? '' ),
+                wp_json_encode( $decoded )
+            );
             return $res;
         }
 
         $attempt = max( 1, (int) ( $row['attempt_count'] ?? 1 ) );
         $backoff = min( 900, 60 * (int) pow( 2, min( 4, $attempt - 1 ) ) );
+
+        if ( ! empty( $res['partial'] ) ) {
+            SA_WhatsApp_Outbox::mark_partial_failed(
+                (int) $row['id'],
+                $owner_token,
+                (string) ( $res['primary_wamid'] ?? '' ),
+                (string) ( $res['error'] ?? 'Partial batch delivery failure' ),
+                isset( $res['http_status'] ) ? (int) $res['http_status'] : null,
+                $backoff,
+                wp_json_encode( $decoded )
+            );
+            return $res;
+        }
+
         SA_WhatsApp_Outbox::mark_failed(
             (int) $row['id'],
             $owner_token,
             (string) ( $res['error'] ?? 'Graph API send failed' ),
             isset( $res['http_status'] ) ? (int) $res['http_status'] : null,
-            $backoff
+            $backoff,
+            wp_json_encode( $decoded )
         );
         return $res;
     }
 
     /**
-     * Post one or more Graph API message payloads with automatic media/card fallback on rejection.
+     * Post one or more Graph API message payloads with per-message result tracking,
+     * card-order preservation, retry skipping of already-sent cards, and safe fallback on deterministic rejections.
      */
-    private static function send_graph_messages( array $messages ) {
-        if ( empty( $messages ) ) {
-            return [ 'ok' => false, 'http_status' => 400, 'error_code' => 'empty_messages', 'error' => 'No messages to send.' ];
+    private static function send_graph_messages( array $messages, array $prior_results = [] ) {
+        $messages = array_values( $messages );
+        $total    = count( $messages );
+        if ( 0 === $total ) {
+            return [
+                'ok'               => false,
+                'uncertain'        => false,
+                'partial'          => false,
+                'http_status'      => 400,
+                'error_code'       => 'empty_messages',
+                'error'            => 'No messages to send.',
+                'sent_count'       => 0,
+                'total_count'      => 0,
+                'primary_wamid'    => '',
+                'wamids'           => [],
+                'delivery_results' => [],
+            ];
         }
 
+        $results     = [];
         $wamids      = [];
         $last_status = 200;
-        foreach ( $messages as $msg_payload ) {
-            $res = self::post_graph_message( $msg_payload );
-            $last_status = (int) ( $res['http_status'] ?? 500 );
+        $sent_count  = 0;
+        $now         = gmdate( 'Y-m-d H:i:s', time() );
 
-            // If Meta rejects an image header / interactive card (e.g. unreachable image URL), gracefully downgrade to text/link.
-            if ( empty( $res['ok'] ) && class_exists( 'SA_WhatsApp_Card_Builder' ) ) {
-                $downgraded = SA_WhatsApp_Card_Builder::downgrade_failed_card_payload( $msg_payload );
-                if ( is_array( $downgraded ) ) {
-                    $retry_res = self::post_graph_message( $downgraded );
-                    // One second step downgrade if removing image header wasn't enough.
-                    if ( empty( $retry_res['ok'] ) && 'text' !== ( $downgraded['type'] ?? '' ) ) {
-                        $plain_downgraded = SA_WhatsApp_Card_Builder::downgrade_failed_card_payload( $downgraded );
+        foreach ( $messages as $idx => $msg_payload ) {
+            $prior = isset( $prior_results[ $idx ] ) && is_array( $prior_results[ $idx ] ) ? $prior_results[ $idx ] : null;
+            if ( $prior && 'sent' === (string) ( $prior['status'] ?? '' ) && '' !== (string) ( $prior['wamid'] ?? '' ) ) {
+                $results[ $idx ] = $prior;
+                $wamids[]        = (string) $prior['wamid'];
+                $sent_count++;
+                continue;
+            }
+
+            $res         = self::post_graph_message( $msg_payload );
+            $last_status = (int) ( $res['http_status'] ?? 500 );
+            $downgraded  = false;
+
+            // Only downgrade deterministic rejections (never uncertain timeouts/5xx, which could double-send).
+            if ( empty( $res['ok'] ) && empty( $res['uncertain'] ) && class_exists( 'SA_WhatsApp_Card_Builder' ) ) {
+                $downgraded_payload = SA_WhatsApp_Card_Builder::downgrade_failed_card_payload( $msg_payload );
+                if ( is_array( $downgraded_payload ) ) {
+                    $retry_res = self::post_graph_message( $downgraded_payload );
+                    if ( empty( $retry_res['ok'] ) && empty( $retry_res['uncertain'] ) && 'text' !== ( $downgraded_payload['type'] ?? '' ) ) {
+                        $plain_downgraded = SA_WhatsApp_Card_Builder::downgrade_failed_card_payload( $downgraded_payload );
                         if ( is_array( $plain_downgraded ) ) {
                             $retry_res = self::post_graph_message( $plain_downgraded );
                         }
                     }
-                    if ( ! empty( $retry_res['ok'] ) ) {
-                        $res = $retry_res;
-                        $last_status = (int) ( $retry_res['http_status'] ?? 200 );
+                    if ( ! empty( $retry_res['ok'] ) || ! empty( $retry_res['uncertain'] ) ) {
+                        $res         = $retry_res;
+                        $last_status = (int) ( $retry_res['http_status'] ?? $last_status );
+                        $downgraded  = ! empty( $retry_res['ok'] );
                     }
                 }
             }
 
-            if ( empty( $res['ok'] ) ) {
-                // Only fail the whole dispatch if no messages have succeeded yet.
-                if ( empty( $wamids ) ) {
-                    return $res;
+            $msg_type = (string) ( $msg_payload['type'] ?? 'text' );
+            if ( ! empty( $res['ok'] ) ) {
+                $wamid = (string) ( $res['wamid'] ?? '' );
+                if ( '' !== $wamid ) {
+                    $wamids[] = $wamid;
                 }
-                break;
+                $sent_count++;
+                $results[ $idx ] = [
+                    'index'        => $idx,
+                    'type'         => $msg_type,
+                    'status'       => 'sent',
+                    'wamid'        => $wamid,
+                    'http_status'  => $last_status,
+                    'error_code'   => '',
+                    'error'        => '',
+                    'downgraded'   => $downgraded,
+                    'attempted_at' => $now,
+                ];
+                continue;
             }
-            if ( ! empty( $res['wamid'] ) ) {
-                $wamids[] = (string) $res['wamid'];
+
+            $is_uncertain    = ! empty( $res['uncertain'] );
+            $item_status     = $is_uncertain ? 'uncertain' : 'failed';
+            $results[ $idx ] = [
+                'index'        => $idx,
+                'type'         => $msg_type,
+                'status'       => $item_status,
+                'wamid'        => '',
+                'http_status'  => $last_status,
+                'error_code'   => (string) ( $res['error_code'] ?? 'graph_error' ),
+                'error'        => (string) ( $res['error'] ?? '' ),
+                'downgraded'   => false,
+                'attempted_at' => $now,
+            ];
+
+            // Preserve card order: mark remaining unsent messages as pending and halt immediately.
+            for ( $j = $idx + 1; $j < $total; $j++ ) {
+                $later_prior = isset( $prior_results[ $j ] ) && is_array( $prior_results[ $j ] ) ? $prior_results[ $j ] : null;
+                if ( $later_prior && 'sent' === (string) ( $later_prior['status'] ?? '' ) && '' !== (string) ( $later_prior['wamid'] ?? '' ) ) {
+                    $results[ $j ] = $later_prior;
+                    $wamids[]      = (string) $later_prior['wamid'];
+                    $sent_count++;
+                } else {
+                    $results[ $j ] = [
+                        'index'        => $j,
+                        'type'         => (string) ( $messages[ $j ]['type'] ?? 'text' ),
+                        'status'       => 'pending',
+                        'wamid'        => '',
+                        'http_status'  => 0,
+                        'error_code'   => '',
+                        'error'        => '',
+                        'downgraded'   => false,
+                        'attempted_at' => '',
+                    ];
+                }
             }
+
+            ksort( $results );
+            return [
+                'ok'               => false,
+                'uncertain'        => $is_uncertain,
+                'partial'          => ( $sent_count > 0 && $sent_count < $total ),
+                'http_status'      => $last_status,
+                'error_code'       => (string) ( $res['error_code'] ?? 'graph_send_failed' ),
+                'error'            => sprintf(
+                    '[%d/%d] %s',
+                    $idx + 1,
+                    $total,
+                    (string) ( $res['error'] ?? 'Graph API send failed' )
+                ),
+                'sent_count'       => $sent_count,
+                'total_count'      => $total,
+                'primary_wamid'    => $wamids[0] ?? '',
+                'wamids'           => $wamids,
+                'delivery_results' => array_values( $results ),
+            ];
         }
 
+        ksort( $results );
         return [
-            'ok'            => true,
-            'http_status'   => $last_status,
-            'primary_wamid' => $wamids[0] ?? '',
-            'wamids'        => $wamids,
+            'ok'               => true,
+            'uncertain'        => false,
+            'partial'          => false,
+            'http_status'      => $last_status,
+            'sent_count'       => $sent_count,
+            'total_count'      => $total,
+            'primary_wamid'    => $wamids[0] ?? '',
+            'wamids'           => $wamids,
+            'delivery_results' => array_values( $results ),
         ];
     }
 
@@ -604,7 +825,7 @@ class SA_Meta_WhatsApp_Webhook {
         $phone_id = self::constant( 'SA_META_WA_PHONE_NUMBER_ID' );
         $version  = self::constant( 'SA_META_WA_GRAPH_VERSION', 'v23.0' );
         if ( '' === $token || '' === $phone_id || ! preg_match( '/^v[0-9]+\.[0-9]+$/', $version ) ) {
-            return [ 'ok' => false, 'http_status' => 503, 'error_code' => 'sa_meta_send_not_configured', 'error' => 'Meta API constants not configured.' ];
+            return [ 'ok' => false, 'uncertain' => false, 'http_status' => 503, 'error_code' => 'sa_meta_send_not_configured', 'error' => 'Meta API constants not configured.' ];
         }
 
         $url = 'https://graph.facebook.com/' . $version . '/' . rawurlencode( $phone_id ) . '/messages';
@@ -620,6 +841,7 @@ class SA_Meta_WhatsApp_Webhook {
         if ( is_wp_error( $response ) ) {
             return [
                 'ok'          => false,
+                'uncertain'   => true,
                 'http_status' => 502,
                 'error_code'  => 'sa_meta_graph_transport_error',
                 'error'       => $response->get_error_message(),
@@ -631,12 +853,14 @@ class SA_Meta_WhatsApp_Webhook {
         $decoded  = json_decode( $raw_body, true );
 
         if ( $status < 200 || $status >= 300 ) {
-            $g_code = $decoded['error']['code'] ?? $status;
-            $g_sub  = $decoded['error']['error_subcode'] ?? '';
-            $g_msg  = $decoded['error']['message'] ?? 'Meta Graph API rejected the message.';
-            $full_err = trim( "Graph {$g_code}" . ( '' !== (string) $g_sub ? ".{$g_sub}" : '' ) . ": {$g_msg}" );
+            $g_code       = $decoded['error']['code'] ?? $status;
+            $g_sub        = $decoded['error']['error_subcode'] ?? '';
+            $g_msg        = $decoded['error']['message'] ?? 'Meta Graph API rejected the message.';
+            $full_err     = trim( "Graph {$g_code}" . ( '' !== (string) $g_sub ? ".{$g_sub}" : '' ) . ": {$g_msg}" );
+            $is_uncertain = ( 0 === $status || 408 === $status || $status >= 500 );
             return [
                 'ok'          => false,
+                'uncertain'   => $is_uncertain,
                 'http_status' => $status,
                 'error_code'  => 'sa_meta_graph_rejected_' . sanitize_key( (string) $g_code ),
                 'error'       => $full_err,
@@ -647,9 +871,19 @@ class SA_Meta_WhatsApp_Webhook {
         if ( ! empty( $decoded['messages'][0]['id'] ) ) {
             $wamid = sanitize_text_field( (string) $decoded['messages'][0]['id'] );
         }
+        if ( '' === $wamid ) {
+            return [
+                'ok'          => false,
+                'uncertain'   => true,
+                'http_status' => $status,
+                'error_code'  => 'sa_meta_missing_wamid',
+                'error'       => 'استجابة Meta 2xx لم تتضمن معرف wamid؛ الحالة غير مؤكدة لمنع التكرار.',
+            ];
+        }
 
         return [
             'ok'          => true,
+            'uncertain'   => false,
             'http_status' => $status,
             'wamid'       => $wamid,
         ];

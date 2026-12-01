@@ -239,9 +239,16 @@ class SA_Phase2_Mock_WPDB {
                 return 1;
             }
         }
+        if ( preg_match( "/UPDATE {$this->prefix}sa_whatsapp_outbox\s+SET payload_json = '([^']*)',\s+updated_at = '([^']*)'\s+WHERE id = (\d+)/s", $sql_str, $m ) ) {
+            $id = (int) $m[3];
+            if ( ! isset( $this->outbox[ $id ] ) ) return 0;
+            $this->outbox[ $id ]['payload_json'] = stripslashes( $m[1] );
+            $this->outbox[ $id ]['updated_at'] = stripslashes( $m[2] );
+            return 1;
+        }
         if ( preg_match( "/UPDATE {$this->prefix}sa_whatsapp_outbox\s+SET status = 'SENDING',\s+owner_token = '([^']+)',\s+attempt_count = attempt_count \+ 1,\s+updated_at = '([^']+)'\s+WHERE id = (\d+)/s", $sql_str, $m ) ) {
             $id = (int) $m[3];
-            if ( ! isset( $this->outbox[ $id ] ) || ! in_array( $this->outbox[ $id ]['status'], [ 'QUEUED', 'FAILED' ], true ) ) return 0;
+            if ( ! isset( $this->outbox[ $id ] ) || ! in_array( $this->outbox[ $id ]['status'], [ 'QUEUED', 'FAILED', 'PARTIAL_FAILED' ], true ) ) return 0;
             $this->outbox[ $id ]['status'] = 'SENDING';
             $this->outbox[ $id ]['owner_token'] = stripslashes( $m[1] );
             $this->outbox[ $id ]['attempt_count']++;
@@ -490,7 +497,8 @@ sa_test_assert( 1 === ( $st_res->get_data()['statuses_updated'] ?? 0 ), 'Webhook
 sa_test_assert( 'READ' === SA_WhatsApp_Outbox::get_by_id( $outbox_row['id'] )['status'], 'Outbox status upgraded monotonically to READ' );
 
 // -----------------------------------------------------------------------------
-// 5. Idempotency-Replayed Header Blocks Duplicate Delivery
+// 5. Idempotency-Replayed: Blocks Duplicate Send When Outbox Exists,
+//    AND Recovers Missing Outbox Record Without Re-invoking AI When Interrupted Before Enqueue
 // -----------------------------------------------------------------------------
 $post_count_before = count( $sa_test_http_posts );
 $sa_test_reply_mock = function( $req ) {
@@ -499,11 +507,27 @@ $sa_test_reply_mock = function( $req ) {
 $dup_msg = [
     'object' => 'whatsapp_business_account',
     'entry'  => [ [ 'changes' => [ [ 'value' => [
-        'messages' => [ [ 'id' => 'wamid.in.replay', 'from' => '967777123456', 'type' => 'text', 'text' => [ 'body' => 'مرحبا' ] ] ],
+        'messages' => [ [ 'id' => 'wamid.in.500', 'from' => '967777123456', 'type' => 'text', 'text' => [ 'body' => 'خلاط' ] ] ],
     ] ] ] ] ],
 ];
 SA_Meta_WhatsApp_Webhook::receive( sa_make_signed_post( $dup_msg ) );
-sa_test_assert( count( $sa_test_http_posts ) === $post_count_before, 'Idempotency-Replayed: true strictly blocks Meta outbound send' );
+sa_test_assert( count( $sa_test_http_posts ) === $post_count_before, 'Idempotency-Replayed: true strictly blocks duplicate send when Outbox row already exists' );
+
+// Case B: Reply cached in Inbox, Outbox creation interrupted prior to crash -> webhook replay recovers Outbox cleanly
+$sa_test_reply_mock = function( $req ) {
+    return new WP_REST_Response( [ 'reply' => 'رد مستعاد من التكرار دون استدعاء النموذج' ], 200, [ 'Idempotency-Replayed' => 'true' ] );
+};
+$recover_msg = [
+    'object' => 'whatsapp_business_account',
+    'entry'  => [ [ 'changes' => [ [ 'value' => [
+        'messages' => [ [ 'id' => 'wamid.in.replay.recover', 'from' => '967777123456', 'type' => 'text', 'text' => [ 'body' => 'مرحبا' ] ] ],
+    ] ] ] ] ],
+];
+SA_Meta_WhatsApp_Webhook::receive( sa_make_signed_post( $recover_msg ) );
+$recovered_row = SA_WhatsApp_Outbox::get_by_idempotency_key( 'whatsapp_cloud:wamid.in.replay.recover' );
+sa_test_assert( $recovered_row && 'SENT' === $recovered_row['status'], 'Idempotency-Replayed recovers missing Outbox row and delivers once' );
+sa_test_assert( count( $sa_test_http_posts ) === $post_count_before + 1, 'Recovered Outbox row dispatches exactly once via Graph API' );
+$post_count_before = count( $sa_test_http_posts );
 
 // -----------------------------------------------------------------------------
 // 6. Draft Mode & Coexistence smb_message_echoes Phone Pause

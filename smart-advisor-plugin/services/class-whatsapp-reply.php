@@ -1068,7 +1068,11 @@ class SA_WhatsApp_Reply {
                     }
                 } elseif ( in_array( $agent_plan['tool'], [ SA_Agent_Core::TOOL_SMART_SEARCH, SA_Agent_Core::TOOL_CATEGORY_PIPELINE ], true ) ) {
                     $q_term = trim( (string) ( $agent_plan['search_query'] ?: $message ) );
-                    $found  = self::search_catalog_by_keyword( $q_term, (array) ( $agent_plan['attributes'] ?? [] ), 3 );
+                    $attrs  = is_array( $agent_plan['attributes'] ?? null ) ? $agent_plan['attributes'] : [];
+                    if ( ! isset( $attrs['budget_max'] ) || null === $attrs['budget_max'] ) {
+                        $attrs['budget_max'] = SA_Agent_Core::extract_budget_max( $message );
+                    }
+                    $found = self::search_catalog_by_keyword( $q_term, $attrs, 3 );
                     if ( ! empty( $found ) ) {
                         $legacy_products = $found;
                         $legacy_intent   = 'PRODUCT_SEARCH';
@@ -1087,6 +1091,12 @@ class SA_WhatsApp_Reply {
                         }
                         $lines[]       = self::render_template( 'products_outro', [], 'هل تريد تفاصيل أكثر أو مقارنة بينها؟' );
                         $reply         = implode( "\n", $lines );
+                        $agent_handled = true;
+                    } else {
+                        $legacy_intent = 'PRODUCT_SEARCH';
+                        $reply         = ! empty( $attrs['budget_max'] )
+                            ? 'عذراً، لم أجد منتجات متوفرة في المتجر تطابق طلبك ضمن الميزانية المحددة (' . (float) $attrs['budget_max'] . ') حالياً.'
+                            : self::render_template( 'no_products', [], 'لم أجد منتجات متوفرة تطابق طلبك في المتجر حالياً.' );
                         $agent_handled = true;
                     }
                 } elseif ( SA_Agent_Core::TOOL_NONE === $agent_plan['tool'] && '' !== $agent_plan['safe_reply'] ) {
@@ -1500,39 +1510,109 @@ class SA_WhatsApp_Reply {
     }
 
     private static function search_catalog_by_keyword( $keyword, array $attributes = [], $limit = 3 ) {
-        $keyword = trim( sanitize_text_field( (string) $keyword ) );
-        if ( '' === $keyword || ! function_exists( 'wc_get_products' ) ) {
+        $raw_keyword = trim( sanitize_text_field( (string) $keyword ) );
+        if ( '' === $raw_keyword || ! function_exists( 'wc_get_products' ) ) {
             return [];
         }
 
+        $limit      = max( 1, min( 6, absint( $limit ) ) );
+        $clean_kw   = class_exists( 'SA_Agent_Core' ) ? SA_Agent_Core::extract_search_keywords( $raw_keyword ) : $raw_keyword;
+        $search_str = '' !== $clean_kw ? $clean_kw : $raw_keyword;
+
+        $budget_max = ( isset( $attributes['budget_max'] ) && is_numeric( $attributes['budget_max'] ) && (float) $attributes['budget_max'] > 0 )
+            ? (float) $attributes['budget_max']
+            : ( class_exists( 'SA_Agent_Core' ) ? SA_Agent_Core::extract_budget_max( $raw_keyword ) : null );
+
         $query_args = [
             'status'       => 'publish',
-            'limit'        => max( 1, min( 6, absint( $limit ) ) ),
+            'limit'        => max( 6, $limit * 2 ),
             'return'       => 'objects',
             'stock_status' => 'instock',
-            's'            => $keyword,
+            's'            => $search_str,
             'orderby'      => 'popularity',
             'order'        => 'DESC',
         ];
         $products = (array) wc_get_products( $query_args );
-        $budget_max = ( isset( $attributes['budget_max'] ) && is_numeric( $attributes['budget_max'] ) && (float) $attributes['budget_max'] > 0 )
-            ? (float) $attributes['budget_max']
-            : null;
 
-        $out = [];
+        $out  = [];
+        $seen = [];
         foreach ( $products as $product ) {
             if ( ! $product || ! $product->is_visible() || ! $product->is_purchasable() || ! $product->is_in_stock() ) {
                 continue;
             }
+            $pid       = (int) $product->get_id();
             $price_num = (float) $product->get_price();
-            if ( $price_num <= 0 || ( null !== $budget_max && $price_num > $budget_max ) ) {
+            if ( $pid <= 0 || isset( $seen[ $pid ] ) || $price_num <= 0 || ( null !== $budget_max && $price_num > $budget_max ) ) {
                 continue;
             }
-            $out[] = self::normalize_wc_product_card( $product );
+            $out[]        = self::normalize_wc_product_card( $product );
+            $seen[ $pid ] = true;
+            if ( count( $out ) >= $limit ) {
+                return $out;
+            }
+        }
+
+        // Token & Arabic synonym scan when direct WooCommerce LIKE 's' yields fewer than $limit items
+        $norm_q = class_exists( 'SA_Agent_Core' ) ? SA_Agent_Core::normalize_ar( $search_str ) : mb_strtolower( $search_str, 'UTF-8' );
+        $tokens = array_values( array_filter( preg_split( '/\s+/u', $norm_q, -1, PREG_SPLIT_NO_EMPTY ), function( $t ) {
+            return ( function_exists( 'mb_strlen' ) ? mb_strlen( $t, 'UTF-8' ) : strlen( $t ) ) >= 3;
+        } ) );
+        if ( preg_match( '/(?:يرتب|ترتيب|ينظم|تنظيم|منظم|تخزين)/u', $norm_q ) ) {
+            $tokens = array_merge( $tokens, [ 'منظم', 'منظمات', 'ترتيب', 'تنظيم', 'تخزين', 'رف', 'رفوف', 'سله', 'حافظات' ] );
+        }
+        if ( class_exists( 'SA_Taxonomy_Tree_Resolver' ) ) {
+            foreach ( $tokens as $tk ) {
+                $tokens = array_merge( $tokens, SA_Taxonomy_Tree_Resolver::stem_variants( $tk ) );
+            }
+            $tokens = array_merge( $tokens, SA_Taxonomy_Tree_Resolver::get_synonym_pool( $search_str ) );
+        }
+        $tokens = array_values( array_unique( array_filter( $tokens ) ) );
+        if ( empty( $tokens ) ) {
+            return $out;
+        }
+
+        $pool = (array) wc_get_products( [
+            'status'       => 'publish',
+            'limit'        => 60,
+            'return'       => 'objects',
+            'stock_status' => 'instock',
+        ] );
+        $scored = [];
+        foreach ( $pool as $product ) {
+            if ( ! $product || ! $product->is_visible() || ! $product->is_purchasable() || ! $product->is_in_stock() ) {
+                continue;
+            }
+            $pid       = (int) $product->get_id();
+            $price_num = (float) $product->get_price();
+            if ( $pid <= 0 || isset( $seen[ $pid ] ) || $price_num <= 0 || ( null !== $budget_max && $price_num > $budget_max ) ) {
+                continue;
+            }
+            $blob = $product->get_name() . ' ' . ( method_exists( $product, 'get_short_description' ) ? $product->get_short_description() : '' );
+            $norm_blob = class_exists( 'SA_Agent_Core' ) ? SA_Agent_Core::normalize_ar( $blob ) : mb_strtolower( $blob, 'UTF-8' );
+            $score = 0;
+            foreach ( $tokens as $tk ) {
+                if ( false !== strpos( $norm_blob, $tk ) ) {
+                    $score += ( false !== strpos( $tk, ' ' ) ? 50 : 20 );
+                }
+            }
+            if ( $score > 0 ) {
+                $card            = self::normalize_wc_product_card( $product );
+                $card['_score']  = $score;
+                $scored[]        = $card;
+                $seen[ $pid ]    = true;
+            }
+        }
+        usort( $scored, function( $a, $b ) {
+            return (int) ( $b['_score'] ?? 0 ) <=> (int) ( $a['_score'] ?? 0 );
+        } );
+        foreach ( $scored as $sc ) {
+            unset( $sc['_score'] );
+            $out[] = $sc;
             if ( count( $out ) >= $limit ) {
                 break;
             }
         }
+
         return $out;
     }
 

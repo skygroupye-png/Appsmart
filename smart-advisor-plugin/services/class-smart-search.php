@@ -354,6 +354,8 @@ class Service_Smart_Search {
                     'synonym_terms' => $synonym_terms,
                     'exclude_ids'   => $existing_ids,
                     'gender'        => $gender,
+                    'budget_max'    => $ranking_known['budget_max'] ?? null,
+                    'budget_sort'   => $ranking_known['budget_sort'] ?? null,
                 ] );
                 foreach ( $extra as $ex ) {
                     $eid = absint( $ex['id'] ?? 0 );
@@ -1111,7 +1113,17 @@ class Service_Smart_Search {
         if ( count( $enriched ) < $limit && function_exists( 'wc_get_products' ) ) {
             $variants = [];
             if ( '' !== $needle ) {
-                $variants[] = self::normalize_string( $needle );
+                $norm_needle = self::normalize_string( $needle );
+                $variants[]  = $norm_needle;
+                $needle_stop = [ 'في', 'من', 'علي', 'على', 'عن', 'مع', 'الي', 'شيء', 'شئ', 'شي', 'حاجه', 'غرض', 'اغراض', 'اغراضي', 'بحدود', 'تحت', 'اقل', 'ابغي', 'ابغى', 'ابي', 'اريد' ];
+                foreach ( preg_split( '/\s+/u', $norm_needle, -1, PREG_SPLIT_NO_EMPTY ) as $ntok ) {
+                    if ( self::string_length( $ntok ) >= 3 && ! in_array( $ntok, $needle_stop, true ) && ! preg_match( '/^\d+(?:\.\d+)?$/', $ntok ) ) {
+                        $variants[] = $ntok;
+                    }
+                }
+                if ( preg_match( '/(?:يرتب|ترتيب|ينظم|تنظيم|منظم|تخزين)/u', $norm_needle ) ) {
+                    $variants = array_merge( $variants, [ 'منظم', 'منظمات', 'ترتيب', 'تنظيم', 'تخزين', 'رف', 'رفوف', 'سله', 'حافظات' ] );
+                }
             }
             if ( ! empty( $known['synonym_terms'] ) && is_array( $known['synonym_terms'] ) ) {
                 foreach ( $known['synonym_terms'] as $st ) {
@@ -1172,6 +1184,8 @@ class Service_Smart_Search {
                 && ! empty( $p['is_in_stock'] )
                 && $price > 0;
         } ) );
+
+        $enriched = self::apply_budget_filter( $enriched, $known );
 
         $gender = trim( (string) ( $known['gender'] ?? '' ) );
         if ( '' !== $gender ) {

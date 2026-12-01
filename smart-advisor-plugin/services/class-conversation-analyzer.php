@@ -187,7 +187,7 @@ class Service_Conversation_Analyzer {
                 $known = self::filter_known( $known_context['known'], $types[ $type_from_context ] );
             }
             $known = array_merge( $known, $filters );
-            unset( $known['budget_raw'], $known['budget'], $known['budget_max'], $known['budget_sort'] );
+            unset( $known['budget_raw'], $known['budget'] );
             return [
                 'action'        => 'search',
                 'type'          => $type_from_context,
@@ -224,7 +224,7 @@ class Service_Conversation_Analyzer {
             } else {
                 $local_known = array_merge( $local_known, $extracted, $filters );
             }
-            unset( $local_known['budget_raw'], $local_known['budget'], $local_known['budget_max'], $local_known['budget_sort'] );
+            unset( $local_known['budget_raw'], $local_known['budget'] );
 
             $was_declined_turn = class_exists( 'SA_QTM_Memory_Layer' ) && SA_QTM_Memory_Layer::is_skip_or_decline( $message ) && ! empty( $memory['declined_keys'] );
             $use_local = ( $type_from_message !== null ) || ! empty( $extracted ) || ! empty( $filters ) || $was_declined_turn;
@@ -318,8 +318,8 @@ class Service_Conversation_Analyzer {
             if ( is_array( $parsed['known'] ?? null ) ) {
                 $known = array_merge( $known, self::filter_known( $parsed['known'], $types[ $type ] ) );
             }
-            $known = array_merge( $known, self::extract_known_from_message( $message, $types[ $type ] ) );
-            unset( $known['budget_raw'], $known['budget'], $known['budget_max'], $known['budget_sort'] );
+            $known = array_merge( $known, self::extract_known_from_message( $message, $types[ $type ] ), $filters );
+            unset( $known['budget_raw'], $known['budget'] );
         }
 
         if ( $type === null ) {
@@ -649,6 +649,15 @@ class Service_Conversation_Analyzer {
             if ( strpos( $norm, 'مستلزمات' ) !== false || strpos( $norm, 'منتجات' ) !== false ) {
                 $found['name_contains'] = 'رجالي';
             }
+        }
+        if ( preg_match( '/(?:تحت|اقل من|دون|بحدود|في حدود|لا يتجاوز|ما يتجاوز|لا يزيد عن|ما يزيد عن|حتي|حتى|ميزانيه|بسعر)\s*[:\-]?\s*(\d+(?:\.\d+)?)/iu', $norm, $bm ) ) {
+            $cap = (float) $bm[1];
+            if ( $cap > 0 ) {
+                $found['budget_max'] = $cap;
+            }
+        }
+        if ( preg_match( '/(?:ارخص|الارخص|رخيص|اقتصادي|اقل سعر)/iu', $norm ) ) {
+            $found['budget_sort'] = 'price_asc';
         }
         return $found;
     }
@@ -1127,14 +1136,19 @@ PROMPT;
 
     private static function normalize_ar( $text ) {
         $text = (string) $text;
+        $digits = [
+            '٠'=>'0','١'=>'1','٢'=>'2','٣'=>'3','٤'=>'4','٥'=>'5','٦'=>'6','٧'=>'7','٨'=>'8','٩'=>'9',
+            '۰'=>'0','۱'=>'1','۲'=>'2','۳'=>'3','۴'=>'4','۵'=>'5','۶'=>'6','۷'=>'7','۸'=>'8','۹'=>'9',
+        ];
+        $text = strtr( $text, $digits );
         $text = function_exists( 'mb_strtolower' )
             ? mb_strtolower( $text, 'UTF-8' )
             : strtolower( $text );
 
         // Unify hamza + ta marbuta + alef maqsura
         $text = str_replace(
-            [ 'أ', 'إ', 'آ', 'ٱ', 'ى', 'ة', 'ـ' ],
-            [ 'ا', 'ا', 'ا', 'ا', 'ي', 'ه', '' ],
+            [ 'أ', 'إ', 'آ', 'ٱ', 'ى', 'ة', 'ؤ', 'ئ', 'ـ' ],
+            [ 'ا', 'ا', 'ا', 'ا', 'ي', 'ه', 'و', 'ي', '' ],
             $text
         );
 
