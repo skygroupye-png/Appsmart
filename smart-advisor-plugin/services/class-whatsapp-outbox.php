@@ -166,10 +166,11 @@ class SA_WhatsApp_Outbox {
     /**
      * Atomically claim an Outbox record for delivery (prevents duplicate sends across concurrent workers).
      *
-     * @param int $outbox_id
+     * @param int  $outbox_id
+     * @param bool $allow_draft Set true ONLY for explicit Admin "Send Now" so DRAFT_READY transitions atomically to SENDING.
      * @return array{claimed:bool,owner_token?:string,row?:array,reason?:string}
      */
-    public static function claim_for_send( $outbox_id ) {
+    public static function claim_for_send( $outbox_id, $allow_draft = false ) {
         $outbox_id = absint( $outbox_id );
         if ( ! $outbox_id ) {
             return [ 'claimed' => false, 'reason' => 'invalid_id' ];
@@ -182,15 +183,18 @@ class SA_WhatsApp_Outbox {
         }
 
         $status = (string) ( $row['status'] ?? '' );
-        if ( in_array( $status, [
+        $blocked_statuses = [
             self::STATUS_SENT,
             self::STATUS_DELIVERED,
             self::STATUS_READ,
             self::STATUS_SENT_VIA_PHONE_ECHO,
             self::STATUS_SUPERSEDED_BY_PHONE,
             self::STATUS_CANCELLED,
-            self::STATUS_DRAFT_READY,
-        ], true ) ) {
+        ];
+        if ( ! $allow_draft ) {
+            $blocked_statuses[] = self::STATUS_DRAFT_READY;
+        }
+        if ( in_array( $status, $blocked_statuses, true ) ) {
             return [ 'claimed' => false, 'reason' => 'terminal_or_draft', 'row' => $row ];
         }
 
@@ -198,6 +202,22 @@ class SA_WhatsApp_Outbox {
         $now    = gmdate( 'Y-m-d H:i:s', $now_ts );
         $lease_stale_before = gmdate( 'Y-m-d H:i:s', $now_ts - self::SENDING_LEASE_SECONDS );
         $owner_token = self::generate_token();
+
+        $queued_cond = $allow_draft ? 'status IN (%s, %s)' : 'status = %s';
+        $params = [
+            self::STATUS_SENDING,
+            $owner_token,
+            $now,
+            $outbox_id,
+            self::STATUS_QUEUED,
+        ];
+        if ( $allow_draft ) {
+            $params[] = self::STATUS_DRAFT_READY;
+        }
+        $params[] = self::STATUS_FAILED;
+        $params[] = $now;
+        $params[] = self::STATUS_SENDING;
+        $params[] = $lease_stale_before;
 
         $updated = $wpdb->query( $wpdb->prepare(
             "UPDATE {$table}
@@ -207,19 +227,11 @@ class SA_WhatsApp_Outbox {
                  updated_at = %s
              WHERE id = %d
                AND (
-                    status = %s
+                    {$queued_cond}
                     OR (status = %s AND attempt_count < max_attempts AND (next_attempt_at IS NULL OR next_attempt_at <= %s))
                     OR (status = %s AND updated_at <= %s)
                )",
-            self::STATUS_SENDING,
-            $owner_token,
-            $now,
-            $outbox_id,
-            self::STATUS_QUEUED,
-            self::STATUS_FAILED,
-            $now,
-            self::STATUS_SENDING,
-            $lease_stale_before
+            $params
         ) );
 
         if ( 1 !== (int) $updated ) {
@@ -354,9 +366,10 @@ class SA_WhatsApp_Outbox {
     }
 
     /**
-     * Requeue a FAILED or QUEUED Outbox row for immediate retry (also lifts exhausted max_attempts by +1 for manual retries).
+     * Prepare a FAILED or QUEUED Outbox row for immediate manual retry.
+     * Avoids MySQL 0-affected-rows false-negative when a row is already QUEUED.
      */
-    public static function requeue_failed( $outbox_id ) {
+    public static function prepare_for_immediate_retry( $outbox_id ) {
         $outbox_id = absint( $outbox_id );
         if ( ! $outbox_id ) {
             return false;
@@ -370,8 +383,8 @@ class SA_WhatsApp_Outbox {
             return false;
         }
         global $wpdb;
-        $table = $wpdb->prefix . self::TABLE_OUTBOX;
-        $now   = gmdate( 'Y-m-d H:i:s', time() );
+        $table        = $wpdb->prefix . self::TABLE_OUTBOX;
+        $now          = gmdate( 'Y-m-d H:i:s', time() );
         $attempts     = (int) ( $row['attempt_count'] ?? 0 );
         $max_attempts = max( 1, (int) ( $row['max_attempts'] ?? 3 ) );
         $new_max      = ( $attempts >= $max_attempts ) ? ( $attempts + 1 ) : $max_attempts;
@@ -393,7 +406,21 @@ class SA_WhatsApp_Outbox {
             self::STATUS_FAILED,
             self::STATUS_QUEUED
         ) );
+
+        if ( false === $updated ) {
+            return false;
+        }
+        if ( self::STATUS_QUEUED === $cur ) {
+            return true;
+        }
         return 1 === (int) $updated;
+    }
+
+    /**
+     * Backward-compatible alias for prepare_for_immediate_retry().
+     */
+    public static function requeue_failed( $outbox_id ) {
+        return self::prepare_for_immediate_retry( $outbox_id );
     }
 
     /**

@@ -173,6 +173,43 @@ class SA_WhatsApp_Settings {
     }
 
     /**
+     * Safely update whitelisted Meta delivery controls directly without triggering full form sanitize() side effects or double sanitization.
+     */
+    public static function update_meta_controls( array $patch ) {
+        $old = get_option( self::OPTION, [] );
+        if ( ! is_array( $old ) ) {
+            $old = [];
+        }
+        $merged = wp_parse_args( $old, self::defaults() );
+
+        if ( array_key_exists( 'meta_delivery_mode', $patch ) ) {
+            $mode = sanitize_key( (string) $patch['meta_delivery_mode'] );
+            if ( in_array( $mode, [ 'auto_api', 'draft_only', 'schedule_hybrid' ], true ) ) {
+                $merged['meta_delivery_mode'] = $mode;
+            }
+        }
+        if ( array_key_exists( 'meta_webhook_enabled', $patch ) ) {
+            $merged['meta_webhook_enabled'] = ! empty( $patch['meta_webhook_enabled'] ) ? 1 : 0;
+        }
+
+        if ( class_exists( 'SA_Settings' ) ) {
+            $merged = SA_Settings::ensure_db_storable( $merged );
+        }
+
+        $filter_tag = 'sanitize_option_' . self::OPTION;
+        $had_filter = function_exists( 'has_filter' ) ? has_filter( $filter_tag, [ __CLASS__, 'sanitize' ] ) : false;
+        if ( false !== $had_filter && function_exists( 'remove_filter' ) ) {
+            remove_filter( $filter_tag, [ __CLASS__, 'sanitize' ], is_int( $had_filter ) ? $had_filter : 10 );
+        }
+        $saved = update_option( self::OPTION, $merged, false );
+        if ( false !== $had_filter && function_exists( 'add_filter' ) ) {
+            add_filter( $filter_tag, [ __CLASS__, 'sanitize' ], is_int( $had_filter ) ? $had_filter : 10 );
+        }
+
+        return $saved;
+    }
+
+    /**
      * Resolve effective outbound delivery mode ('auto_api' vs 'draft_only') honoring scheduled day/night hybrid windows.
      */
     public static function resolve_effective_delivery_mode( $config = null, $now_ts = null ) {
@@ -257,10 +294,9 @@ class SA_WhatsApp_Settings {
         if ( null !== $automate_notice ) {
             $active_tab = 'automate_dashboard';
         }
-        $outbox_notice = class_exists( 'SA_WhatsApp_Outbox_Admin' ) ? SA_WhatsApp_Outbox_Admin::handle_actions() : null;
-        if ( null !== $outbox_notice ) {
-            $active_tab = 'outbox_agent';
-        }
+        $outbox_notice = ( 'outbox_agent' === $active_tab && class_exists( 'SA_WhatsApp_Outbox_Admin' ) )
+            ? SA_WhatsApp_Outbox_Admin::consume_notice()
+            : null;
 
         $c = self::get_config();
         $has_key = (string) get_option( 'sa_whatsapp_api_key_hash', '' ) !== '';

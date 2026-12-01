@@ -501,14 +501,17 @@ class SA_Meta_WhatsApp_Webhook {
 
     /**
      * Claim and deliver a single Outbox row via Meta Cloud API (also callable from Admin "Send Now" or cron retry).
+     *
+     * @param int  $outbox_id
+     * @param bool $allow_draft True ONLY for explicit Admin "Send Now" to transition DRAFT_READY -> SENDING atomically.
      */
-    public static function dispatch_outbox_row( $outbox_id ) {
+    public static function dispatch_outbox_row( $outbox_id, $allow_draft = false ) {
         if ( ! class_exists( 'SA_WhatsApp_Outbox' ) ) {
             return [ 'ok' => false, 'error_code' => 'outbox_unavailable', 'error' => 'Outbox service unavailable.' ];
         }
-        $claim = SA_WhatsApp_Outbox::claim_for_send( $outbox_id );
+        $claim = SA_WhatsApp_Outbox::claim_for_send( $outbox_id, (bool) $allow_draft );
         if ( empty( $claim['claimed'] ) || empty( $claim['row'] ) ) {
-            return [ 'ok' => false, 'error_code' => (string) ( $claim['reason'] ?? 'not_claimed' ), 'error' => 'Unable to claim Outbox row.' ];
+            return [ 'ok' => false, 'error_code' => (string) ( $claim['reason'] ?? 'not_claimed' ), 'error' => 'الرسالة قيد الإرسال بالفعل أو تمت معالجتها مسبقاً.' ];
         }
 
         $row          = $claim['row'];
