@@ -1,6 +1,6 @@
 <?php
 /**
- * Unified Test Runner for Smart Advisor 7.0.0 (Phases 1 - 9).
+ * Unified Test Runner for Smart Advisor 7.0.0 (Phases 1 - 10).
  *
  * Usage on any PHP 7.4+ host:
  *   php tests/run-all-7.0.0-tests.php
@@ -16,6 +16,7 @@ $suites = [
     'Phase 7 (Meta Settings, AES-256-GCM & Env)'   => __DIR__ . '/test-7.0.0-phase7-meta-settings-crypto.php',
     'Phase 8 (Intent-First Hybrid Search & Cards)' => __DIR__ . '/test-7.0.0-phase8-intent-hybrid-search.php',
     'Phase 9 (Live Log Regressions & One-Time Handoff)' => __DIR__ . '/test-7.0.0-phase9-log-and-handoff.php',
+    'Phase 10 (Webhook Raw Challenge & Verify Token)' => __DIR__ . '/test-7.0.0-phase10-webhook-verify-token.php',
 ];
 
 $php_bin = defined( 'PHP_BINARY' ) && PHP_BINARY ? PHP_BINARY : 'php';
@@ -45,5 +46,5 @@ if ( $failed > 0 ) {
     fwrite( STDERR, "SUMMARY: {$failed} suite(s) failed.\n" );
     exit( 1 );
 }
-echo "SUMMARY: ALL 9 SMART ADVISOR 7.0.0 TEST SUITES PASSED!\n";
+echo "SUMMARY: ALL 10 SMART ADVISOR 7.0.0 TEST SUITES PASSED!\n";
 exit( 0 );

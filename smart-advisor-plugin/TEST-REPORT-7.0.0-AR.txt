@@ -17,7 +17,8 @@
 
 2) الفحص اللغوي/النحوي الثابت لجميع ملفات PHP (عبر محلل Python 3 المخصص)
    - النطاق: جميع ملفات `.php` في الإضافة (شاملة `class-unified-product-search.php`
-     و`test-7.0.0-phase8-intent-hybrid-search.php` و`test-7.0.0-phase9-log-and-handoff.php`، باستثناء `.backups/`).
+     و`test-7.0.0-phase8-intent-hybrid-search.php` و`test-7.0.0-phase9-log-and-handoff.php`
+     و`test-7.0.0-phase10-webhook-verify-token.php`، باستثناء `.backups/`).
    - ما تم التحقق منه:
      * توازن وسوم `<?php`/`?>`، والأقواس `{}` و`()` و`[]`، وعلامات الاقتباس، والتعليقات،
        وكتل Heredoc/Nowdoc: 0 أخطاء.
@@ -27,7 +28,7 @@
 3) التحقق من الثوابت والتوافق مع الإصدار 7.0.0:
    - ثوابت `Core_Gemini` (`Gateway -> Ollama -> Gemini`) مع `redact_error_text()`: موثقة وموجودة.
    - مسارات REST (`smart-advisor/v1/...`) و`SA_AutoMate_Integration`: سليمة ومتوافقة.
-   - تحميل ملفات `require_once` في `smart-advisor.php` ومجموعات الاختبار من Phase 1 إلى Phase 9: مكتملة.
+   - تحميل ملفات `require_once` في `smart-advisor.php` ومجموعات الاختبار من Phase 1 إلى Phase 10: مكتملة.
    - تغطية محاكيات `Mock_WPDB` و`WooCommerce` و`SA_Phase6_Mock_Product` و`SA_P8_Mock_Product`
      (تصنيفات شجرية، صور تصنيفات، ميزانية، وسيناريوهات اللهجة اليمنية وحظر زيت السعد وتصفح المزيد).
 
@@ -45,10 +46,10 @@
 1) فحص النحو الفعلي عبر PHP CLI لكل الملفات:
    find . -path './.backups' -prune -o -name '*.php' -print0 | xargs -0 -n1 php -l
 
-2) تشغيل حزمة الاختبارات الموحدة (Phases 1 - 9):
+2) تشغيل حزمة الاختبارات الموحدة (Phases 1 - 10):
    php tests/run-all-7.0.0-tests.php
 
-   وتشمل المراحل التسع:
+   وتشمل المراحل العشر:
    - Phase 1 (`test-7.0.0-phase1-outbox-and-store.php`): قاعدة Outbox وPending Actions وDecision Store.
    - Phase 2 (`test-7.0.0-phase2-webhook-cards-hybrid.php`): بوابة Meta Webhook والبطاقات والوضع الهجين واستعادة Outbox.
    - Phase 3 (`test-7.0.0-phase3-agent-core.php`): نواة الوكيل الهجينة وحراس الأمان والتراجع المحلي.
@@ -71,6 +72,11 @@
      (تصفية رسائل اختبار Meta وإشعارات المكالمات والبنك، الكلمات الملتصقة `تبيعومستلزمات`، مرادف `الحاف`،
      عزل جنس العطور، منع تداخل حب الشباب والتجاعيد، فصل عنوان التوصيل عن موقع المتجر، إشعار التحويل
      المالي، والتحويل الودي باسم المتجر لمرة واحدة ثم الصمت التام للمرسل الموقوف).
+
+   - Phase 10 (`test-7.0.0-phase10-webhook-verify-token.php`): اختبارات التحقق الخام لـ Meta Webhook
+     (إخراج `hub.challenge` كنص خام بدون علامتي تنصيص JSON عبر `rest_pre_serve_request` المحصور في
+      `GET /smart-advisor/v1/meta-whatsapp/webhook`، عدم التأثير على `POST` أو `X-Hub-Signature-256` أو المسارات
+      الأخرى، وتشفير `Verify Token` بـ AES-256-GCM و`autoload=false` وأولوية `wp-config.php` وعدم التسريب).
 
 --------------------------------------------------------------------------------
 ثالثاً: خطوات الترقية الآمنة من 6.5.8 (أو 7.0.0 السابقة) إلى 7.0.0 المصححة

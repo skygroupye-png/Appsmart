@@ -20,6 +20,7 @@ class SA_Meta_WhatsApp_Webhook {
 
     public static function init() {
         add_action( 'rest_api_init', [ __CLASS__, 'register_routes' ] );
+        add_filter( 'rest_pre_serve_request', [ __CLASS__, 'serve_raw_verify_challenge' ], 10, 4 );
         add_filter( 'cron_schedules', [ __CLASS__, 'register_cron_schedule' ] );
         add_action( self::CRON_HOOK, [ __CLASS__, 'cron_dispatch_due_outbox' ] );
         if ( function_exists( 'wp_next_scheduled' ) && function_exists( 'wp_schedule_event' ) && ! wp_next_scheduled( self::CRON_HOOK ) ) {
@@ -161,8 +162,56 @@ class SA_Meta_WhatsApp_Webhook {
         return true;
     }
 
+    /**
+     * Serve Meta Webhook GET verification hub.challenge as raw plain text (no JSON quotes)
+     * strictly for GET /smart-advisor/v1/meta-whatsapp/webhook with 200 text/plain response.
+     */
+    public static function serve_raw_verify_challenge( $served, $result, $request, $server = null ) {
+        if ( $served ) {
+            return true;
+        }
+        if ( ! is_object( $request ) || ! is_object( $result ) ) {
+            return $served;
+        }
+        $method = method_exists( $request, 'get_method' ) ? strtoupper( (string) $request->get_method() ) : '';
+        $route  = method_exists( $request, 'get_route' ) ? '/' . trim( (string) $request->get_route(), '/' ) : '';
+        $target = '/' . trim( self::REST_NAMESPACE . self::REST_ROUTE, '/' );
+        if ( 'GET' !== $method || $target !== $route ) {
+            return $served;
+        }
+        if ( ! method_exists( $result, 'get_status' ) || ! method_exists( $result, 'get_data' ) ) {
+            return $served;
+        }
+        if ( 200 !== (int) $result->get_status() ) {
+            return $served;
+        }
+        $headers = method_exists( $result, 'get_headers' ) ? (array) $result->get_headers() : [];
+        $ct      = '';
+        foreach ( $headers as $hk => $hv ) {
+            if ( 0 === strcasecmp( (string) $hk, 'Content-Type' ) ) {
+                $ct = (string) $hv;
+                break;
+            }
+        }
+        if ( '' === $ct || false === stripos( $ct, 'text/plain' ) ) {
+            return $served;
+        }
+        $data = $result->get_data();
+        if ( ! is_scalar( $data ) ) {
+            return $served;
+        }
+        if ( ! headers_sent() ) {
+            if ( function_exists( 'status_header' ) ) {
+                status_header( 200 );
+            }
+            header( 'Content-Type: text/plain; charset=utf-8' );
+        }
+        echo (string) $data;
+        return true;
+    }
+
     public static function verify( $request ) {
-        $expected  = self::constant( 'SA_META_WA_VERIFY_TOKEN' );
+        $expected  = self::resolve_credential( 'verify_token', 'SA_META_WA_VERIFY_TOKEN' );
         $mode      = (string) $request->get_param( 'hub_mode' );
         $token     = (string) $request->get_param( 'hub_verify_token' );
         $challenge = (string) $request->get_param( 'hub_challenge' );

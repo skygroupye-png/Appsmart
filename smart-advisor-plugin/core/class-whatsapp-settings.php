@@ -75,7 +75,14 @@ class SA_WhatsApp_Settings {
         // Conversational templates are intentionally not loaded: AutoMate AI owns wording.
         $config['reply_templates'] = self::defaults()['reply_templates'];
         // Secrets must never be attached to get_config().
-        unset( $config['meta_access_token'], $config['meta_app_secret'], $config['clear_meta_access_token'], $config['clear_meta_app_secret'] );
+        unset(
+            $config['meta_access_token'],
+            $config['meta_app_secret'],
+            $config['meta_verify_token'],
+            $config['clear_meta_access_token'],
+            $config['clear_meta_app_secret'],
+            $config['clear_meta_verify_token']
+        );
         return $config;
     }
 
@@ -168,13 +175,13 @@ class SA_WhatsApp_Settings {
      * Encrypt a Meta secret value with AES-256-GCM and AAD bound to the field name.
      *
      * @param string $plaintext
-     * @param string $field_key 'access_token' or 'app_secret'
+     * @param string $field_key 'access_token', 'app_secret', or 'verify_token'
      * @return array|WP_Error
      */
     public static function encrypt_meta_secret( $plaintext, $field_key ) {
         $plaintext = (string) $plaintext;
         $field_key = sanitize_key( (string) $field_key );
-        if ( '' === $plaintext || ! in_array( $field_key, [ 'access_token', 'app_secret' ], true ) ) {
+        if ( '' === $plaintext || ! in_array( $field_key, [ 'access_token', 'app_secret', 'verify_token' ], true ) ) {
             return new WP_Error( 'sa_meta_invalid_secret_payload', 'بيانات التشفير غير صالحة.' );
         }
 
@@ -291,7 +298,7 @@ class SA_WhatsApp_Settings {
 
     private static function save_stored_meta_secrets( array $secrets ) {
         $clean = [];
-        foreach ( [ 'access_token', 'app_secret' ] as $k ) {
+        foreach ( [ 'access_token', 'app_secret', 'verify_token' ] as $k ) {
             if ( isset( $secrets[ $k ] ) && is_array( $secrets[ $k ] ) ) {
                 $clean[ $k ] = $secrets[ $k ];
             }
@@ -335,7 +342,7 @@ class SA_WhatsApp_Settings {
             $db_saved = '' !== trim( (string) ( $raw_cfg['meta_phone_number_id'] ?? '' ) );
         } elseif ( 'graph_version' === $field ) {
             $db_saved = '' !== trim( (string) ( $raw_cfg['meta_graph_version'] ?? '' ) );
-        } elseif ( in_array( $field, [ 'access_token', 'app_secret' ], true ) ) {
+        } elseif ( in_array( $field, [ 'access_token', 'app_secret', 'verify_token' ], true ) ) {
             $db_saved = isset( $raw_secrets[ $field ] ) && is_array( $raw_secrets[ $field ] );
         }
 
@@ -346,17 +353,6 @@ class SA_WhatsApp_Settings {
                 'source'        => 'wp-config',
                 'source_label'  => 'wp-config.php',
                 'db_saved'      => $db_saved,
-                'decrypt_error' => false,
-            ];
-        }
-
-        if ( 'verify_token' === $field ) {
-            return [
-                'value'         => '',
-                'configured'    => false,
-                'source'        => 'none',
-                'source_label'  => 'غير مضبوط',
-                'db_saved'      => false,
                 'decrypt_error' => false,
             ];
         }
@@ -405,7 +401,7 @@ class SA_WhatsApp_Settings {
             ];
         }
 
-        if ( in_array( $field, [ 'access_token', 'app_secret' ], true ) && $db_saved ) {
+        if ( in_array( $field, [ 'access_token', 'app_secret', 'verify_token' ], true ) && $db_saved ) {
             $plain = self::decrypt_meta_secret( $raw_secrets[ $field ], $field );
             if ( is_string( $plain ) && '' !== $plain ) {
                 return [
@@ -466,7 +462,7 @@ class SA_WhatsApp_Settings {
         if ( '' === $s ) {
             return '';
         }
-        foreach ( [ 'access_token', 'app_secret' ] as $secret_field ) {
+        foreach ( [ 'access_token', 'app_secret', 'verify_token' ] as $secret_field ) {
             $val = self::get_meta_credential_value( $secret_field );
             if ( is_string( $val ) && strlen( $val ) >= 6 ) {
                 $s = str_replace( $val, '[REDACTED_' . strtoupper( $secret_field ) . ']', $s );
@@ -516,8 +512,10 @@ class SA_WhatsApp_Settings {
             || array_key_exists( 'meta_graph_version', $input )
             || array_key_exists( 'meta_access_token', $input )
             || array_key_exists( 'meta_app_secret', $input )
+            || array_key_exists( 'meta_verify_token', $input )
             || ! empty( $input['clear_meta_access_token'] )
-            || ! empty( $input['clear_meta_app_secret'] );
+            || ! empty( $input['clear_meta_app_secret'] )
+            || ! empty( $input['clear_meta_verify_token'] );
 
         $can_manage = ! function_exists( 'current_user_can' ) || current_user_can( 'manage_options' );
         if ( $has_meta_input && ! $can_manage ) {
@@ -579,6 +577,13 @@ class SA_WhatsApp_Settings {
                         'const'     => 'SA_META_WA_APP_SECRET',
                         'label'     => 'App Secret',
                         'min_len'   => 8,
+                    ],
+                    'verify_token' => [
+                        'input'     => 'meta_verify_token',
+                        'clear'     => 'clear_meta_verify_token',
+                        'const'     => 'SA_META_WA_VERIFY_TOKEN',
+                        'label'     => 'Verify Token',
+                        'min_len'   => 4,
                     ],
                 ];
 
@@ -676,7 +681,14 @@ class SA_WhatsApp_Settings {
         }
 
         // Explicitly guarantee no secret fields ever enter sa_whatsapp_config.
-        unset( $out['meta_access_token'], $out['meta_app_secret'], $out['clear_meta_access_token'], $out['clear_meta_app_secret'] );
+        unset(
+            $out['meta_access_token'],
+            $out['meta_app_secret'],
+            $out['meta_verify_token'],
+            $out['clear_meta_access_token'],
+            $out['clear_meta_app_secret'],
+            $out['clear_meta_verify_token']
+        );
 
         if ( class_exists( 'SA_Settings' ) ) {
             $out = SA_Settings::ensure_db_storable( $out );
@@ -1053,6 +1065,7 @@ class SA_WhatsApp_Settings {
                 $tok_is_const  = ( 'wp-config' === $tok_stat['source'] );
                 $sec_is_const  = ( 'wp-config' === $sec_stat['source'] );
                 $ver_is_const  = ( 'wp-config' === $ver_stat['source'] );
+                $vt_is_const   = ( 'wp-config' === $vt_stat['source'] );
 
                 $badge_html = function( array $st ) {
                     if ( ! empty( $st['decrypt_error'] ) ) {
@@ -1071,7 +1084,7 @@ class SA_WhatsApp_Settings {
                 };
                 ?>
                 <h2 class="title">5. إعدادات Meta WhatsApp Cloud API</h2>
-                <p class="description">تُعطى الأولوية دائماً لثوابت <code>wp-config.php</code> عند تعريفها، وتُستخدم قاعدة البيانات كبديل عند غيابها مع تشفير <strong>Access Token</strong> و<strong>App Secret</strong> بخوارزمية <code>AES-256-GCM</code> (وتخزينها بـ <code>autoload = false</code>).</p>
+                <p class="description">تُعطى الأولوية دائماً لثوابت <code>wp-config.php</code> عند تعريفها، وتُستخدم قاعدة البيانات كبديل عند غيابها مع تشفير <strong>Access Token</strong> و<strong>App Secret</strong> و<strong>Verify Token</strong> بخوارزمية <code>AES-256-GCM</code> (وتخزينها بـ <code>autoload = false</code>).</p>
                 <?php if ( ! $crypto_ok ) : ?>
                     <div class="notice notice-warning inline"><p>⚠️ امتداد AES-256-GCM غير متاح في بيئة PHP الحالية؛ لن يتم حفظ الأسرار في قاعدة البيانات ويمكنك استخدام ثوابت <code>wp-config.php</code> بدلاً منها.</p></div>
                 <?php endif; ?>
@@ -1153,10 +1166,34 @@ class SA_WhatsApp_Settings {
                         </td>
                     </tr>
                     <tr>
-                        <th>Verify Token (Webhook)</th>
+                        <th><label for="sa_meta_verify_token">Verify Token (Webhook)</label></th>
                         <td>
+                            <input id="sa_meta_verify_token" type="password" name="<?php echo esc_attr( self::OPTION ); ?>[meta_verify_token]" value="" placeholder="<?php echo esc_attr( $vt_is_const ? 'مُعرَّف عبر wp-config.php' : ( $vt_stat['db_saved'] ? 'محفوظ — اتركه فارغاً للإبقاء عليه' : 'أدخل نفس Verify Token المسجل في Meta...' ) ); ?>" class="regular-text sa-meta-secret-input" dir="ltr" autocomplete="new-password" <?php disabled( $vt_is_const ); ?>>
                             <?php echo $badge_html( $vt_stat ); ?>
-                            <p class="description">يظل <code>SA_META_WA_VERIFY_TOKEN</code> مُداراً عبر <code>wp-config.php</code> كما هو دون استبدال. رابط Webhook: <code><?php echo esc_html( rest_url( 'smart-advisor/v1/meta-whatsapp/webhook' ) ); ?></code></p>
+                            <?php if ( ! $vt_is_const && $vt_stat['db_saved'] ) : ?>
+                                <button type="button" class="button button-small sa-meta-change-secret" data-target="sa_meta_verify_token">تغيير Verify Token</button>
+                                <label style="display:inline-flex;align-items:center;gap:6px;margin-right:8px;color:#d63638;font-size:12px;cursor:pointer;">
+                                    <input type="checkbox" name="<?php echo esc_attr( self::OPTION ); ?>[clear_meta_verify_token]" value="1" class="sa-meta-clear-secret" data-target="sa_meta_verify_token">
+                                    حذف Verify Token المحفوظ
+                                </label>
+                            <?php elseif ( $vt_is_const && $vt_stat['db_saved'] ) : ?>
+                                <label style="display:inline-flex;align-items:center;gap:6px;margin-right:8px;color:#d63638;font-size:12px;cursor:pointer;">
+                                    <input type="checkbox" name="<?php echo esc_attr( self::OPTION ); ?>[clear_meta_verify_token]" value="1">
+                                    حذف النسخة الاحتياطية في قاعدة البيانات
+                                </label>
+                            <?php endif; ?>
+                            <p class="description">
+                                <?php if ( $vt_is_const ) : ?>
+                                    يُستخدم حالياً ثابت <code>SA_META_WA_VERIFY_TOKEN</code> من <code>wp-config.php</code> بأولوية كاملة دون استبدال.
+                                <?php elseif ( ! empty( $vt_stat['decrypt_error'] ) ) : ?>
+                                    ⚠️ تعذر فك تشفير Verify Token المحفوظ. أدخل القيمة من جديد أو احذفها.
+                                <?php elseif ( $vt_stat['db_saved'] ) : ?>
+                                    ✅ محفوظ ومشفّر في قاعدة البيانات (AES-256-GCM، autoload=false) ولا يُرسل للمتصفح أبداً.
+                                <?php else : ?>
+                                    أدخل نفس رمز التحقق الذي أدخلته في Meta Developers &gt; WhatsApp &gt; Configuration (لا يتم توليد رمز تلقائياً).
+                                <?php endif; ?>
+                                <br>رابط Webhook: <code><?php echo esc_html( rest_url( 'smart-advisor/v1/meta-whatsapp/webhook' ) ); ?></code>
+                            </p>
                         </td>
                     </tr>
                     <tr>
