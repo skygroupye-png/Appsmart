@@ -1,0 +1,1685 @@
+<?php
+if ( ! defined( 'ABSPATH' ) ) exit;
+
+class SA_WhatsApp_Reply {
+
+    const OPTION_KEY_HASH = 'sa_whatsapp_api_key_hash';
+    const MAX_PER_MINUTE  = 60;
+
+    private static $cached_config = null;
+
+    public static function init() {
+        add_action( 'rest_api_init', [ __CLASS__, 'register_routes' ] );
+    }
+
+    public static function register_routes() {
+        register_rest_route( 'smart-advisor/v1', '/whatsapp/reply', [
+            'methods'             => 'POST',
+            'callback'            => [ __CLASS__, 'handle' ],
+            'permission_callback' => [ __CLASS__, 'permission' ],
+        ] );
+    }
+
+    public static function reset_request_cache() {
+        self::$cached_config = null;
+    }
+
+    private static function get_config() {
+        if ( null !== self::$cached_config ) {
+            return self::$cached_config;
+        }
+        self::$cached_config = class_exists( 'SA_WhatsApp_Settings' ) ? SA_WhatsApp_Settings::get_config() : [];
+        return self::$cached_config;
+    }
+
+    private static function global_skill_enabled( $skill ) {
+        if ( ! class_exists( 'SA_Customer_Service_Settings' ) ) return true;
+        $settings = SA_Customer_Service_Settings::get_config();
+        return ! empty( $settings['enabled'] ) && ! empty( $settings['skills'][ $skill ] );
+    }
+
+    /**
+     * Authentication & availability check ONLY.
+     * Rate-limiting runs AFTER Inbox idempotency check so cached replays never consume quota.
+     */
+    public static function permission( $request ) {
+        self::reset_request_cache();
+        $trace_id = class_exists( 'SA_Diagnostic_Logger' ) ? SA_Diagnostic_Logger::extract_trace_id( $request ) : '';
+        $config = self::get_config();
+        if ( empty( $config['enabled'] ) ) {
+            self::log_auth_diag( $trace_id, '/wp-json/smart-advisor/v1/whatsapp/reply', 403, 'AUTH_REJECTED', 'sa_wa_disabled', 'الخدمة معطلة.' );
+            return new WP_Error( 'sa_wa_disabled', 'الخدمة معطلة.', [ 'status' => 403 ] );
+        }
+        if ( class_exists( 'SA_Customer_Service_Settings' ) ) {
+            $service_config = SA_Customer_Service_Settings::get_config();
+            if ( empty( $service_config['enabled'] ) ) {
+                self::log_auth_diag( $trace_id, '/wp-json/smart-advisor/v1/whatsapp/reply', 403, 'AUTH_REJECTED', 'sa_customer_service_disabled', 'المساعد وخدمة العملاء معطلان حالياً.' );
+                return new WP_Error( 'sa_customer_service_disabled', 'المساعد وخدمة العملاء معطلان حالياً.', [ 'status' => 403 ] );
+            }
+        }
+
+        $provided = method_exists( $request, 'get_header' ) ? $request->get_header( 'X-SA-API-Key' ) : '';
+        $provided = is_string( $provided ) ? trim( $provided ) : '';
+        if ( '' === $provided ) {
+            self::log_auth_diag( $trace_id, '/wp-json/smart-advisor/v1/whatsapp/reply', 401, 'AUTH_REJECTED', 'sa_missing_key', 'مفتاح API مطلوب في ترويسة X-SA-API-Key.' );
+            return new WP_Error( 'sa_missing_key', 'مفتاح API مطلوب في ترويسة X-SA-API-Key.', [ 'status' => 401 ] );
+        }
+
+        $stored = trim( (string) get_option( self::OPTION_KEY_HASH, '' ) );
+        if ( '' === $stored ) {
+            self::log_auth_diag( $trace_id, '/wp-json/smart-advisor/v1/whatsapp/reply', 503, 'KEY_NOT_CONFIGURED', 'sa_key_not_configured', 'مفتاح API غير مضبوط في إعدادات الإضافة على الخادم.' );
+            return new WP_Error( 'sa_key_not_configured', 'مفتاح API غير مضبوط في إعدادات الإضافة على الخادم. يرجى توليد مفتاح أمان من لوحة تحكم WordPress.', [ 'status' => 503 ] );
+        }
+
+        $secret = defined( 'AUTH_KEY' ) ? AUTH_KEY : ( function_exists( 'wp_salt' ) ? wp_salt( 'auth' ) : 'sa_auth_salt' );
+        if ( ! hash_equals( $stored, hash_hmac( 'sha256', $provided, $secret ) ) ) {
+            self::log_auth_diag( $trace_id, '/wp-json/smart-advisor/v1/whatsapp/reply', 403, 'AUTH_REJECTED', 'sa_bad_key', 'مفتاح API غير صحيح.' );
+            return new WP_Error( 'sa_bad_key', 'مفتاح API غير صحيح.', [ 'status' => 403 ] );
+        }
+
+        return true;
+    }
+
+    private static function log_auth_diag( $trace_id, $path, $http_status, $auth_state, $error_code, $desc ) {
+        if ( class_exists( 'SA_Diagnostic_Logger' ) ) {
+            SA_Diagnostic_Logger::log_event( [
+                'trace_id'          => $trace_id,
+                'operation'         => 'wp_auth_check',
+                'method'            => 'POST',
+                'path'              => $path,
+                'http_status'       => (int) $http_status,
+                'auth_state'        => $auth_state,
+                'stage'             => 'auth_verified',
+                'error_code'        => $error_code,
+                'short_description' => $desc,
+                'outcome'           => 'FAILURE',
+                'steps'             => [ 'wp_received', 'auth_rejected' ],
+            ] );
+        }
+    }
+
+    private static function build_diag_trace( $trace_id, $stage, array $steps, $error_code = '', $memory_status = '', $duplicate = false, $empty_reply = false ) {
+        $gem = class_exists( 'Core_Gemini' ) && method_exists( 'Core_Gemini', 'get_last_trace' )
+            ? Core_Gemini::get_last_trace()
+            : [ 'engine' => '', 'fallback_triggered' => false, 'error_code' => '', 'steps' => [] ];
+        $merged_steps = array_values( array_unique( array_merge( $steps, (array) ( $gem['steps'] ?? [] ) ) ) );
+        return [
+            'trace_id'           => (string) $trace_id,
+            'auth_status'        => 'accepted',
+            'stage'              => (string) $stage,
+            'engine'             => (string) ( $gem['engine'] ?? '' ),
+            'fallback_triggered' => ! empty( $gem['fallback_triggered'] ),
+            'error_code'         => (string) ( '' !== $error_code ? $error_code : ( $gem['error_code'] ?? '' ) ),
+            'memory_status'      => (string) $memory_status,
+            'duplicate_blocked'  => (bool) $duplicate,
+            'empty_reply'        => (bool) $empty_reply,
+            'steps'              => $merged_steps,
+        ];
+    }
+
+    /**
+     * Atomic DB global per-minute rate limiter (Fail-Closed on DB error).
+     * Probabilistic cleanup runs 1 in 50 requests instead of every request.
+     *
+     * @return true|WP_Error
+     */
+    public static function enforce_global_rate_limit( $max_per_minute = self::MAX_PER_MINUTE ) {
+        global $wpdb;
+        $window = (int) floor( time() / 60 );
+        $key = 'sa_wa_rl_' . $window;
+        $value_name = '_transient_' . $key;
+        $timeout_name = '_transient_timeout_' . $key;
+
+        $saved = $wpdb->query( $wpdb->prepare(
+            "INSERT INTO {$wpdb->options} (option_name, option_value, autoload) VALUES (%s, %s, 'no')
+             ON DUPLICATE KEY UPDATE option_value = CAST(option_value AS UNSIGNED) + 1",
+            $value_name,
+            '1'
+        ) );
+        if ( false === $saved ) {
+            return new WP_Error( 'sa_rl_error', 'فشل التحقق من حد الطلبات.', [ 'status' => 503 ] );
+        }
+
+        $timeout_saved = $wpdb->query( $wpdb->prepare(
+            "INSERT IGNORE INTO {$wpdb->options} (option_name, option_value, autoload) VALUES (%s, %s, 'no')",
+            $timeout_name,
+            (string) ( ( $window + 2 ) * 60 )
+        ) );
+        if ( false === $timeout_saved ) {
+            return new WP_Error( 'sa_rl_error', 'فشل ضبط انتهاء عداد الطلبات.', [ 'status' => 503 ] );
+        }
+
+        if ( mt_rand( 1, 50 ) === 1 ) {
+            $now = time();
+            $wpdb->query( $wpdb->prepare(
+                "DELETE counter FROM {$wpdb->options} counter
+                 INNER JOIN {$wpdb->options} expiry
+                    ON expiry.option_name = CONCAT('_transient_timeout_', SUBSTRING(counter.option_name, 12))
+                 WHERE counter.option_name LIKE '_transient_sa_wa_rl_%' AND CAST(expiry.option_value AS UNSIGNED) < %d",
+                $now
+            ) );
+            $wpdb->query( $wpdb->prepare(
+                "DELETE FROM {$wpdb->options} WHERE option_name LIKE '_transient_timeout_sa_wa_rl_%' AND CAST(option_value AS UNSIGNED) < %d",
+                $now
+            ) );
+        }
+
+        $count = $wpdb->get_var( $wpdb->prepare(
+            "SELECT option_value FROM {$wpdb->options} WHERE option_name = %s LIMIT 1",
+            $value_name
+        ) );
+        if ( null === $count || false === $count ) {
+            return new WP_Error( 'sa_rl_error', 'تعذر قراءة عداد الطلبات.', [ 'status' => 503 ] );
+        }
+
+        if ( (int) $count > (int) $max_per_minute ) {
+            return new WP_Error( 'sa_rate', 'تجاوز الحد المسموح للطلبات.', [ 'status' => 429 ] );
+        }
+        return true;
+    }
+
+    private static function render_template( $key, $variables = [], $fallback = '' ) {
+        $config = self::get_config();
+        $templates = is_array( $config['reply_templates'] ?? null ) ? $config['reply_templates'] : [];
+        $template = isset( $templates[ $key ] ) && is_string( $templates[ $key ] ) ? $templates[ $key ] : $fallback;
+        if ( '' === trim( $template ) ) $template = $fallback;
+        $defaults = [
+            '{store_name}' => function_exists( 'get_bloginfo' ) ? get_bloginfo( 'name' ) : '',
+            '{bot_name}'   => sanitize_text_field( $config['bot_name'] ?? 'مساعد المتجر' ),
+            '{link}'       => '',
+            '{phone}'      => '',
+            '{error}'      => '',
+        ];
+        foreach ( $variables as $name => $value ) {
+            $placeholder = '{' . trim( (string) $name, '{}' ) . '}';
+            if ( array_key_exists( $placeholder, $defaults ) ) $defaults[ $placeholder ] = (string) $value;
+        }
+        return strtr( $template, $defaults );
+    }
+
+    private static function build_rest_response( $payload, $status = 200, $replayed = false, $extra_headers = [] ) {
+        $resp = new WP_REST_Response( $payload, $status );
+        $resp->header( 'Idempotency-Supported', 'true' );
+        if ( $replayed ) {
+            $resp->header( 'Idempotency-Replayed', 'true' );
+        }
+        foreach ( $extra_headers as $h_name => $h_val ) {
+            $resp->header( $h_name, (string) $h_val );
+        }
+        return $resp;
+    }
+
+    private static function response( $reply, $status = 200, $extra_headers = [] ) {
+        return self::build_rest_response(
+            [ 'reply' => self::format_for_whatsapp( $reply ) ],
+            $status,
+            false,
+            $extra_headers
+        );
+    }
+
+    public static function handle( $request ) {
+        $trace_id = class_exists( 'SA_Diagnostic_Logger' ) ? SA_Diagnostic_Logger::extract_trace_id( $request ) : '';
+        $trace_steps = [ 'wp_received', 'auth_verified' ];
+        $trace_stage = 'wp_received';
+        $memory_status = '';
+
+        $config  = self::get_config();
+        $message = $request->get_param( 'message' );
+        $sender  = $request->get_param( 'sender' );
+
+        if ( ! is_string( $sender ) || trim( $sender ) === '' ) {
+            if ( class_exists( 'SA_Diagnostic_Logger' ) ) {
+                SA_Diagnostic_Logger::log_event( [
+                    'trace_id'          => $trace_id,
+                    'operation'         => 'wp_whatsapp_reply',
+                    'method'            => 'POST',
+                    'path'              => '/wp-json/smart-advisor/v1/whatsapp/reply',
+                    'http_status'       => 400,
+                    'auth_state'        => 'SERVER_ACCEPTED',
+                    'stage'             => 'wp_received',
+                    'error_code'        => 'sa_missing_sender',
+                    'short_description' => 'لم يتم التعرف على معرف المرسل',
+                    'outcome'           => 'FAILURE',
+                    'steps'             => $trace_steps,
+                ] );
+            }
+            return self::build_rest_response( [
+                'reply'            => 'خطأ: لم يتم التعرف على رقم المرسل.',
+                'auth_status'      => 'accepted',
+                'diagnostic_trace' => self::build_diag_trace( $trace_id, 'wp_received', $trace_steps, 'sa_missing_sender' ),
+            ], 400 );
+        }
+        $sender = preg_replace( '/[^\p{L}\p{N}_+@.\-]/u', '', trim( $sender ) );
+        if ( '' === $sender || strlen( $sender ) > 128 ) {
+            return self::build_rest_response( [
+                'reply'            => 'تعذر التحقق من هوية المرسل.',
+                'auth_status'      => 'accepted',
+                'diagnostic_trace' => self::build_diag_trace( $trace_id, 'wp_received', $trace_steps, 'sa_invalid_sender' ),
+            ], 400 );
+        }
+
+        if ( ! is_string( $message ) || trim( $message ) === '' ) {
+            return self::response( 'كيف يمكنني مساعدتك؟', 200 );
+        }
+
+        if ( function_exists( 'mb_strlen' ) && mb_strlen( $message, 'UTF-8' ) > 500 ) {
+            $message = mb_substr( $message, 0, 500, 'UTF-8' );
+        }
+
+        // === DELIVERY_UNKNOWN GUARD (Prevent duplicate/blind re-processing on uncertain gateway ack) ===
+        $delivery_status = strtoupper( trim( (string) (
+            $request->get_param( 'delivery_status' )
+            ?: ( method_exists( $request, 'get_header' ) ? $request->get_header( 'X-SA-Delivery-Status' ) : '' )
+        ) ) );
+        if ( 'DELIVERY_UNKNOWN' === $delivery_status ) {
+            $trace_steps[] = 'delivery_unknown_guard';
+            if ( class_exists( 'SA_Diagnostic_Logger' ) ) {
+                SA_Diagnostic_Logger::log_event( [
+                    'trace_id'          => $trace_id,
+                    'operation'         => 'wp_whatsapp_reply',
+                    'method'            => 'POST',
+                    'path'              => '/wp-json/smart-advisor/v1/whatsapp/reply',
+                    'http_status'       => 200,
+                    'auth_state'        => 'SERVER_ACCEPTED',
+                    'stage'             => 'wp_received',
+                    'error_code'        => 'delivery_unknown_guard',
+                    'short_description' => 'تم منع إعادة المعالجة لوجود حالة DELIVERY_UNKNOWN',
+                    'outcome'           => 'UNKNOWN',
+                    'anomalies'         => [ 'DUPLICATE_MESSAGE_OR_REPLY' ],
+                    'steps'             => $trace_steps,
+                ] );
+            }
+            return self::build_rest_response( [
+                'reply'            => '',
+                'intent'           => 'DELIVERY_UNKNOWN',
+                'status'           => 'DELIVERY_UNKNOWN',
+                'skip_resend'      => true,
+                'delivery_unknown' => true,
+                'context_updated'  => false,
+                'auth_status'      => 'accepted',
+                'diagnostic_trace' => self::build_diag_trace( $trace_id, 'wp_received', $trace_steps, 'delivery_unknown_guard', '', true, true ),
+            ], 200 );
+        }
+
+        $orchestrator_mode = self::is_orchestrator_mode( $request );
+
+        // === CENTRAL INBOX IDEMPOTENCY ===
+        $identity = class_exists( 'SA_WhatsApp_Inbox' )
+            ? SA_WhatsApp_Inbox::extract_identity( $request )
+            : [ 'provider' => 'generic', 'message_id' => '', 'has_message_id' => false, 'sender_hash' => '', 'is_group' => false, 'retry_token' => '' ];
+
+        $inbox_key = $identity['has_message_id']
+            ? $identity['message_id']
+            : ( ! empty( $identity['retry_token'] ) ? 'delivery:' . $identity['retry_token'] : '' );
+
+        if ( ! $identity['has_message_id'] && class_exists( 'SA_WhatsApp_Inbox' ) ) {
+            SA_WhatsApp_Inbox::record_missing_message_id( $identity['provider'], $identity['sender_hash'] );
+        }
+
+        $lock_id = 0;
+        $owner_token = '';
+        $lock_closed = false;
+
+        if ( '' !== $inbox_key && class_exists( 'SA_WhatsApp_Inbox' ) ) {
+            $acq = SA_WhatsApp_Inbox::acquire( $identity['provider'], $inbox_key, $identity['sender_hash'] );
+            if ( 'replay' === $acq['outcome'] || 'failed_permanent' === $acq['outcome'] ) {
+                $trace_steps[] = 'duplicate_replayed';
+                if ( class_exists( 'SA_Diagnostic_Logger' ) ) {
+                    SA_Diagnostic_Logger::log_event( [
+                        'trace_id'          => $trace_id,
+                        'operation'         => 'wp_whatsapp_reply',
+                        'method'            => 'POST',
+                        'path'              => '/wp-json/smart-advisor/v1/whatsapp/reply',
+                        'http_status'       => 200,
+                        'auth_state'        => 'SERVER_ACCEPTED',
+                        'stage'             => 'wp_received',
+                        'error_code'        => 'idempotency_replay',
+                        'short_description' => 'تم التقاط رسالة مكررة وإرجاع الرد المخزن دون إعادة توليد',
+                        'outcome'           => 'UNKNOWN',
+                        'anomalies'         => [ 'DUPLICATE_MESSAGE_OR_REPLY' ],
+                        'steps'             => $trace_steps,
+                    ] );
+                }
+                return SA_WhatsApp_Inbox::replay_response_from_row( $acq['row'] );
+            }
+            if ( 'in_flight' === $acq['outcome'] ) {
+                $trace_steps[] = 'in_flight_conflict';
+                return self::build_rest_response(
+                    [
+                        'ok'               => false,
+                        'error'            => 'الرسالة قيد المعالجة حالياً.',
+                        'error_code'       => 'sa_in_flight',
+                        'status'           => 'processing',
+                        'auth_status'      => 'accepted',
+                        'diagnostic_trace' => self::build_diag_trace( $trace_id, 'wp_received', $trace_steps, 'sa_in_flight', '', true, true ),
+                    ],
+                    409,
+                    false,
+                    [ 'Retry-After' => (int) ( $acq['retry_after'] ?? 5 ) ]
+                );
+            }
+            if ( 'db_error' === $acq['outcome'] ) {
+                $db_err_msg = 'الخدمة غير متاحة مؤقتاً.';
+                $db_err_payload = [
+                    'ok'               => false,
+                    'status'           => 'error',
+                    'error_code'       => 'sa_inbox_unavailable',
+                    'error'            => $db_err_msg,
+                    'reply'            => $orchestrator_mode ? '' : $db_err_msg,
+                    'auth_status'      => 'accepted',
+                    'diagnostic_trace' => self::build_diag_trace( $trace_id, 'wp_received', $trace_steps, 'sa_inbox_unavailable', '', false, false ),
+                ];
+                if ( $orchestrator_mode ) {
+                    $db_err_payload['suggested_reply']                = $db_err_msg;
+                    $db_err_payload['reply_deferred_to_orchestrator'] = true;
+                }
+                return self::build_rest_response(
+                    $db_err_payload,
+                    503,
+                    false,
+                    [ 'Retry-After' => 10 ]
+                );
+            }
+            if ( 'acquired' === $acq['outcome'] ) {
+                $lock_id     = (int) $acq['id'];
+                $owner_token = (string) $acq['owner_token'];
+            }
+        }
+
+        $missing_id_header = $identity['has_message_id'] ? [] : [ 'X-SA-Message-Id-Status' => 'missing' ];
+
+        $finish_complete = function( $payload, $status = 200 ) use ( &$lock_closed, $lock_id, $owner_token, $missing_id_header, $trace_id, &$trace_stage, &$trace_steps, &$memory_status, $orchestrator_mode ) {
+            $lock_closed = true;
+            $trace_steps[] = 'reply_composed';
+            $trace_steps[] = 'response_sent';
+            $trace_stage = 'reply_composed';
+            $reply_text = $orchestrator_mode ? (string) ( $payload['suggested_reply'] ?? $payload['reply'] ?? '' ) : (string) ( $payload['reply'] ?? '' );
+            $is_empty = '' === trim( $reply_text ) && empty( $payload['products'] );
+            $err_code = (string) ( $payload['error_code'] ?? '' );
+            $payload['auth_status'] = 'accepted';
+            $payload['diagnostic_trace'] = self::build_diag_trace( $trace_id, $trace_stage, $trace_steps, $err_code, $memory_status, false, $is_empty );
+            if ( class_exists( 'SA_Diagnostic_Logger' ) ) {
+                $ok_flag = isset( $payload['ok'] ) ? (bool) $payload['ok'] : true;
+                $anomalies = [];
+                if ( ! $ok_flag && 200 === (int) $status ) {
+                    $anomalies[] = 'HTTP_200_LOGICAL_FAILURE';
+                }
+                if ( $is_empty && $ok_flag && empty( $payload['skip_reply'] ) ) {
+                    $anomalies[] = 'EMPTY_REPLY';
+                }
+                if ( 'failed' === $memory_status ) {
+                    $anomalies[] = 'MEMORY_RETRIEVAL_FAILED';
+                }
+                SA_Diagnostic_Logger::log_event( [
+                    'trace_id'           => $trace_id,
+                    'operation'          => 'wp_whatsapp_reply',
+                    'method'             => 'POST',
+                    'path'               => '/wp-json/smart-advisor/v1/whatsapp/reply',
+                    'http_status'        => (int) $status,
+                    'auth_state'         => 'SERVER_ACCEPTED',
+                    'stage'              => $trace_stage,
+                    'error_code'         => $payload['diagnostic_trace']['error_code'],
+                    'short_description'  => $ok_flag ? 'تمت معالجة الطلب وإرجاع الرد بنجاح' : (string) ( $payload['error'] ?? 'فشل منطقي في معالجة الرد' ),
+                    'engine'             => $payload['diagnostic_trace']['engine'],
+                    'fallback_triggered' => $payload['diagnostic_trace']['fallback_triggered'],
+                    'outcome'            => $ok_flag ? ( $is_empty ? 'UNKNOWN' : 'SUCCESS' ) : 'FAILURE',
+                    'anomalies'          => $anomalies,
+                    'steps'              => $payload['diagnostic_trace']['steps'],
+                ] );
+            }
+            if ( $lock_id > 0 && '' !== $owner_token && class_exists( 'SA_WhatsApp_Inbox' ) ) {
+                SA_WhatsApp_Inbox::complete( $lock_id, $owner_token, $payload, $status );
+            }
+            return self::build_rest_response( $payload, $status, false, $missing_id_header );
+        };
+
+        $finish_fail = function( $inbox_status, $error_msg, $payload, $http_status = 503, $extra_headers = [] ) use ( &$lock_closed, $lock_id, $owner_token, $missing_id_header, $trace_id, &$trace_stage, &$trace_steps, &$memory_status ) {
+            $lock_closed = true;
+            $trace_steps[] = 'response_error_sent';
+            $err_code = (string) ( $payload['error_code'] ?? '' );
+            $payload['auth_status'] = 'accepted';
+            $payload['diagnostic_trace'] = self::build_diag_trace( $trace_id, $trace_stage, $trace_steps, $err_code, $memory_status, false, false );
+            if ( class_exists( 'SA_Diagnostic_Logger' ) ) {
+                SA_Diagnostic_Logger::log_event( [
+                    'trace_id'           => $trace_id,
+                    'operation'          => 'wp_whatsapp_reply',
+                    'method'             => 'POST',
+                    'path'               => '/wp-json/smart-advisor/v1/whatsapp/reply',
+                    'http_status'        => (int) $http_status,
+                    'auth_state'         => 'SERVER_ACCEPTED',
+                    'stage'              => $trace_stage,
+                    'error_code'         => $err_code ?: sanitize_key( (string) $error_msg ),
+                    'short_description'  => (string) ( $payload['error'] ?? $error_msg ),
+                    'engine'             => $payload['diagnostic_trace']['engine'],
+                    'fallback_triggered' => $payload['diagnostic_trace']['fallback_triggered'],
+                    'outcome'            => 'FAILURE',
+                    'steps'              => $payload['diagnostic_trace']['steps'],
+                ] );
+            }
+            if ( $lock_id > 0 && '' !== $owner_token && class_exists( 'SA_WhatsApp_Inbox' ) ) {
+                SA_WhatsApp_Inbox::fail( $lock_id, $owner_token, $inbox_status, $error_msg, $payload, $http_status );
+            }
+            return self::build_rest_response( $payload, $http_status, false, array_merge( $missing_id_header, $extra_headers ) );
+        };
+
+        if ( $lock_id > 0 && '' !== $owner_token && function_exists( 'register_shutdown_function' ) ) {
+            register_shutdown_function( function() use ( &$lock_closed, $lock_id, $owner_token ) {
+                if ( ! $lock_closed && class_exists( 'SA_WhatsApp_Inbox' ) ) {
+                    SA_WhatsApp_Inbox::fail( $lock_id, $owner_token, SA_WhatsApp_Inbox::STATUS_RETRYABLE, 'unexpected_shutdown', null, 503 );
+                }
+            } );
+        }
+
+        try {
+            // Global rate limit runs ONLY for newly acquired work (never penalizes cached replays).
+            $rl = self::enforce_global_rate_limit();
+            if ( is_wp_error( $rl ) ) {
+                $err_data = $rl->get_error_data();
+                $err_status = is_array( $err_data ) && ! empty( $err_data['status'] ) ? (int) $err_data['status'] : 503;
+                $rl_msg = $rl->get_error_message();
+                return $finish_fail(
+                    'RETRYABLE',
+                    $rl_msg,
+                    [
+                        'ok'         => false,
+                        'status'     => 'error',
+                        'error_code' => $rl->get_error_code(),
+                        'error'      => $rl_msg,
+                    ],
+                    $err_status,
+                    [ 'Retry-After' => 60 ]
+                );
+            }
+
+            if ( ! class_exists( 'Service_Conversation_Analyzer' ) ) {
+                $err_reply = self::format_for_whatsapp( self::render_template( 'service_error', [], 'الخدمة غير متاحة حالياً.' ) );
+                $err_payload = [
+                    'ok'         => false,
+                    'status'     => 'error',
+                    'error_code' => 'sa_missing_analyzer',
+                    'error'      => $err_reply,
+                    'reply'      => $orchestrator_mode ? '' : $err_reply,
+                ];
+                if ( $orchestrator_mode ) {
+                    $err_payload['suggested_reply']                = $err_reply;
+                    $err_payload['reply_deferred_to_orchestrator'] = true;
+                }
+                return $finish_fail( 'RETRYABLE', 'missing_analyzer', $err_payload, 503, [ 'Retry-After' => 15 ] );
+            }
+
+            // === INPUT SANITIZATION & SYSTEM NOISE FILTERING ===
+            $message = self::strip_facebook_page_sender_prefix( $message, $request );
+            if ( self::is_non_replyable_system_noise( $message ) ) {
+                $trace_steps[] = 'ignored_system_noise';
+                return $finish_complete( [
+                    'ok'         => true,
+                    'status'     => 'ignored',
+                    'reply'      => '',
+                    'intent'     => 'IGNORED_SYSTEM_NOISE',
+                    'skip_reply' => true,
+                ], 200 );
+            }
+
+            $meta_stripped = self::strip_meta_ad_boilerplate( $message );
+            if ( $meta_stripped['had_meta'] ) {
+                $trace_steps[] = 'meta_ad_boilerplate_stripped';
+                if ( '' === $meta_stripped['cleaned'] || ! preg_match( '/[\p{L}\p{N}]/u', $meta_stripped['cleaned'] ) ) {
+                    $greet_reply = 'أهلاً بك! يسعدنا مساعدتك 🌸 ما اسم المنتج أو القسم الذي تبحث عنه تحديداً؟';
+                    $greet_payload = [
+                        'ok'     => true,
+                        'status' => 'ok',
+                        'reply'  => $orchestrator_mode ? '' : self::format_for_whatsapp( $greet_reply ),
+                        'intent' => 'GREETING',
+                    ];
+                    if ( $orchestrator_mode ) {
+                        $greet_payload['suggested_reply']                = self::format_for_whatsapp( $greet_reply );
+                        $greet_payload['reply_deferred_to_orchestrator'] = true;
+                    }
+                    return $finish_complete( $greet_payload, 200 );
+                }
+                $message = $meta_stripped['cleaned'];
+            }
+            // === END INPUT SANITIZATION ===
+
+            // === REGISTRATION INTERCEPTION ===
+            if ( class_exists( 'SA_WhatsApp_Registration' ) && SA_WhatsApp_Registration::is_register_request( $message ) ) {
+                if ( ! empty( $identity['is_group'] ) ) {
+                    return $finish_complete( [ 'reply' => 'لحماية خصوصية حسابك، لا يمكن تنفيذ طلبات التسجيل في المجموعات. تواصل معي في محادثة خاصة.' ], 200 );
+                }
+
+                $reg_phone = SA_WhatsApp_Registration::extract_phone( $message );
+                if ( '' === $reg_phone ) {
+                    return $finish_complete( [ 'reply' => 'يرجى إرسال كلمة تسجيل متبوعة برقم جوالك (مثال: تسجيل 777123456).' ], 200 );
+                }
+
+                if ( class_exists( 'SA_WhatsApp_Inbox' ) ) {
+                    $ownership = SA_WhatsApp_Inbox::verify_sender_phone_ownership( $request, $reg_phone, $config );
+                    if ( empty( $ownership['allowed'] ) ) {
+                        return $finish_complete( [ 'reply' => 'تعذر التحقق من ملكية الرقم المرسل. استخدم الواتساب المرتبط بالرقم نفسه.' ], 200 );
+                    }
+                }
+
+                if ( ! class_exists( 'SA_WhatsApp_Magic_Link' ) || ! SA_WhatsApp_Magic_Link::check_rate_limit( 'reg_' . $sender ) ) {
+                    return $finish_complete( [ 'reply' => 'تجاوزت حد المحاولات. حاول بعد ساعة.' ], 200 );
+                }
+
+                list( $reg_uid, $reg_is_new, $reg_err ) = SA_WhatsApp_Registration::find_or_create( $reg_phone );
+
+                if ( $reg_is_new && $reg_uid ) {
+                    $setup_url = SA_WhatsApp_Registration::generate_setup_link( $reg_uid );
+                    $reply = self::render_template( 'registration_success', [ 'link' => $setup_url ], "تم إنشاء حسابك بنجاح!\n\n{link}" );
+                } elseif ( 'exists' === $reg_err && $reg_uid && SA_WhatsApp_Registration::is_pending( $reg_uid ) ) {
+                    $setup_url = SA_WhatsApp_Registration::generate_setup_link( $reg_uid );
+                    $reply = '' !== $setup_url
+                        ? self::render_template( 'registration_success', [ 'link' => $setup_url ], "تم تجهيز رابط تفعيل حسابك:\n\n{link}" )
+                        : self::render_template( 'registration_error', [ 'error' => 'تعذر تجهيز رابط التفعيل.' ], 'تعذر إكمال الطلب: {error}' );
+                } elseif ( 'exists' === $reg_err ) {
+                    $reply = self::render_template( 'registration_exists', [ 'phone' => $reg_phone ], "هذا الرقم مسجل مسبقاً.\nاستخدم: اربط حسابي {phone}" );
+                } else {
+                    $reply = self::render_template( 'registration_error', [ 'error' => $reg_err ], 'تعذر إنشاء الحساب: {error}' );
+                }
+                return $finish_complete( [ 'reply' => self::format_for_whatsapp( $reply ) ], 200 );
+            }
+            // === END REGISTRATION ===
+
+            // === UNIFIED LOGIN/REGISTRATION INTERCEPTION ===
+            if ( class_exists( 'SA_WhatsApp_Magic_Link' ) ) {
+                $extracted_phone = '';
+                $is_link_req = SA_WhatsApp_Magic_Link::is_link_request( $message )
+                    || SA_WhatsApp_Magic_Link::is_phone_message( $message );
+                if ( $is_link_req && preg_match( '/([0-9]{9,15})/', $message, $m ) ) {
+                    $extracted_phone = $m[1];
+                }
+
+                if ( $is_link_req ) {
+                    if ( ! empty( $identity['is_group'] ) ) {
+                        return $finish_complete( [ 'reply' => 'لحماية خصوصية حسابك، لا يمكن إرسال روابط الدخول في المجموعات. راسلني في محادثة خاصة.' ], 200 );
+                    }
+
+                    if ( '' !== $extracted_phone ) {
+                        if ( class_exists( 'SA_WhatsApp_Inbox' ) ) {
+                            $ownership = SA_WhatsApp_Inbox::verify_sender_phone_ownership( $request, $extracted_phone, $config );
+                            if ( empty( $ownership['allowed'] ) ) {
+                                return $finish_complete( [ 'reply' => 'تعذر التحقق من ملكية الرقم المرسل. يرجى المراسلة من رقم الجوال نفسه.' ], 200 );
+                            }
+                        }
+
+                        if ( ! SA_WhatsApp_Magic_Link::check_rate_limit( 'ml_' . $sender ) ) {
+                            return $finish_complete( [ 'reply' => 'تجاوزت حد المحاولات. حاول بعد ساعة.' ], 200 );
+                        }
+
+                        $ml_user_id = SA_WhatsApp_Magic_Link::find_user_by_phone( $extracted_phone );
+
+                        if ( $ml_user_id ) {
+                            if ( class_exists( 'SA_WhatsApp_Registration' ) && SA_WhatsApp_Registration::is_pending( $ml_user_id ) ) {
+                                // Pending account must finish password setup before magic login.
+                                $setup_url = SA_WhatsApp_Registration::generate_setup_link( $ml_user_id );
+                                $reply = '' !== $setup_url
+                                    ? self::render_template( 'registration_success', [ 'link' => $setup_url ], "حسابك بانتظار التفعيل وتعيين كلمة المرور:\n\n{link}" )
+                                    : 'تعذر تجهيز رابط التفعيل حالياً.';
+                            } elseif ( SA_WhatsApp_Magic_Link::is_user_eligible( $ml_user_id ) ) {
+                                $ml_url = SA_WhatsApp_Magic_Link::generate_token( $ml_user_id );
+                                if ( '' !== $ml_url ) {
+                                    $link_text = self::render_template( 'magic_link', [ 'link' => $ml_url ], "رابط الدخول إلى حسابك:\n{link}" );
+                                    $reply = self::render_template( 'login_link_intro', [ 'phone' => $extracted_phone ], 'جاري ربط رقمك {phone} بحسابك...' ) . "\n\n" . $link_text;
+                                } else {
+                                    return $finish_fail( 'RETRYABLE', 'magic_link_save_failed', [ 'reply' => 'تعذر إنشاء رابط الدخول حالياً. حاول لاحقاً.' ], 503, [ 'Retry-After' => 10 ] );
+                                }
+                            } else {
+                                $reply = 'تعذر إنشاء رابط دخول لهذا الحساب عبر واتساب.';
+                            }
+                        } else {
+                            if ( class_exists( 'SA_WhatsApp_Registration' ) ) {
+                                list( $new_uid, $is_new, $err ) = SA_WhatsApp_Registration::find_or_create( $extracted_phone );
+                                if ( $is_new && $new_uid ) {
+                                    $setup_url = SA_WhatsApp_Registration::generate_setup_link( $new_uid );
+                                    $reply = self::render_template( 'new_account_intro', [ 'phone' => $extracted_phone ], 'جاري تسجيل حساب جديد على رقمك {phone}...' ) . "\n\n" . self::render_template( 'registration_success', [ 'link' => $setup_url ], "تم إنشاء حسابك بنجاح!\n{link}" );
+                                } elseif ( 'exists' === $err && $new_uid && SA_WhatsApp_Registration::is_pending( $new_uid ) ) {
+                                    $setup_url = SA_WhatsApp_Registration::generate_setup_link( $new_uid );
+                                    $reply = self::render_template( 'registration_success', [ 'link' => $setup_url ], "تم تجهيز رابط تفعيل حسابك:\n\n{link}" );
+                                } else {
+                                    $reply = self::render_template( 'registration_error', [ 'error' => $err ], 'تعذر إنشاء الحساب: {error}' );
+                                }
+                            } else {
+                                $reply = self::render_template( 'registration_error', [ 'error' => 'لم أجد حساباً مسجلاً بهذا الرقم.' ], 'تعذر إكمال الطلب: {error}' );
+                            }
+                        }
+                        return $finish_complete( [ 'reply' => self::format_for_whatsapp( $reply ) ], 200 );
+                    } else {
+                        $link_msg = self::render_template( 'link_request', [], $config['link_request_message'] ?? 'لربط حسابك بالواتساب، أرسل رقم جوالك المسجل في المتجر.' );
+                        return $finish_complete( [ 'reply' => self::format_for_whatsapp( $link_msg ) ], 200 );
+                    }
+                }
+            }
+            // === END MAGIC LINK ===
+
+            // === ADDRESS FAST-PATH ===
+            if ( preg_match( '/(?:عنوان(?:كم| المتجر)?|وين\s*المتجر|فين\s*المتجر|مكان\s*المتجر|موقع(?:كم| المتجر)?|الفرع|فروعكم|خريطة|خريطه)/iu', $message ) ) {
+                $cs = class_exists( 'SA_Customer_Service_Settings' ) ? SA_Customer_Service_Settings::get_config() : [];
+                $store_address = trim( (string) ( $cs['store_address'] ?? '' ) );
+                if ( '' !== $store_address ) {
+                    $lines = [ '📍 *عنوان المتجر*', '', $store_address ];
+                    if ( ! empty( $cs['store_hours'] ) ) { $lines[] = ''; $lines[] = '🕒 ' . $cs['store_hours']; }
+                    if ( ! empty( $cs['store_phone'] ) ) { $lines[] = ''; $lines[] = '📞 ' . $cs['store_phone']; }
+                    if ( ! empty( $cs['store_map_url'] ) ) { $lines[] = ''; $lines[] = '🗺️ الموقع على الخريطة:'; $lines[] = $cs['store_map_url']; }
+                    return $finish_complete( [ 'reply' => self::format_for_whatsapp( implode( "\n", $lines ) ) ], 200 );
+                }
+            }
+            // === END ADDRESS FAST-PATH ===
+
+            $trace_steps[] = 'context_memory_loaded';
+            $trace_stage = 'context_memory_loaded';
+            $secret = function_exists( 'wp_salt' ) ? wp_salt( 'auth' ) : ( defined( 'AUTH_KEY' ) ? AUTH_KEY : 'sa_ctx_salt' );
+            $cache_key = 'sa_wa_ctx_' . hash_hmac( 'sha256', $sender, $secret );
+            $context = get_transient( $cache_key );
+
+            $history = [];
+            $known_context = [];
+            $conversation_state = [];
+            $active_context = [];
+
+            if ( is_array( $context ) && $config['memory_minutes'] > 0 ) {
+                $memory_status = 'loaded';
+                $history = is_array( $context['history'] ?? null ) ? $context['history'] : [];
+                $known_context = is_array( $context['known_context'] ?? null ) ? $context['known_context'] : [];
+                $conversation_state = is_array( $context['conversation_state'] ?? null ) ? $context['conversation_state'] : [];
+                $active_context = is_array( $context['active_context'] ?? null ) ? $context['active_context'] : [];
+
+                if ( empty( $known_context['type'] ) ) {
+                    $legacy_type = Service_Conversation_Analyzer::recover_type_from_history( $history );
+                    if ( null !== $legacy_type ) {
+                        $known_context = [ 'type' => $legacy_type, 'known' => $known_context ];
+                    }
+                }
+            } else {
+                $memory_status = 'empty';
+            }
+
+            $agent_core_on = class_exists( 'SA_Agent_Core' )
+                && ( ! array_key_exists( 'agent_core_enabled', $config ) || ! empty( $config['agent_core_enabled'] ) );
+            $agent_plan    = null;
+            $delivery_mode = class_exists( 'SA_WhatsApp_Settings' ) ? SA_WhatsApp_Settings::resolve_effective_delivery_mode( $config ) : 'auto_api';
+
+            // === AGENT CORE: ACTIVE PENDING APPROVAL GATE (Phase 3/4 Permission Guard) ===
+            if ( $agent_core_on && ! empty( $identity['sender_hash'] ) && class_exists( 'SA_Agent_Store' ) ) {
+                $active_pending = SA_Agent_Store::get_active_pending_action( $identity['sender_hash'] );
+                if ( is_array( $active_pending ) ) {
+                    $guard_plan = SA_Agent_Core::plan_turn( [
+                        'message'            => $message,
+                        'sender_hash'        => $identity['sender_hash'],
+                        'active_context'     => $active_context,
+                        'known_context'      => $known_context,
+                        'conversation_state' => $conversation_state,
+                        'trace_id'           => $trace_id,
+                        'is_group'           => ! empty( $identity['is_group'] ),
+                        'allow_llm'          => false,
+                    ] );
+                    if ( SA_Agent_Core::TOOL_APPROVAL_GUARD === ( $guard_plan['tool'] ?? '' ) ) {
+                        $trace_steps[] = 'agent_pending_guard';
+                        $handled_pending = apply_filters( 'sa_agent_handle_pending_decision', null, $guard_plan, $request, [
+                            'sender'      => $sender,
+                            'sender_hash' => $identity['sender_hash'],
+                            'is_group'    => ! empty( $identity['is_group'] ),
+                            'config'      => $config,
+                            'trace_id'    => $trace_id,
+                        ] );
+                        if ( is_array( $handled_pending ) && ! empty( $handled_pending['reply'] ) ) {
+                            SA_Agent_Core::record_decision_safe( $guard_plan, [
+                                'provider'           => $identity['provider'] ?? 'whatsapp_cloud',
+                                'inbound_message_id' => $inbox_key,
+                                'sender_hash'        => $identity['sender_hash'],
+                                'delivery_mode'      => $delivery_mode,
+                                'request_excerpt'    => $message,
+                            ] );
+                            $pending_payload = array_merge( [
+                                'ok'          => true,
+                                'status'      => 'ok',
+                                'intent'      => strtoupper( (string) $guard_plan['intent'] ),
+                                'products'    => [],
+                                'agent_trace' => [
+                                    'intent'             => $guard_plan['intent'],
+                                    'tool'               => $guard_plan['tool'],
+                                    'engine_used'        => $guard_plan['engine_used'],
+                                    'fallback_triggered' => false,
+                                    'requires_approval'  => true,
+                                ],
+                            ], $handled_pending );
+                            $pending_payload['reply'] = $orchestrator_mode ? '' : self::format_for_whatsapp( (string) $handled_pending['reply'] );
+                            if ( $orchestrator_mode ) {
+                                $pending_payload['suggested_reply']                = self::format_for_whatsapp( (string) $handled_pending['reply'] );
+                                $pending_payload['reply_deferred_to_orchestrator'] = true;
+                            }
+                            return $finish_complete( $pending_payload, 200 );
+                        }
+                    }
+                }
+            }
+            // === END AGENT PENDING APPROVAL GATE ===
+
+            // === CATEGORY INTENT & WOOCOMMERCE TAXONOMY LINK PIPELINE ===
+            if ( class_exists( 'SA_Category_Intent_Service' ) && SA_Category_Intent_Service::is_available() ) {
+                $effective_config = $config;
+                if ( empty( $effective_config['skills'] ) || ! is_array( $effective_config['skills'] ) ) {
+                    $effective_config['skills'] = [];
+                }
+                if ( ! self::global_skill_enabled( 'product_search' ) ) {
+                    $effective_config['skills']['product_search'] = 0;
+                }
+
+                $cat_result = SA_Category_Intent_Service::process_turn( $message, $active_context, $effective_config );
+                if ( is_array( $cat_result ) && ! empty( $cat_result['handled'] ) ) {
+                    $raw_reply       = (string) ( $cat_result['reply'] ?? '' );
+                    $formatted_reply = self::format_for_whatsapp( $raw_reply );
+                    $next_active     = is_array( $cat_result['active_context'] ?? null ) ? $cat_result['active_context'] : $active_context;
+
+                    $cat_question = ( ! empty( $cat_result['clarification_needed'] ) && ! empty( $cat_result['candidates'] ) && class_exists( 'SA_QTM_Channel_Adapter' ) )
+                        ? SA_QTM_Channel_Adapter::build_clarification_question_from_candidates( (array) $cat_result['candidates'], $formatted_reply )
+                        : null;
+                    $cat_interactive = null;
+                    if ( is_array( $cat_question ) && class_exists( 'SA_QTM_Channel_Adapter' ) ) {
+                        $wa_cat_fmt = SA_QTM_Channel_Adapter::format_question_for_whatsapp( $formatted_reply, $cat_question );
+                        $formatted_reply = self::format_for_whatsapp( $wa_cat_fmt['text'] );
+                        $cat_interactive = $wa_cat_fmt['whatsapp_interactive'];
+                    }
+
+                    if ( $config['memory_minutes'] > 0 ) {
+                        $last_ctx_msg_id = is_array( $context ) ? (string) ( $context['last_message_id'] ?? '' ) : '';
+                        if ( '' === $inbox_key || $last_ctx_msg_id !== $inbox_key ) {
+                            $new_history = $history;
+                            $new_history[] = [ 'role' => 'user', 'content' => $message ];
+                            $new_history[] = [ 'role' => 'assistant', 'content' => $formatted_reply ];
+
+                            $max_h = absint( $config['max_history'] ?? 4 );
+                            if ( count( $new_history ) > $max_h * 2 ) {
+                                $new_history = array_slice( $new_history, -( $max_h * 2 ) );
+                            }
+
+                            $synced_known = is_array( $next_active['filters'] ?? null ) ? $next_active['filters'] : [];
+                            if ( ! empty( $next_active['gender'] ) ) {
+                                $synced_known['gender'] = $next_active['gender'];
+                            }
+
+                            $new_context = [
+                                'history'            => $new_history,
+                                'known_context'      => [
+                                    'type'  => $next_active['product_type'] ?? null,
+                                    'known' => $synced_known,
+                                ],
+                                'conversation_state' => array_merge( $conversation_state, [
+                                    'last_product_ids' => (array) ( $next_active['last_product_ids'] ?? [] ),
+                                ] ),
+                                'active_context'     => $next_active,
+                                'last_message_id'    => $inbox_key,
+                            ];
+                            set_transient( $cache_key, $new_context, $config['memory_minutes'] * MINUTE_IN_SECONDS );
+                        }
+                    }
+
+                    $store_name = function_exists( 'get_bloginfo' ) ? sanitize_text_field( (string) get_bloginfo( 'name' ) ) : '';
+                    $alternatives = (array) ( $cat_result['alternatives'] ?? [] );
+                    $payload = [
+                        'ok'                     => true,
+                        'status'                 => 'ok',
+                        'reply'                  => $orchestrator_mode ? '' : $formatted_reply,
+                        'store_name'             => $store_name,
+                        'intent'                 => $cat_result['intent'],
+                        'category_id'            => $cat_result['category_id'],
+                        'category_name'          => $cat_result['category_name'],
+                        'category_url'           => $cat_result['category_url'],
+                        'category_image'         => (string) ( $cat_result['category_image'] ?? '' ),
+                        'parent_category_id'     => $cat_result['parent_category_id'] ?? null,
+                        'parent_category_name'   => $cat_result['parent_category_name'] ?? null,
+                        'category_path'          => $cat_result['category_path'] ?? null,
+                        'category_level'         => (int) ( $cat_result['category_level'] ?? 0 ),
+                        'clarification_needed'   => ! empty( $cat_result['clarification_needed'] ),
+                        'question'               => $cat_question,
+                        'whatsapp_interactive'   => $cat_interactive,
+                        'matched_via_synonym'    => ! empty( $cat_result['matched_via_synonym'] ),
+                        'fallback_to_parent'     => ! empty( $cat_result['fallback_to_parent'] ),
+                        'product_not_found'      => ! empty( $cat_result['product_not_found'] ),
+                        'product_found'          => array_key_exists( 'product_found', $cat_result ) ? $cat_result['product_found'] : null,
+                        'product_availability'   => (string) ( $cat_result['product_availability'] ?? '' ),
+                        'exact_product_matched'  => ! empty( $cat_result['exact_product_matched'] ),
+                        'requested_product'      => (string) ( $cat_result['requested_product'] ?? $cat_result['requested_product_name'] ?? '' ),
+                        'requested_product_name' => (string) ( $cat_result['requested_product_name'] ?? '' ),
+                        'requested_product_id'   => $cat_result['requested_product_id'] ?? null,
+                        'selected_product_id'    => $cat_result['selected_product_id'] ?? null,
+                        'category_card'          => $cat_result['category_card'] ?? null,
+                        'show_category_card'     => ! empty( $cat_result['show_category_card'] ) || ! empty( $cat_result['category_card'] ),
+                        'search_stage'           => (string) ( $cat_result['search_stage'] ?? '' ),
+                        'clarifying_question'    => (string) ( $cat_result['clarifying_question'] ?? '' ),
+                        'medical_safety_applied' => ! empty( $cat_result['medical_safety_applied'] ),
+                        'candidate_categories'   => (array) ( $cat_result['candidates'] ?? [] ),
+                        'product_type'           => $cat_result['product_type'],
+                        'gender'                 => $cat_result['gender'],
+                        'filters'                => $cat_result['filters'],
+                        'matches'                => (array) ( $cat_result['matches'] ?? [] ),
+                        'alternatives'           => $alternatives,
+                        'alternatives_count'     => (int) ( $cat_result['alternatives_count'] ?? count( $alternatives ) ),
+                        'recommendation_reason'  => (string) ( $cat_result['recommendation_reason'] ?? '' ),
+                        'sort_options'           => (array) ( $cat_result['sort_options'] ?? [ 'relevance', 'price_asc', 'rating_desc', 'sales_desc', 'newest' ] ),
+                        'display_options'        => (array) ( $cat_result['display_options'] ?? [ 'cards', 'compact_list', 'text' ] ),
+                        'active_sort'            => (string) ( $cat_result['active_sort'] ?? 'relevance' ),
+                        'display_mode'           => (string) ( $cat_result['display_mode'] ?? 'cards' ),
+                        'context_updated'        => (bool) $cat_result['context_updated'],
+                        'active_context'         => $next_active,
+                        'products'               => $cat_result['products'] ?? [],
+                    ];
+                    if ( $orchestrator_mode ) {
+                        $payload['suggested_reply']                = $formatted_reply;
+                        $payload['reply_deferred_to_orchestrator'] = true;
+                    }
+                    if ( class_exists( 'SA_QTM_Channel_Adapter' ) ) {
+                        $payload = SA_QTM_Channel_Adapter::decorate_payload( $payload, [
+                            'request_id'      => $trace_id,
+                            'idempotency_key' => $inbox_key,
+                            'conversation_id' => SA_QTM_Channel_Adapter::opaque_conversation_id( $sender ),
+                            'context_out'     => [
+                                'type'  => $next_active['product_type'] ?? null,
+                                'known' => is_array( $next_active['filters'] ?? null ) ? $next_active['filters'] : [],
+                            ],
+                            'state_out'       => $conversation_state,
+                            'extra'           => [
+                                'category_id'  => $cat_result['category_id'] ?? null,
+                                'category_url' => $cat_result['category_url'] ?? null,
+                                'question'     => $cat_question,
+                            ],
+                        ] );
+                    }
+                    if ( $agent_core_on ) {
+                        SA_Agent_Core::record_decision_safe( [
+                            'trace_id'           => $trace_id,
+                            'intent'             => strtolower( (string) ( $cat_result['intent'] ?? 'category_pipeline' ) ),
+                            'tool'               => SA_Agent_Core::TOOL_CATEGORY_PIPELINE,
+                            'engine_used'        => 'local_guard',
+                            'fallback_triggered' => false,
+                            'requires_approval'  => false,
+                            'source'             => 'category_pipeline',
+                            'confidence'         => 0.95,
+                        ], [
+                            'provider'           => $identity['provider'] ?? 'whatsapp_cloud',
+                            'inbound_message_id' => $inbox_key,
+                            'sender_hash'        => $identity['sender_hash'] ?? '',
+                            'delivery_mode'      => $delivery_mode,
+                            'request_excerpt'    => $message,
+                        ] );
+                    }
+                    return $finish_complete( $payload, 200 );
+                }
+            }
+            // === END CATEGORY INTENT PIPELINE ===
+
+            // === DEICTIC PHOTO PLACEHOLDER & CUSTOMER SERVICE COMPOSER ===
+            if ( self::is_deictic_photo_placeholder( $message ) && empty( $active_context['last_product_ids'] ) && empty( $known_context['type'] ) ) {
+                $deictic_reply = 'أهلاً بك! لم تصلنا تفاصيل أو اسم المنتج المشار إليه في الصورة. فضلاً اكتب اسم المنتج أو نوعه وسنزودك بالسعر والتفاصيل فوراً.';
+                $deictic_payload = [
+                    'ok'                   => true,
+                    'status'               => 'ok',
+                    'reply'                => $orchestrator_mode ? '' : self::format_for_whatsapp( $deictic_reply ),
+                    'intent'               => 'CLARIFICATION',
+                    'clarification_needed' => true,
+                    'products'             => [],
+                ];
+                if ( $orchestrator_mode ) {
+                    $deictic_payload['suggested_reply']                = self::format_for_whatsapp( $deictic_reply );
+                    $deictic_payload['reply_deferred_to_orchestrator'] = true;
+                }
+                return $finish_complete( $deictic_payload, 200 );
+            }
+
+            if ( class_exists( 'SA_Customer_Service_Composer' )
+                && method_exists( 'SA_Customer_Service_Composer', 'is_service_turn' )
+                && SA_Customer_Service_Composer::is_service_turn( $message ) ) {
+                $cs_res = SA_Customer_Service_Composer::compose( $message, $history, [], '', [] );
+                $cs_reply = trim( (string) ( $cs_res['reply'] ?? '' ) );
+                if ( '' !== $cs_reply && 'engine' !== ( $cs_res['path'] ?? 'engine' ) ) {
+                    $formatted_cs = self::format_for_whatsapp( $cs_reply );
+                    $cs_payload = [
+                        'ok'       => true,
+                        'status'   => 'ok',
+                        'reply'    => $orchestrator_mode ? '' : $formatted_cs,
+                        'intent'   => 'CUSTOMER_SERVICE',
+                        'products' => [],
+                    ];
+                    if ( $orchestrator_mode ) {
+                        $cs_payload['suggested_reply']                = $formatted_cs;
+                        $cs_payload['reply_deferred_to_orchestrator'] = true;
+                    }
+                    if ( $agent_core_on ) {
+                        SA_Agent_Core::record_decision_safe( [
+                            'trace_id'           => $trace_id,
+                            'intent'             => SA_Agent_Core::INTENT_CUSTOMER_SERVICE,
+                            'tool'               => SA_Agent_Core::TOOL_CUSTOMER_SERVICE,
+                            'engine_used'        => 'customer_service_composer',
+                            'fallback_triggered' => ! empty( $cs_res['provider_error'] ),
+                            'requires_approval'  => false,
+                            'source'             => (string) ( $cs_res['path'] ?? 'customer_service' ),
+                            'confidence'         => 0.92,
+                        ], [
+                            'provider'           => $identity['provider'] ?? 'whatsapp_cloud',
+                            'inbound_message_id' => $inbox_key,
+                            'sender_hash'        => $identity['sender_hash'] ?? '',
+                            'delivery_mode'      => $delivery_mode,
+                            'request_excerpt'    => $message,
+                        ] );
+                    }
+                    return $finish_complete( $cs_payload, 200 );
+                }
+            }
+            // === END DEICTIC & CS COMPOSER ===
+
+            $trace_steps[] = 'intent_analyzed';
+            $trace_stage = 'intent_analyzed';
+            if ( class_exists( 'SA_QTM_Channel_Adapter' ) && empty( $known_context['session_id'] ) ) {
+                $known_context['session_id'] = SA_QTM_Channel_Adapter::opaque_conversation_id( $sender );
+            }
+            $analysis = Service_Conversation_Analyzer::analyze( $message, $history, $known_context, $conversation_state );
+
+            if ( ! empty( $analysis['error'] ) ) {
+                $err_reply = self::format_for_whatsapp( self::render_template( 'service_error', [], 'عذراً، أواجه ضغطاً في الخدمة حالياً. حاول مرة أخرى بعد قليل.' ) );
+                $err_payload = [
+                    'ok'         => false,
+                    'status'     => 'error',
+                    'error_code' => 'sa_analyzer_temporary_error',
+                    'error'      => $err_reply,
+                    'reply'      => $orchestrator_mode ? '' : $err_reply,
+                ];
+                if ( $orchestrator_mode ) {
+                    $err_payload['suggested_reply']                = $err_reply;
+                    $err_payload['reply_deferred_to_orchestrator'] = true;
+                }
+                return $finish_fail( 'RETRYABLE', 'analyzer_temporary_error', $err_payload, 503, [ 'Retry-After' => 10 ] );
+            }
+
+            $action = $analysis['action'] ?? 'chitchat';
+            $message_lc = function_exists( 'mb_strtolower' ) ? mb_strtolower( $message, 'UTF-8' ) : strtolower( $message );
+            $asks_offers = (bool) (
+                preg_match( '/(عروض|خصومات|تخفيضات|التخفيض|الخصم|فيه خصم|عندكم خصم|عرض خاص|sale|discount|offer)/iu', $message_lc )
+                || preg_match( '/(?:^|\s)(?:ال)?عرض(?:\s|[؟?!.,]|$)/iu', $message_lc )
+            );
+            if ( $asks_offers ) $action = 'offers';
+            $reply = '';
+            $legacy_products = [];
+            $legacy_intent = $action;
+            $legacy_ok = true;
+            $legacy_status = 'ok';
+            $legacy_error_code = '';
+            $legacy_error = '';
+            $wa_question = null;
+            $wa_interactive = null;
+            $agent_handled = false;
+            $agent_search_meta = null;
+
+            // === AGENT CORE HYBRID ROUTING FOR OPEN-ENDED / COMPLEX INTENTS ===
+            if ( $agent_core_on && ( 'chitchat' === $action || ( 'search' === $action && empty( $analysis['type'] ) ) ) ) {
+                $agent_plan = SA_Agent_Core::plan_turn( [
+                    'message'            => $message,
+                    'sender_hash'        => $identity['sender_hash'] ?? '',
+                    'history'            => $history,
+                    'known_context'      => $known_context,
+                    'active_context'     => $active_context,
+                    'conversation_state' => $conversation_state,
+                    'trace_id'           => $trace_id,
+                    'is_group'           => ! empty( $identity['is_group'] ),
+                    'allow_llm'          => true,
+                ] );
+                $trace_steps[] = 'agent_core_' . $agent_plan['tool'];
+
+                if ( SA_Agent_Core::TOOL_OFFERS === $agent_plan['tool'] ) {
+                    $action = 'offers';
+                } elseif ( SA_Agent_Core::TOOL_COMPARE_PRODUCTS === $agent_plan['tool'] ) {
+                    $last_ids = array_values( array_filter( array_map( 'absint', array_merge(
+                        (array) ( $active_context['last_product_ids'] ?? [] ),
+                        (array) ( $conversation_state['last_product_ids'] ?? [] )
+                    ) ) ) );
+                    $compared = self::load_products_by_ids( array_slice( array_unique( $last_ids ), 0, 3 ) );
+                    if ( count( $compared ) < 2 && '' !== (string) $agent_plan['search_query'] ) {
+                        $compared = self::search_catalog_by_keyword( $agent_plan['search_query'], (array) ( $agent_plan['attributes'] ?? [] ), 3 );
+                    }
+                    $reply           = SA_Agent_Core::build_product_comparison_reply( $compared );
+                    $legacy_products = $compared;
+                    $legacy_intent   = 'PRODUCT_COMPARE';
+                    $agent_handled   = true;
+                } elseif ( SA_Agent_Core::TOOL_CUSTOMER_SERVICE === $agent_plan['tool'] && class_exists( 'SA_Customer_Service_Composer' ) ) {
+                    $cs_res        = SA_Customer_Service_Composer::compose( $message, $history, [ 'force_service' => true ], '', [] );
+                    $reply         = (string) ( $cs_res['reply'] ?? '' );
+                    $legacy_intent = 'CUSTOMER_SERVICE';
+                    $agent_handled = ( '' !== trim( $reply ) );
+                } elseif ( in_array( $agent_plan['tool'], [ SA_Agent_Core::TOOL_CART, SA_Agent_Core::TOOL_ORDER ], true ) ) {
+                    $sensitive_res = apply_filters( 'sa_agent_handle_sensitive_tool', null, $agent_plan, $request, [
+                        'sender'             => $sender,
+                        'sender_hash'        => $identity['sender_hash'] ?? '',
+                        'is_group'           => ! empty( $identity['is_group'] ),
+                        'active_context'     => $active_context,
+                        'conversation_state' => $conversation_state,
+                        'config'             => $config,
+                    ] );
+                    if ( is_array( $sensitive_res ) && ! empty( $sensitive_res['reply'] ) ) {
+                        $reply           = (string) $sensitive_res['reply'];
+                        $legacy_products = is_array( $sensitive_res['products'] ?? null ) ? $sensitive_res['products'] : [];
+                        $legacy_intent   = strtoupper( (string) $agent_plan['intent'] );
+                        if ( ! empty( $sensitive_res['whatsapp_interactive'] ) ) {
+                            $wa_interactive = $sensitive_res['whatsapp_interactive'];
+                        }
+                        $agent_handled = true;
+                    } else {
+                        $reply = '' !== $agent_plan['safe_reply']
+                            ? $agent_plan['safe_reply']
+                            : ( SA_Agent_Core::TOOL_ORDER === $agent_plan['tool']
+                                ? 'للاستعلام عن حالة طلبك وحماية بياناتك، يرجى أولاً ربط حسابك عبر إرسال: اربط حسابي ثم رقم جوالك.'
+                                : 'لحماية سلة مشترياتك وتأكيد الطلب، يرجى تحديد اسم المنتج أو اختياره وسأطلب تأكيدك قبل الإضافة.' );
+                        $legacy_intent = strtoupper( (string) $agent_plan['intent'] );
+                        $agent_handled = true;
+                    }
+                } elseif ( in_array( $agent_plan['tool'], [ SA_Agent_Core::TOOL_SMART_SEARCH, SA_Agent_Core::TOOL_CATEGORY_PIPELINE ], true ) ) {
+                    $unified_res = null;
+                    if ( class_exists( 'SA_Unified_Product_Search' ) ) {
+                        $need_input = ! empty( $agent_plan['need_profile'] ) && is_array( $agent_plan['need_profile'] )
+                            ? $agent_plan['need_profile']
+                            : $message;
+                        $unified_res = SA_Unified_Product_Search::search( $need_input, $active_context, $config );
+                    }
+                    if ( is_array( $unified_res ) && ! empty( $unified_res['handled'] ) ) {
+                        $reply             = (string) ( $unified_res['reply'] ?? '' );
+                        $legacy_products   = (array) ( $unified_res['products'] ?? [] );
+                        $legacy_intent     = (string) ( $unified_res['intent'] ?? 'PRODUCT_SEARCH' );
+                        if ( is_array( $unified_res['active_context'] ?? null ) ) {
+                            $active_context = $unified_res['active_context'];
+                        }
+                        $agent_search_meta = $unified_res;
+                        $agent_handled     = true;
+                    } else {
+                        $q_term = trim( (string) ( $agent_plan['search_query'] ?: $message ) );
+                        $attrs  = is_array( $agent_plan['attributes'] ?? null ) ? $agent_plan['attributes'] : [];
+                        if ( ! isset( $attrs['budget_max'] ) || null === $attrs['budget_max'] ) {
+                            $attrs['budget_max'] = SA_Agent_Core::extract_budget_max( $message );
+                        }
+                        $found = self::search_catalog_by_keyword( $q_term, $attrs, 3 );
+                        if ( ! empty( $found ) ) {
+                            $legacy_products = $found;
+                            $legacy_intent   = 'PRODUCT_SEARCH';
+                            $lines           = [ self::render_template( 'products_intro', [], 'وجدت لك هذه المنتجات:' ) ];
+                            foreach ( $found as $idx => $p ) {
+                                $line = '• ' . ( $p['name'] ?? 'منتج' );
+                                if ( '' !== (string) ( $p['price'] ?? '' ) ) {
+                                    $line .= ' — ' . $p['price'];
+                                }
+                                if ( 'single_link' === $config['reply_mode'] && 0 === $idx && ! empty( $p['url'] ) ) {
+                                    $line .= "\n\n " . $p['url'] . " \n";
+                                } elseif ( 'multi_link' === $config['reply_mode'] && ! empty( $p['url'] ) ) {
+                                    $line .= "\n " . $p['url'];
+                                }
+                                $lines[] = $line;
+                            }
+                            $lines[]       = self::render_template( 'products_outro', [], 'هل تريد تفاصيل أكثر أو مقارنة بينها؟' );
+                            $reply         = implode( "\n", $lines );
+                            $agent_handled = true;
+                        } else {
+                            $legacy_intent = 'PRODUCT_SEARCH';
+                            $reply         = ! empty( $attrs['budget_max'] )
+                                ? 'عذراً، لم أجد منتجات متوفرة في المتجر تطابق طلبك ضمن الميزانية المحددة (' . (float) $attrs['budget_max'] . ') حالياً.'
+                                : self::render_template( 'no_products', [], 'لم أجد منتجات متوفرة تطابق طلبك في المتجر حالياً.' );
+                            $agent_handled = true;
+                        }
+                    }
+                } elseif ( SA_Agent_Core::TOOL_NONE === $agent_plan['tool'] && '' !== $agent_plan['safe_reply'] ) {
+                    $reply         = $agent_plan['safe_reply'];
+                    $legacy_intent = strtoupper( (string) $agent_plan['intent'] );
+                    $agent_handled = true;
+                }
+            }
+
+            if ( $agent_handled ) {
+                // Already handled by Agent Core; skip legacy switch below.
+            } elseif ( 'offers' === $action ) {
+                $legacy_intent = 'OFFERS';
+                if ( empty( $config['skills']['offers'] ) || ! self::global_skill_enabled( 'offers_discounts' ) ) {
+                    $reply = self::render_template( 'offers_disabled', [], 'العروض والخصومات غير متاحة حالياً.' );
+                    $legacy_ok = false;
+                    $legacy_status = 'disabled';
+                    $legacy_error_code = 'sa_offers_disabled';
+                    $legacy_error = $reply;
+                } elseif ( ! function_exists( 'wc_get_products' ) ) {
+                    $reply = 'تعذر الوصول إلى عروض المتجر حالياً.';
+                    $err_payload = [
+                        'ok'         => false,
+                        'status'     => 'error',
+                        'error_code' => 'sa_woocommerce_unavailable',
+                        'error'      => $reply,
+                        'reply'      => $orchestrator_mode ? '' : $reply,
+                    ];
+                    if ( $orchestrator_mode ) {
+                        $err_payload['suggested_reply']                = $reply;
+                        $err_payload['reply_deferred_to_orchestrator'] = true;
+                    }
+                    return $finish_fail( 'RETRYABLE', 'woocommerce_unavailable', $err_payload, 503, [ 'Retry-After' => 15 ] );
+                } else {
+                    $sale_products = wc_get_products( [ 'status' => 'publish', 'limit' => 3, 'return' => 'objects', 'on_sale' => true, 'stock_status' => 'instock', 'orderby' => 'date', 'order' => 'DESC' ] );
+                    $lines = [];
+                    foreach ( (array) $sale_products as $product ) {
+                        if ( ! $product || ! $product->is_visible() || ! $product->is_purchasable() || ! $product->is_in_stock() || ! $product->is_on_sale() ) continue;
+                        $pid = (int) $product->get_id();
+                        $p_name = (string) $product->get_name();
+                        $p_price = wp_strip_all_tags( (string) $product->get_price_html() );
+                        $p_price_num = (float) $product->get_price();
+                        $p_currency = function_exists( 'get_woocommerce_currency' ) ? get_woocommerce_currency() : '';
+                        $p_desc = trim( wp_strip_all_tags( (string) $product->get_short_description() ) );
+                        $p_img_id = method_exists( $product, 'get_image_id' ) ? (int) $product->get_image_id() : 0;
+                        $p_img = ( $p_img_id > 0 && function_exists( 'wp_get_attachment_image_url' ) )
+                            ? esc_url_raw( (string) wp_get_attachment_image_url( $p_img_id, 'large' ) )
+                            : '';
+                        $url = esc_url_raw( get_permalink( $pid ) );
+                        $legacy_products[] = [
+                            'id'                => $pid,
+                            'name'              => $p_name,
+                            'price'             => $p_price,
+                            'price_numeric'     => $p_price_num,
+                            'currency'          => $p_currency,
+                            'short_description' => $p_desc,
+                            'image'             => $p_img,
+                            'url'               => $url,
+                        ];
+                        $line = '• ' . $p_name . ' — ' . $p_price;
+                        if ( 'single_link' === $config['reply_mode'] && empty( $lines ) && $url ) $line .= "\n" . $url;
+                        elseif ( 'multi_link' === $config['reply_mode'] && $url ) $line .= "\n" . $url;
+                        $lines[] = $line;
+                    }
+                    $reply = $lines
+                        ? self::render_template( 'offers_intro', [], 'هذه بعض العروض المتاحة حالياً:' ) . "\n" . implode( "\n\n", $lines )
+                        : self::render_template( 'no_offers', [], 'لا توجد منتجات عليها عروض ومتاحة للشراء حالياً.' );
+                }
+            } elseif ( 'chitchat' === $action || 'refuse' === $action ) {
+                if ( empty( $config['skills']['greeting'] ) ) {
+                    $err_reply = self::format_for_whatsapp( self::render_template( 'service_error', [], 'عذراً، خدمة التحية غير متاحة حالياً.' ) );
+                    $err_payload = [
+                        'ok'         => false,
+                        'status'     => 'error',
+                        'error_code' => 'sa_greeting_skill_disabled',
+                        'error'      => $err_reply,
+                        'reply'      => $orchestrator_mode ? '' : $err_reply,
+                    ];
+                    if ( $orchestrator_mode ) {
+                        $err_payload['suggested_reply']                = $err_reply;
+                        $err_payload['reply_deferred_to_orchestrator'] = true;
+                    }
+                    return $finish_fail( 'RETRYABLE', 'greeting_skill_disabled', $err_payload, 503, [ 'Retry-After' => 15 ] );
+                }
+                $reply = $analysis['reply_text'] ?: 'كيف يمكنني مساعدتك؟';
+                if ( 'chitchat' === $action ) {
+                    $is_greeting_msg = (bool) preg_match( '/^(?:السلام\s*عليكم|وعليكم\s*السلام|اهلا|مرحبا|هلا|هاي|صباح\s*الخير|مساء\s*الخير|كيف\s*الحال|hi|hello)/iu', trim( (string) $message ) );
+                    if ( ! $orchestrator_mode && $is_greeting_msg ) {
+                        $welcome = trim( (string) self::render_template( 'welcome' ) );
+                        if ( '' !== $welcome ) {
+                            $reply = $welcome . "\n" . $reply;
+                        }
+                    }
+                } else {
+                    $legacy_ok = false;
+                    $legacy_status = 'refused';
+                    $legacy_error_code = 'sa_request_refused';
+                    $legacy_error = $reply;
+                }
+            } elseif ( 'ask' === $action ) {
+                $reply = $analysis['question_text'] ?: self::render_template( 'ask_clarification', [], 'هل يمكنك توضيح طلبك؟' );
+                if ( class_exists( 'SA_QTM_Channel_Adapter' ) ) {
+                    $wa_question = SA_QTM_Channel_Adapter::build_question_payload( $analysis['question_meta'] ?? [], $reply );
+                    $wa_q_fmt = SA_QTM_Channel_Adapter::format_question_for_whatsapp( $reply, $wa_question );
+                    $reply = $wa_q_fmt['text'];
+                    $wa_interactive = $wa_q_fmt['whatsapp_interactive'];
+                }
+            } else {
+                $legacy_intent = 'PRODUCT_SEARCH';
+                if ( empty( $config['skills']['product_search'] ) || ! self::global_skill_enabled( 'product_search' ) ) {
+                    $disabled_reply = self::format_for_whatsapp( self::render_template( 'search_disabled', [], 'البحث غير متاح حالياً.' ) );
+                    $disabled_payload = [
+                        'ok'         => false,
+                        'status'     => 'disabled',
+                        'error_code' => 'sa_search_disabled',
+                        'error'      => $disabled_reply,
+                        'reply'      => $orchestrator_mode ? '' : $disabled_reply,
+                    ];
+                    if ( $orchestrator_mode ) {
+                        $disabled_payload['suggested_reply']                = $disabled_reply;
+                        $disabled_payload['reply_deferred_to_orchestrator'] = true;
+                    }
+                    return $finish_complete( $disabled_payload, 200 );
+                }
+
+                $type  = $analysis['type'] ?? ( $known_context['type'] ?? null );
+                $known = is_array( $analysis['known'] ?? null ) ? $analysis['known'] : [];
+                $msg_l = function_exists( 'mb_strtolower' ) ? mb_strtolower( $message, 'UTF-8' ) : strtolower( $message );
+
+                if ( ( function_exists( 'mb_strpos' ) ? mb_strpos( $msg_l, 'عطر' ) : strpos( $msg_l, 'عطر' ) ) !== false ) { $type = 'عطر'; }
+                elseif ( ( function_exists( 'mb_strpos' ) ? mb_strpos( $msg_l, 'حذاء' ) : strpos( $msg_l, 'حذاء' ) ) !== false ) { $type = 'حذاء'; }
+                elseif ( ( function_exists( 'mb_strpos' ) ? mb_strpos( $msg_l, 'ساعة' ) : strpos( $msg_l, 'ساعة' ) ) !== false ) { $type = 'ساعة'; }
+
+                if ( null === $type && empty( $known['name_contains'] ) ) {
+                    $reply = self::render_template( 'ask_clarification', [], 'ماذا تبحث عنه؟' );
+                } elseif ( ! class_exists( 'Service_Smart_Search' ) ) {
+                    $reply = self::render_template( 'search_disabled', [], 'البحث غير متاح.' );
+                    $legacy_ok = false;
+                    $legacy_status = 'disabled';
+                    $legacy_error_code = 'sa_search_unavailable';
+                    $legacy_error = $reply;
+                } else {
+                    $products = null === $type
+                        ? Service_Smart_Search::find_by_name_contains( $known['name_contains'], 5, $known )
+                        : Service_Smart_Search::find( $type, $known, $message, 5 );
+
+                    if ( empty( $products ) ) {
+                        $reply = self::render_template( 'no_products', [], 'لم أجد منتجات مطابقة.' );
+                    } else {
+                        $listed = array_slice( $products, 0, 3 );
+                        $legacy_products = $listed;
+                        $lines  = [ self::render_template( 'products_intro', [], 'وجدت لك:' ) ];
+                        $first  = true;
+
+                        foreach ( $listed as $p ) {
+                            $name  = $p['name'] ?? 'منتج';
+                            $price = $p['price'] ?? '';
+                            $raw_url = $p['url'] ?? '';
+                            $safe_url = esc_url_raw( rawurldecode( $raw_url ) );
+
+                            $line = '• ' . $name;
+                            if ( '' !== $price ) $line .= ' — ' . $price;
+
+                            if ( 'single_link' === $config['reply_mode'] ) {
+                                if ( $first && '' !== $safe_url ) {
+                                    $line .= "\n\n " . $safe_url . " \n";
+                                    $first = false;
+                                }
+                            } elseif ( 'multi_link' === $config['reply_mode'] ) {
+                                if ( '' !== $safe_url ) $line .= "\n " . $safe_url;
+                            }
+                            $lines[] = $line;
+                        }
+                        $lines[] = self::render_template( 'products_outro', [], 'هل تريد تفاصيل أكثر؟' );
+                        $reply = implode( "\n", $lines );
+                    }
+                }
+            }
+
+            if ( '' === trim( (string) $reply ) ) {
+                $reply = 'كيف يمكنني مساعدتك اليوم؟';
+            }
+
+            if ( $config['memory_minutes'] > 0 ) {
+                $last_ctx_msg_id = is_array( $context ) ? (string) ( $context['last_message_id'] ?? '' ) : '';
+                if ( '' === $inbox_key || $last_ctx_msg_id !== $inbox_key ) {
+                    $new_history = $history;
+                    $new_history[] = [ 'role' => 'user', 'content' => $message ];
+                    $new_history[] = [ 'role' => 'assistant', 'content' => $reply ];
+
+                    $max_h = absint( $config['max_history'] ?? 4 );
+                    if ( count( $new_history ) > $max_h * 2 ) {
+                        $new_history = array_slice( $new_history, -( $max_h * 2 ) );
+                    }
+
+                    $memory_type = $analysis['type'] ?? ( $known_context['type'] ?? null );
+                    $memory_known = is_array( $analysis['known'] ?? null ) ? $analysis['known'] : [];
+                    if ( null !== $memory_type && [] === $memory_known && is_array( $known_context['known'] ?? null ) ) {
+                        $memory_known = $known_context['known'];
+                    }
+                    $new_context = [
+                        'history'            => $new_history,
+                        'known_context'      => [ 'type' => $memory_type, 'known' => $memory_known ],
+                        'conversation_state' => $analysis['conversation_state'] ?? $conversation_state,
+                        'active_context'     => $active_context,
+                        'last_message_id'    => $inbox_key,
+                    ];
+                    set_transient( $cache_key, $new_context, $config['memory_minutes'] * MINUTE_IN_SECONDS );
+                }
+            }
+
+            $store_name = function_exists( 'get_bloginfo' ) ? sanitize_text_field( (string) get_bloginfo( 'name' ) ) : '';
+            $final_reply = self::format_for_whatsapp( $reply );
+            $final_payload = [
+                'ok'         => $legacy_ok,
+                'status'     => $legacy_status,
+                'reply'      => $orchestrator_mode ? '' : $final_reply,
+                'store_name' => $store_name,
+                'intent'     => $legacy_intent,
+                'products'   => $legacy_products,
+            ];
+            if ( is_array( $agent_search_meta ) ) {
+                $final_payload['category_card']          = $agent_search_meta['category_card'] ?? null;
+                $final_payload['show_category_card']     = ! empty( $agent_search_meta['show_category_card'] );
+                $final_payload['category_id']            = $agent_search_meta['category_id'] ?? null;
+                $final_payload['category_name']          = $agent_search_meta['category_name'] ?? null;
+                $final_payload['category_url']           = $agent_search_meta['category_url'] ?? null;
+                $final_payload['category_image']         = (string) ( $agent_search_meta['category_image'] ?? '' );
+                $final_payload['search_stage']           = (string) ( $agent_search_meta['search_stage'] ?? '' );
+                $final_payload['clarifying_question']    = (string) ( $agent_search_meta['clarifying_question'] ?? '' );
+                $final_payload['medical_safety_applied'] = ! empty( $agent_search_meta['medical_safety_applied'] );
+                $final_payload['matches']                = (array) ( $agent_search_meta['matches'] ?? [] );
+                $final_payload['alternatives']           = (array) ( $agent_search_meta['alternatives'] ?? [] );
+                $final_payload['alternatives_count']     = (int) ( $agent_search_meta['alternatives_count'] ?? 0 );
+                $final_payload['active_context']         = $active_context;
+            }
+            if ( null !== $wa_question ) {
+                $final_payload['question'] = $wa_question;
+            }
+            if ( null !== $wa_interactive ) {
+                $final_payload['whatsapp_interactive'] = $wa_interactive;
+            }
+            if ( '' !== $legacy_error_code ) {
+                $final_payload['error_code'] = $legacy_error_code;
+            }
+            if ( '' !== $legacy_error ) {
+                $final_payload['error'] = self::format_for_whatsapp( $legacy_error );
+            }
+            if ( $orchestrator_mode ) {
+                $final_payload['suggested_reply']                = $final_reply;
+                $final_payload['reply_deferred_to_orchestrator'] = true;
+            }
+            if ( class_exists( 'SA_QTM_Channel_Adapter' ) ) {
+                $memory_type  = $analysis['type'] ?? ( $known_context['type'] ?? null );
+                $memory_known = is_array( $analysis['known'] ?? null ) ? $analysis['known'] : ( is_array( $known_context['known'] ?? null ) ? $known_context['known'] : [] );
+                $final_payload = SA_QTM_Channel_Adapter::decorate_payload( $final_payload, [
+                    'request_id'      => $trace_id,
+                    'idempotency_key' => $inbox_key,
+                    'conversation_id' => SA_QTM_Channel_Adapter::opaque_conversation_id( $sender ),
+                    'context_out'     => [ 'type' => $memory_type, 'known' => $memory_known ],
+                    'state_out'       => $analysis['conversation_state'] ?? $conversation_state,
+                    'extra'           => [
+                        'question'        => $wa_question,
+                        'question_meta'   => $analysis['question_meta'] ?? null,
+                        'question_source' => $analysis['question_source'] ?? null,
+                        'memory'          => $analysis['memory'] ?? [],
+                        'sort_override'   => $analysis['sort_override'] ?? '',
+                    ],
+                ] );
+            }
+            if ( is_array( $agent_plan ) ) {
+                $final_payload['agent_trace'] = [
+                    'intent'             => $agent_plan['intent'],
+                    'tool'               => $agent_plan['tool'],
+                    'engine_used'        => $agent_plan['engine_used'],
+                    'fallback_triggered' => ! empty( $agent_plan['fallback_triggered'] ),
+                    'requires_approval'  => ! empty( $agent_plan['requires_approval'] ),
+                ];
+            }
+            if ( $agent_core_on ) {
+                $gem_trace  = ( class_exists( 'Core_Gemini' ) && method_exists( 'Core_Gemini', 'get_last_trace' ) )
+                    ? Core_Gemini::get_last_trace()
+                    : [];
+                $audit_plan = is_array( $agent_plan ) ? $agent_plan : [
+                    'trace_id'           => $trace_id,
+                    'intent'             => strtolower( (string) $legacy_intent ),
+                    'tool'               => 'offers' === $action ? SA_Agent_Core::TOOL_OFFERS : SA_Agent_Core::TOOL_SMART_SEARCH,
+                    'engine_used'        => (string) ( $gem_trace['engine'] ?? 'local_guard' ),
+                    'fallback_triggered' => ! empty( $gem_trace['fallback_triggered'] ),
+                    'requires_approval'  => false,
+                    'source'             => 'conversation_analyzer',
+                    'confidence'         => 0.85,
+                ];
+                SA_Agent_Core::record_decision_safe( $audit_plan, [
+                    'provider'           => $identity['provider'] ?? 'whatsapp_cloud',
+                    'inbound_message_id' => $inbox_key,
+                    'sender_hash'        => $identity['sender_hash'] ?? '',
+                    'delivery_mode'      => $delivery_mode,
+                    'outcome'            => $legacy_ok ? 'SUCCESS' : 'FAILED',
+                    'request_excerpt'    => $message,
+                ] );
+            }
+            return $finish_complete( $final_payload, 200 );
+        } catch ( Throwable $e ) {
+            error_log( '[Smart Advisor] WhatsApp reply error: ' . $e->getMessage() );
+            $catch_reply = 'حدث خطأ مؤقت أثناء معالجة الرسالة.';
+            $catch_payload = [
+                'ok'         => false,
+                'status'     => 'error',
+                'error_code' => 'sa_internal_temporary_error',
+                'error'      => $catch_reply,
+                'reply'      => $orchestrator_mode ? '' : $catch_reply,
+            ];
+            if ( $orchestrator_mode ) {
+                $catch_payload['suggested_reply']                = $catch_reply;
+                $catch_payload['reply_deferred_to_orchestrator'] = true;
+            }
+            return $finish_fail( 'RETRYABLE', $e->getMessage(), $catch_payload, 503, [ 'Retry-After' => 10 ] );
+        }
+    }
+
+    private static function is_orchestrator_mode( $request ) {
+        if ( ! is_object( $request ) || ! method_exists( $request, 'get_param' ) ) {
+            return false;
+        }
+        $orch = $request->get_param( 'orchestrator' );
+        $suppress = $request->get_param( 'suppress_reply' );
+        $compose_mode = strtolower( trim( (string) $request->get_param( 'compose_mode' ) ) );
+        $reply_owner  = strtolower( trim( (string) $request->get_param( 'reply_owner' ) ) );
+        $header_owner = method_exists( $request, 'get_header' ) ? strtolower( trim( (string) $request->get_header( 'X-SA-Reply-Owner' ) ) ) : '';
+
+        return ! empty( $orch )
+            || ( null !== $suppress && filter_var( $suppress, FILTER_VALIDATE_BOOLEAN ) )
+            || 'structured_only' === $compose_mode
+            || 'automate_ai' === $reply_owner
+            || 'automate_ai' === $header_owner;
+    }
+
+    private static function strip_facebook_page_sender_prefix( $message, $request = null ) {
+        $text = trim( (string) $message );
+        $text = preg_replace( '/[\x{200E}\x{200F}\x{202A}-\x{202E}]/u', '', $text );
+        $text = trim( (string) $text );
+        if ( '' === $text ) {
+            return '';
+        }
+        $pkg = '';
+        if ( is_object( $request ) && method_exists( $request, 'get_param' ) ) {
+            $pkg = strtolower( trim( (string) ( $request->get_param( 'package_name' ) ?: $request->get_param( 'app_package' ) ?: $request->get_param( 'channel' ) ?: '' ) ) );
+        }
+        if ( preg_match( '/^\s*([^\n:]{2,42})\s*:\s+(.+)$/su', $text, $m ) ) {
+            $prefix = trim( $m[1] );
+            $body   = trim( $m[2] );
+            if ( '' === $body ) {
+                return $text;
+            }
+            $is_fb = ( false !== strpos( $pkg, 'facebook' ) || false !== strpos( $pkg, 'pages' ) );
+            $is_field_label = (bool) preg_match( '/^(?:السعر|سعر|مقاس|المقاس|الطلب|طلب|عنوان|العنوان|ملاحظة|ملاحظه|لون|اللون|منتج|المنتج|رقم|بريد|هاتف|اسم|كمية|الكمية)$/iu', $prefix );
+            $is_latin_name = (bool) preg_match( '/^[A-Za-z][A-Za-z0-9._\-\s]{1,40}$/', $prefix );
+            $is_multi_word = count( preg_split( '/\s+/u', $prefix, -1, PREG_SPLIT_NO_EMPTY ) ) >= 2;
+            if ( ! $is_field_label && ( $is_fb || $is_latin_name || $is_multi_word ) ) {
+                return $body;
+            }
+        }
+        return $text;
+    }
+
+    private static function is_non_replyable_system_noise( $message ) {
+        $raw = trim( (string) $message );
+        if ( '' === $raw ) {
+            return true;
+        }
+        $stripped_html = trim( wp_strip_all_tags( $raw ) );
+        if ( '' === $stripped_html || ! preg_match( '/[\p{L}\p{N}]/u', $stripped_html ) ) {
+            return true;
+        }
+        // Meta Ad privacy notice
+        if ( preg_match( '/(?:بدأت هذه الدردشة من إعلان على\s*meta|مشاركة البيانات للأنشطة المتعلقة بالعملاء|this chat started from an ad on\s*meta)/iu', $stripped_html ) ) {
+            return true;
+        }
+        // WhatsApp progress / deletion / backup / % complete
+        if ( preg_match( '/(?:جارٍ حذف الدردشة|جاري حذف الدردشة|حذف الدردشة المحددة|جارٍ التحقق من رسائل جديدة|جاري التحقق من رسائل جديدة|^\d{1,3}%$)/iu', $stripped_html ) ) {
+            return true;
+        }
+        // Automated bank / IVR menus & validation loops (KuraimiIMB, etc.)
+        if ( preg_match( '/(?:الإدخال غير صالح|الادخال غير صالح|يرجى المحاولة مرة أخرى|الرجاء إدخال رقم السؤال من الخيارات|عزيزي العميل.*الإدخال غير صالح|عزيزي العميل.*المحاولة مرة أخرى)/iu', $stripped_html ) ) {
+            return true;
+        }
+        if ( preg_match_all( '/(?:^|\n)\s*[1-9]\.\s+/u', $stripped_html ) >= 2
+            && preg_match( '/(?:صراف|الصراف|بطاقة|بنك|كريمي|الكريمي|مصرف|تفعيل حسابي|التطبيق الخاص بي)/iu', $stripped_html ) ) {
+            return true;
+        }
+        return false;
+    }
+
+    private static function strip_meta_ad_boilerplate( $message ) {
+        $raw = trim( (string) $message );
+        $pattern = '/(?:¡?hola!?\s*quiero\s+m[aá]s\s+informaci[oó]n|hello!?\s*i\s*want\s*more\s*info|مرحب[ااً]!?[.,،؛]*\s*(?:هل\s+يمكنني\s+الحصول\s+عل[ىي]\s+مزيد\s+من\s+المعلومات\s+حول\s+هذا[؟?]?)|هل\s+يمكنني\s+الحصول\s+عل[ىي]\s+مزيد\s+من\s+المعلومات\s+حول\s+هذا[؟?]?)/iu';
+        $had = (bool) preg_match( $pattern, $raw );
+        if ( ! $had ) {
+            return [ 'had_meta' => false, 'cleaned' => $raw ];
+        }
+        $cleaned = trim( (string) preg_replace( $pattern, ' ', $raw ) );
+        $cleaned = trim( (string) preg_replace( '/\s+/u', ' ', $cleaned ) );
+        return [ 'had_meta' => true, 'cleaned' => $cleaned ];
+    }
+
+    private static function is_deictic_photo_placeholder( $message ) {
+        $clean = trim( (string) $message );
+        $clean = trim( (string) preg_replace( '/[؟?!.,،؛]+$/u', '', $clean ) );
+        return (bool) preg_match( '/^(?:📷\s*)?(?:هل\s*)?(?:يوجد|متوفر|عندكم)?\s*(?:عندكم\s*)?(?:نفس|مثل)\s+(?:هذا|هذه|هذي|ذا)(?:\s*(?:المنتج|الصوره|الصورة))?$/iu', $clean );
+    }
+
+    private static function load_products_by_ids( array $ids ) {
+        if ( empty( $ids ) || ! function_exists( 'wc_get_product' ) ) {
+            return [];
+        }
+        $out = [];
+        foreach ( $ids as $id ) {
+            $product = wc_get_product( absint( $id ) );
+            if ( ! $product || 'publish' !== $product->get_status() || ! $product->is_visible() ) {
+                continue;
+            }
+            $out[] = self::normalize_wc_product_card( $product );
+        }
+        return $out;
+    }
+
+    private static function search_catalog_by_keyword( $keyword, array $attributes = [], $limit = 3 ) {
+        $raw_keyword = trim( sanitize_text_field( (string) $keyword ) );
+        if ( '' === $raw_keyword || ! function_exists( 'wc_get_products' ) ) {
+            return [];
+        }
+
+        $limit      = max( 1, min( 6, absint( $limit ) ) );
+        $clean_kw   = class_exists( 'SA_Agent_Core' ) ? SA_Agent_Core::extract_search_keywords( $raw_keyword ) : $raw_keyword;
+        $search_str = '' !== $clean_kw ? $clean_kw : $raw_keyword;
+
+        $budget_max = ( isset( $attributes['budget_max'] ) && is_numeric( $attributes['budget_max'] ) && (float) $attributes['budget_max'] > 0 )
+            ? (float) $attributes['budget_max']
+            : ( class_exists( 'SA_Agent_Core' ) ? SA_Agent_Core::extract_budget_max( $raw_keyword ) : null );
+
+        $query_args = [
+            'status'       => 'publish',
+            'limit'        => max( 6, $limit * 2 ),
+            'return'       => 'objects',
+            'stock_status' => 'instock',
+            's'            => $search_str,
+            'orderby'      => 'popularity',
+            'order'        => 'DESC',
+        ];
+        $products = (array) wc_get_products( $query_args );
+
+        $out  = [];
+        $seen = [];
+        foreach ( $products as $product ) {
+            if ( ! $product || ! $product->is_visible() || ! $product->is_purchasable() || ! $product->is_in_stock() ) {
+                continue;
+            }
+            $pid       = (int) $product->get_id();
+            $price_num = (float) $product->get_price();
+            if ( $pid <= 0 || isset( $seen[ $pid ] ) || $price_num <= 0 || ( null !== $budget_max && $price_num > $budget_max ) ) {
+                continue;
+            }
+            $out[]        = self::normalize_wc_product_card( $product );
+            $seen[ $pid ] = true;
+            if ( count( $out ) >= $limit ) {
+                return $out;
+            }
+        }
+
+        // Token & Arabic synonym scan when direct WooCommerce LIKE 's' yields fewer than $limit items
+        $norm_q = class_exists( 'SA_Agent_Core' ) ? SA_Agent_Core::normalize_ar( $search_str ) : mb_strtolower( $search_str, 'UTF-8' );
+        $tokens = array_values( array_filter( preg_split( '/\s+/u', $norm_q, -1, PREG_SPLIT_NO_EMPTY ), function( $t ) {
+            return ( function_exists( 'mb_strlen' ) ? mb_strlen( $t, 'UTF-8' ) : strlen( $t ) ) >= 3;
+        } ) );
+        if ( preg_match( '/(?:يرتب|ترتيب|ينظم|تنظيم|منظم|تخزين)/u', $norm_q ) ) {
+            $tokens = array_merge( $tokens, [ 'منظم', 'منظمات', 'ترتيب', 'تنظيم', 'تخزين', 'رف', 'رفوف', 'سله', 'حافظات' ] );
+        }
+        if ( class_exists( 'SA_Taxonomy_Tree_Resolver' ) ) {
+            foreach ( $tokens as $tk ) {
+                $tokens = array_merge( $tokens, SA_Taxonomy_Tree_Resolver::stem_variants( $tk ) );
+            }
+            $tokens = array_merge( $tokens, SA_Taxonomy_Tree_Resolver::get_synonym_pool( $search_str ) );
+        }
+        $tokens = array_values( array_unique( array_filter( $tokens ) ) );
+        if ( empty( $tokens ) ) {
+            return $out;
+        }
+
+        $pool = (array) wc_get_products( [
+            'status'       => 'publish',
+            'limit'        => 60,
+            'return'       => 'objects',
+            'stock_status' => 'instock',
+        ] );
+        $scored = [];
+        foreach ( $pool as $product ) {
+            if ( ! $product || ! $product->is_visible() || ! $product->is_purchasable() || ! $product->is_in_stock() ) {
+                continue;
+            }
+            $pid       = (int) $product->get_id();
+            $price_num = (float) $product->get_price();
+            if ( $pid <= 0 || isset( $seen[ $pid ] ) || $price_num <= 0 || ( null !== $budget_max && $price_num > $budget_max ) ) {
+                continue;
+            }
+            $blob = $product->get_name() . ' ' . ( method_exists( $product, 'get_short_description' ) ? $product->get_short_description() : '' );
+            $norm_blob = class_exists( 'SA_Agent_Core' ) ? SA_Agent_Core::normalize_ar( $blob ) : mb_strtolower( $blob, 'UTF-8' );
+            $score = 0;
+            foreach ( $tokens as $tk ) {
+                if ( false !== strpos( $norm_blob, $tk ) ) {
+                    $score += ( false !== strpos( $tk, ' ' ) ? 50 : 20 );
+                }
+            }
+            if ( $score > 0 ) {
+                $card            = self::normalize_wc_product_card( $product );
+                $card['_score']  = $score;
+                $scored[]        = $card;
+                $seen[ $pid ]    = true;
+            }
+        }
+        usort( $scored, function( $a, $b ) {
+            return (int) ( $b['_score'] ?? 0 ) <=> (int) ( $a['_score'] ?? 0 );
+        } );
+        foreach ( $scored as $sc ) {
+            unset( $sc['_score'] );
+            $out[] = $sc;
+            if ( count( $out ) >= $limit ) {
+                break;
+            }
+        }
+
+        return $out;
+    }
+
+    private static function normalize_wc_product_card( $product ) {
+        $pid    = (int) $product->get_id();
+        $img_id = method_exists( $product, 'get_image_id' ) ? (int) $product->get_image_id() : 0;
+        $img    = ( $img_id > 0 && function_exists( 'wp_get_attachment_image_url' ) )
+            ? esc_url_raw( (string) wp_get_attachment_image_url( $img_id, 'large' ) )
+            : '';
+        return [
+            'id'                => $pid,
+            'name'              => (string) $product->get_name(),
+            'price'             => wp_strip_all_tags( (string) $product->get_price_html() ),
+            'price_numeric'     => (float) $product->get_price(),
+            'currency'          => function_exists( 'get_woocommerce_currency' ) ? get_woocommerce_currency() : '',
+            'in_stock'          => (bool) $product->is_in_stock(),
+            'average_rating'    => method_exists( $product, 'get_average_rating' ) ? (float) $product->get_average_rating() : 0.0,
+            'rating_count'      => method_exists( $product, 'get_rating_count' ) ? (int) $product->get_rating_count() : 0,
+            'short_description' => trim( wp_strip_all_tags( (string) $product->get_short_description() ) ),
+            'image'             => $img,
+            'url'               => esc_url_raw( get_permalink( $pid ) ),
+        ];
+    }
+
+    private static function format_for_whatsapp( $text ) {
+        $text = preg_replace( '/\*\*(.+?)\*\*/u', '*$1*', (string) $text );
+        $text = preg_replace( "/\n{3,}/u", "\n\n", $text );
+        return trim( $text );
+    }
+}
+SA_WhatsApp_Reply::init();

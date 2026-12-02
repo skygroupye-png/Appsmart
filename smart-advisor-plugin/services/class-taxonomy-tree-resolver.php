@@ -71,8 +71,20 @@ class SA_Taxonomy_Tree_Resolver {
             $text
         );
         $text = preg_replace( '/[؟?!.,،؛:"\'()\[\]{}\/\\\\\-_🔗👟😊🌹✨💄🏠👗🛏️⌚👜📱🧴📊🔎💰📦]+/u', ' ', $text );
+        $text = self::split_joined_prefixes( $text );
         $text = preg_replace( '/\s+/u', ' ', $text );
         return trim( $text );
+    }
+
+    /**
+     * Separate common dialectal inquiry verbs glued directly to a product/noun token (e.g. "تبيعومستلزمات" -> "تبيعو مستلزمات").
+     */
+    public static function split_joined_prefixes( $text ) {
+        return (string) preg_replace(
+            '/(?:(?<=^)|(?<=\s))(تبيعون|تبيعو|معاكم|عندكم)(?=[\x{0621}-\x{064A}]{4,})/u',
+            '$1 ',
+            (string) $text
+        );
     }
 
     /**
@@ -109,7 +121,7 @@ class SA_Taxonomy_Tree_Resolver {
                 'product_type'   => 'لحاف',
                 'is_broad'       => false,
                 'keywords'       => [
-                    'لحاف', 'الحفه', 'لحافات', 'مفرش', 'مفارش', 'كوفرته', 'كوفرتات',
+                    'لحاف', 'الحاف', 'اللحاف', 'الحفه', 'لحافات', 'مفرش', 'مفارش', 'كوفرته', 'كوفرتات',
                     'دوفية', 'دوفيه', 'quilt', 'comforter', 'duvet',
                 ],
                 'narrowing_hint' => 'هل تبحث عن لحاف نفر أم نفرين، وهل تفضل خامة قطن أم فندقية؟',
@@ -307,7 +319,7 @@ class SA_Taxonomy_Tree_Resolver {
                 'domain'         => 'kitchen',
                 'product_type'   => 'أجهزة مطبخ',
                 'is_broad'       => true,
-                'keywords'       => [ 'اجهزه مطبخ', 'ادوات مطبخ', 'مطبخ', 'اواني', 'فرن', 'مفرمه', 'ادوات منزليه', 'اجهزه منزليه', 'kitchen', 'appliances' ],
+                'keywords'       => [ 'اجهزه مطبخ', 'ادوات مطبخ', 'مطبخ', 'اواني', 'فرن', 'مفرمه', 'ادوات منزليه', 'اجهزه منزليه', 'مستلزمات منزليه', 'kitchen', 'appliances' ],
                 'narrowing_hint' => 'ما الجهاز أو الغرض الذي تحتاجونه تحديداً في المطبخ، وما الميزانية التقريبية؟',
             ],
 
@@ -487,8 +499,10 @@ class SA_Taxonomy_Tree_Resolver {
                 'شرشف'  => [ 'شراشف', 'ملايه', 'ملايات' ],
                 'مفارش' => [ 'مفرش', 'لحاف', 'الحفه' ],
                 'مفرش'  => [ 'مفارش', 'لحاف', 'الحفه' ],
-                'الحفه' => [ 'لحاف', 'لحافات' ],
-                'لحاف'  => [ 'الحفه', 'لحافات' ],
+                'الحفه' => [ 'لحاف', 'الحاف', 'لحافات' ],
+                'لحاف'  => [ 'الحفه', 'الحاف', 'لحافات' ],
+                'الحاف' => [ 'لحاف', 'الحفه', 'مفرش' ],
+                'اللحاف'=> [ 'لحاف', 'الحفه', 'مفرش' ],
                 'حقائب' => [ 'حقيبه', 'شنطه', 'شنط' ],
                 'حقيبه' => [ 'حقائب', 'شنطه', 'شنط' ],
                 'شنط'   => [ 'شنطه', 'حقيبه', 'حقائب' ],
@@ -530,8 +544,8 @@ class SA_Taxonomy_Tree_Resolver {
     public static function significant_tokens( $norm ) {
         $stop = [
             'في', 'من', 'الي', 'علي', 'عن', 'و', 'ال', 'مع', 'ل', 'ام', 'او', 'هل',
-            'اريد', 'ابي', 'ابغي', 'اشتي', 'عايز', 'عوز', 'ممكن', 'عندكم', 'فيه', 'يوجد',
-            'تبيعون', 'متوفر', 'ابحث', 'رابط', 'تصنيف', 'قسم', 'فئه', 'ارسلي', 'ارسل', 'اعطني',
+            'اريد', 'ابي', 'ابغي', 'اشتي', 'عايز', 'عوز', 'ممكن', 'عندكم', 'معاكم', 'فيه', 'يوجد',
+            'تبيعون', 'تبيعو', 'متوفر', 'ابحث', 'رابط', 'تصنيف', 'قسم', 'فئه', 'ارسلي', 'ارسل', 'اعطني',
             'لو', 'سمحت', 'لو سمحت', 'بليز', 'شوف', 'افضل', 'احسن', 'نوع',
         ];
         $raw = preg_split( '/\s+/u', self::normalize_ar( $norm ), -1, PREG_SPLIT_NO_EMPTY );
@@ -1137,8 +1151,15 @@ class SA_Taxonomy_Tree_Resolver {
                 continue;
             }
 
-            // E) Gender scoring & opposite-gender guard
-            $node_gender = self::extract_node_gender( $node_name . ' ' . $node_slug );
+            // Guard acne / blemish inquiries from matching anti-wrinkle / anti-aging categories
+            $wants_acne_only = (bool) preg_match( '/(?:حب الشباب|حبوب|بثور|رؤوس سوداء|acne|pimples|blemish)/u', $norm )
+                && ! preg_match( '/(?:تجاعيد|شيخوخه|wrinkle|anti.?aging)/u', $norm );
+            if ( $wants_acne_only && preg_match( '/(?:تجاعيد|شيخوخه|wrinkle|anti.?aging)/u', $node['path_norm'] . ' ' . $node_slug ) ) {
+                $score -= 400;
+            }
+
+            // E) Gender scoring & opposite-gender guard (checks full ancestor path_norm + slug so parent gender is inherited)
+            $node_gender = self::extract_node_gender( ( $node['path_norm'] ?? $node_name ) . ' ' . $node_slug );
             if ( null !== $gender ) {
                 if ( $node_gender === $gender ) {
                     $score += 125;
@@ -1146,8 +1167,8 @@ class SA_Taxonomy_Tree_Resolver {
                     $score -= 500;
                 }
             } elseif ( null !== $node_gender ) {
-                // User didn't mention gender: prefer non-gendered parent/sub-category slightly over a gendered one
-                $score -= 20;
+                // User didn't mention gender: keep non-gendered parent ahead of gendered children (stronger than +40 depth bonus)
+                $score -= 60;
             }
 
             // F) Hierarchical depth & active context narrowing bonus
@@ -1494,7 +1515,7 @@ class SA_Taxonomy_Tree_Resolver {
             if ( $avail > 0 ) {
                 $score += 60;
             }
-            $node_gender = self::extract_node_gender( $node['name_norm'] . ' ' . $node['slug_norm'] );
+            $node_gender = self::extract_node_gender( ( $node['path_norm'] ?? $node['name_norm'] ) . ' ' . $node['slug_norm'] );
             if ( null !== $gender ) {
                 if ( $node_gender === $gender ) {
                     $score += 80;
@@ -1676,7 +1697,7 @@ class SA_Taxonomy_Tree_Resolver {
                     continue;
                 }
                 $score = 100 + ( (int) $node['depth'] * 30 );
-                $node_gender = self::extract_node_gender( $node['name_norm'] . ' ' . $node['slug_norm'] );
+                $node_gender = self::extract_node_gender( ( $node['path_norm'] ?? $node['name_norm'] ) . ' ' . $node['slug_norm'] );
                 if ( null !== $gender ) {
                     if ( $node_gender === $gender ) {
                         $score += 90;
@@ -1749,8 +1770,13 @@ class SA_Taxonomy_Tree_Resolver {
             return true;
         }
 
-        // Pure WhatsApp media / reaction / OTP / Meta ad privacy / progress / automated bank IVR noise.
-        if ( preg_match( '/(?:verification code|تم إرسال .*صورة|تم إرسال ملصق|رسالة صوتية|رساله صوتيه|تفاعل بالرمز|جارٍ التحقق من رسائل جديدة|جارٍ حذف الدردشة|في انتظار هذه الرسالة|بدأت هذه الدردشة من إعلان على meta|مشاركة البيانات للأنشطة المتعلقة بالعملاء|this chat started from an ad on meta|الإدخال غير صالح|الادخال غير صالح|رقم السؤال من الخيارات|kuraimi)/iu', $raw ) ) {
+        // Pure WhatsApp media / call links / OTP / Meta test / Meta ad privacy / bank card SMS / automated bank IVR noise.
+        if ( preg_match( '/(?:verification code|تم إرسال .*صورة|تم إرسال ملصق|رسالة صوتية|رساله صوتيه|تفاعل بالرمز|جارٍ التحقق من رسائل جديدة|جارٍ حذف الدردشة|في انتظار هذه الرسالة|بدأت هذه الدردشة من إعلان على meta|مشاركة البيانات للأنشطة المتعلقة بالعملاء|this chat started from an ad on meta|الإدخال غير صالح|الادخال غير صالح|رقم السؤال من الخيارات|kuraimi|call\.whatsapp\.com|مكالمة\s+(?:فيديو|صوتية)\s+عبر\s+واتساب|welcome and congratulations|whatsapp business platform|تم\s+خصم\s+.*?(?:مقابل\s+تغذية\s+بطاقة|رصيدك|\*\*\*\d{4}))/iu', $raw ) ) {
+            return true;
+        }
+
+        // Customer bank remittance / payment transfer notices (never search "أودع" as product).
+        if ( preg_match( '/(?:اودع\/|اودع\s+لك|لحسابك|رسلت\s+الفلوس|حولت\s+الفلوس|حولت\s+المبلغ|الفلوس\s+ناقصه|ناقصه\s+الفلوس)/u', $norm ) ) {
             return true;
         }
 
@@ -1760,14 +1786,17 @@ class SA_Taxonomy_Tree_Resolver {
             return true;
         }
 
-        // Deictic photo/referent placeholders ("📷 هل يوجد عندكم نفس هذه", "نفس هذه") with no product noun.
-        if ( preg_match( '/^(?:📷\s*)?(?:هل\s*)?(?:يوجد|متوفر|عندكم)?\s*(?:عندكم\s*)?(?:نفس|مثل)\s+(?:هذا|هذه|هذي|ذا)(?:\s*(?:المنتج|الصوره))?$/u', trim( $stripped_meta ) ) ) {
+        // Deictic photo/referent placeholders ("📷 هل يوجد عندكم نفس هذه", "📷 عندك مثل هذا") with no product noun.
+        if ( preg_match( '/^(?:📷\s*)?(?:هل\s*)?(?:يوجد|متوفر|عندكم|عندك)?\s*(?:عندكم\s*|عندك\s*)?(?:نفس|مثل)\s+(?:هذا|هذه|هذي|ذا)(?:\s*(?:المنتج|الصوره))?$/u', trim( $stripped_meta ) ) ) {
             return true;
         }
 
-        // Address / neighborhood / landmark mentions without shopping lead or product keywords.
-        $has_shopping_lead = (bool) preg_match( '/(?:^|\s)(?:اشتي|ابغي|ابغى|ابي|اريد|عايز|عندكم|متوفر|تبيعون|بكم|سعر|رابط|لينك|صوره|صور|صوؤ|مقاس|لون)(?:\s|$)/u', $stripped_meta );
-        if ( ! $has_shopping_lead && preg_match( '/(?:^|\s)(?:شارع|حاره|جوار|بجوار|امام|خلف|جسر|تقاطع|منطقه|حي|مدينه|عماره|شقه|دور|شملان|خولان|السبعين|الستين|الزبيري|حده|التحرير)(?:\s|$)/u', $stripped_meta ) ) {
+        // External websites & customer delivery address sharing ("على هذا العنوان", "الموقع . شارع ثمانية حزيز") without store-inquiry intent.
+        if ( preg_match( '/(?:علي هذا العنوان|على هذا العنوان|الموقع الرسمي|علي اكسبرس|aliexpress)/u', $stripped_meta ) ) {
+            return true;
+        }
+        $has_shopping_lead = (bool) preg_match( '/(?:^|\s)(?:اشتي|ابغي|ابغى|ابي|اريد|عايز|عندكم|متوفر|تبيعون|تبيعو|بكم|سعر|رابط|لينك|صوره|صور|صوؤ|مقاس|لون)(?:\s|$)/u', $stripped_meta );
+        if ( ! $has_shopping_lead && preg_match( '/(?:^|\s)(?:شارع|حاره|جوار|بجوار|امام|خلف|جسر|تقاطع|منطقه|حي|مدينه|عماره|شقه|دور|شملان|خولان|السبعين|الستين|الزبيري|حده|التحرير|حزيز|اربعون)(?:\s|$)/u', $stripped_meta ) ) {
             return true;
         }
 
@@ -1775,15 +1804,15 @@ class SA_Taxonomy_Tree_Resolver {
         if ( preg_match( '/^(?:خلاص\s*)?(?:قد\s+با\s*اخذ|با\s*اخذ|باخذ|اخذ|هذا|هذه)?\s*(?:واحد|اثنين|ثلاثه|نفر|نفرين|حبه|حبتين|قطعه|قطعتين)?(?:\s*اخترته)?$/u', $stripped_meta ) ) {
             return true;
         }
-        if ( preg_match( '/^(?:طيب|تمام|ماشي|اوكي?|حاضر|ابشر|شكرا+|مشكور|ممتاز|يعطيك\s+العافيه|الله\s+يسلمك|تسلم|حياك|يا\s*اخي|اخي|اختي)(?:\s+(?:طيب|تمام|شكرا+|مشكور|اخي|اختي|والله))*$/u', $stripped_meta ) ) {
+        if ( preg_match( '/^(?:طيب|تمام|ماشي|اوكيه?|سابر|حاضر|ابشر|شكرا+|مشكور|ممتاز|يعطيك\s+العافيه|الله\s+يسلمك|تسلم|حياك|الو+|الوه+|يا\s*اخي|اخي|اختي|يا\s*غالي|ياغالي)(?:\s+(?:طيب|تمام|شكرا+|مشكور|اخي|اختي|والله|غالي))*$/u', $stripped_meta ) ) {
             return true;
         }
 
         // If any specific or broad product concept matched via literal/stem (excluding noisy fuzzy hits), keep shopping turn alive.
         $has_concept = is_array( $analysis ) && ! empty( $analysis['primary_concept'] );
         if ( ! $has_concept ) {
-            // Common conversational complaints, banter, standalone greetings with names, and fragmentary interjections.
-            if ( preg_match( '/(?:لا\s*تربش|تربش\s+الدنيا|تغير\s+رئ?يك|انتبه\s+تغير|معرفتك\s+كبيره|راح\s+تلقي|متجر\s+طويل\s+عريض|كلمت\s+تعشا+ء?|صباح\s+الخير|مساء\s+الخير|يعني\s+هذا\s+صغير|موقعكم\s+فين|موقعكم\s+وين|وين\s+موقعكم|فين\s+موقعكم)/u', $stripped_meta ) ) {
+            // Common conversational complaints, meta waiting phrases, screenshot chatter, greetings, and fragmentary interjections.
+            if ( preg_match( '/(?:لا\s*تربش|تربش\s+الدنيا|تغير\s+رئ?يك|انتبه\s+تغير|معرفتك\s+كبيره|راح\s+تلقي|متجر\s+طويل\s+عريض|كلمت\s+تعشا+ء?|صباح\s+الخير|مساء\s+الخير|يعني\s+هذا\s+صغير|موقعكم\s+فين|موقعكم\s+وين|وين\s+موقعكم|فين\s+موقعكم|(?:لا\s*تسطيع|لا\s*تستطيع)\s+الان\s+الرد|من\s+فين\s+(?:يمك|يمكن|قدر|اقدر)\s+احصل|(?:انا\s*)?(?:منتضر|منتظر)\s+ردك|(?:هل\s*)?ما\s*زال\s+متوفر|^(?:هذا|هذه|هذي)\s+(?:ايش|وش|شنو)$|^(?:ايش|وش|شنو)\s+(?:هذا|هذه|هذي)$|اذا\s+عجبنا\s+المنتج\s+نطلب\s+اكثر|^(?:يعني\s+)?كم\s+ايام$|^(?:متجر\s*)?افتح\s+يا\s+سمسم$|^السلام\s+عليكم\s+ورحمه\s+الله(?:\s+وبركاته)?$)/u', $stripped_meta ) ) {
                 return true;
             }
             $tokens = preg_split( '/\s+/u', $stripped_meta, -1, PREG_SPLIT_NO_EMPTY );
@@ -1791,6 +1820,7 @@ class SA_Taxonomy_Tree_Resolver {
                 'اسيت', 'منكم', 'عنكم', 'معكم', 'عندي', 'معي', 'عندك', 'انته', 'انت', 'انا',
                 'نحن', 'هم', 'هو', 'هي', 'هذا', 'هذه', 'هنا', 'هناك', 'كذا', 'كده', 'يعني',
                 'والله', 'فعلا', 'صحيح', 'طبعا', 'ايوه', 'نعم', 'لا', 'ايه', 'متي', 'ومتي', 'من',
+                'غالي', 'ياغالي', 'سابر', 'اوكيه', 'اوكي', 'الو', 'الوه',
             ];
             if ( 1 === count( $tokens ) && ( in_array( $tokens[0], $chatter_single_words, true ) || self::str_len( $tokens[0] ) <= 2 ) ) {
                 return true;

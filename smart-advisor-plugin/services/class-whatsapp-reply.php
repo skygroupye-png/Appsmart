@@ -38,6 +38,49 @@ class SA_WhatsApp_Reply {
         return ! empty( $settings['enabled'] ) && ! empty( $settings['skills'][ $skill ] );
     }
 
+    private static function get_store_team_label() {
+        $store_name = function_exists( 'get_bloginfo' ) ? trim( sanitize_text_field( (string) get_bloginfo( 'name' ) ) ) : '';
+        return '' !== $store_name ? 'فريق ' . $store_name : 'فريق المتجر';
+    }
+
+    private static function handoff_transient_key( $sender_hash ) {
+        $clean = preg_replace( '/[^a-f0-9]/i', '', (string) $sender_hash );
+        return '' !== $clean ? 'sa_wa_handoff_' . $clean : '';
+    }
+
+    public static function is_sender_handoff_paused( $sender_hash ) {
+        $key = self::handoff_transient_key( $sender_hash );
+        if ( '' === $key || ! function_exists( 'get_transient' ) ) {
+            return false;
+        }
+        $state = get_transient( $key );
+        return is_array( $state ) && ! empty( $state['paused'] );
+    }
+
+    public static function mark_sender_handoff_paused( $sender_hash, $reason = 'no_answer_handoff' ) {
+        $key = self::handoff_transient_key( $sender_hash );
+        if ( '' === $key || ! function_exists( 'set_transient' ) ) {
+            return false;
+        }
+        $ttl = defined( 'DAY_IN_SECONDS' ) ? (int) DAY_IN_SECONDS : 86400;
+        if ( function_exists( 'apply_filters' ) ) {
+            $ttl = max( 60, (int) apply_filters( 'sa_wa_handoff_pause_ttl', $ttl, $sender_hash, $reason ) );
+        }
+        return (bool) set_transient( $key, [
+            'paused'    => true,
+            'reason'    => sanitize_key( (string) $reason ),
+            'paused_at' => time(),
+        ], $ttl );
+    }
+
+    public static function clear_sender_handoff_paused( $sender_hash ) {
+        $key = self::handoff_transient_key( $sender_hash );
+        if ( '' === $key || ! function_exists( 'delete_transient' ) ) {
+            return false;
+        }
+        return (bool) delete_transient( $key );
+    }
+
     /**
      * Authentication & availability check ONLY.
      * Rate-limiting runs AFTER Inbox idempotency check so cached replays never consume quota.
@@ -510,6 +553,7 @@ class SA_WhatsApp_Reply {
 
             // === INPUT SANITIZATION & SYSTEM NOISE FILTERING ===
             $message = self::strip_facebook_page_sender_prefix( $message, $request );
+            $message = self::strip_whatsapp_call_prefix( $message );
             if ( self::is_non_replyable_system_noise( $message ) ) {
                 $trace_steps[] = 'ignored_system_noise';
                 return $finish_complete( [
@@ -519,6 +563,44 @@ class SA_WhatsApp_Reply {
                     'intent'     => 'IGNORED_SYSTEM_NOISE',
                     'skip_reply' => true,
                 ], 200 );
+            }
+
+            // === ONE-TIME HUMAN HANDOFF SILENT PAUSE ===
+            if ( ! empty( $identity['sender_hash'] ) && self::is_sender_handoff_paused( $identity['sender_hash'] ) ) {
+                $trace_steps[] = 'handoff_paused_silent';
+                return $finish_complete( [
+                    'ok'                   => true,
+                    'status'               => 'handoff_paused',
+                    'reply'                => '',
+                    'intent'               => 'HANDOFF_PAUSED_SILENT',
+                    'skip_reply'           => true,
+                    'handoff_pause_active' => true,
+                ], 200 );
+            }
+
+            // === CUSTOMER BANK REMITTANCE / TRANSFER NOTICE ===
+            if ( self::is_remittance_transfer_notice( $message ) ) {
+                $trace_steps[] = 'remittance_handoff_once';
+                $team_label = self::get_store_team_label();
+                $remit_reply = "أهلاً بك، وصلتنا ملاحظتك بخصوص الحوالة المالية، وسيتولى {$team_label} مراجعتها وتأكيدها معك في أقرب وقت.";
+                if ( ! empty( $identity['sender_hash'] ) ) {
+                    self::mark_sender_handoff_paused( $identity['sender_hash'], 'remittance_notice' );
+                }
+                $remit_payload = [
+                    'ok'                   => true,
+                    'status'               => 'ok',
+                    'reply'                => $orchestrator_mode ? '' : self::format_for_whatsapp( $remit_reply ),
+                    'store_name'           => function_exists( 'get_bloginfo' ) ? sanitize_text_field( (string) get_bloginfo( 'name' ) ) : '',
+                    'intent'               => 'REMITTANCE_HANDOFF',
+                    'products'             => [],
+                    'handoff_triggered'    => true,
+                    'handoff_pause_active' => true,
+                ];
+                if ( $orchestrator_mode ) {
+                    $remit_payload['suggested_reply']                = self::format_for_whatsapp( $remit_reply );
+                    $remit_payload['reply_deferred_to_orchestrator'] = true;
+                }
+                return $finish_complete( $remit_payload, 200 );
             }
 
             $meta_stripped = self::strip_meta_ad_boilerplate( $message );
@@ -655,7 +737,9 @@ class SA_WhatsApp_Reply {
             // === END MAGIC LINK ===
 
             // === ADDRESS FAST-PATH ===
-            if ( preg_match( '/(?:عنوان(?:كم| المتجر)?|وين\s*المتجر|فين\s*المتجر|مكان\s*المتجر|موقع(?:كم| المتجر)?|الفرع|فروعكم|خريطة|خريطه)/iu', $message ) ) {
+            $is_customer_delivery_addr = (bool) preg_match( '/(?:عل[ىي]\s+هذا\s+العنوان|الموقع\s*\.?\s*(?:شارع|حار[ةه]|جوار|منطق[ةه]|حي|حزيز|شملان|خولان)|الموقع\s+الرسمي|علي\s+اكسبرس|aliexpress)/iu', $message );
+            $asks_store_location = (bool) preg_match( '/(?:عنوان(?:كم|\s+المتجر)|وين\s*(?:ال)?متجر|فين\s*(?:ال)?متجر|مكان\s*المتجر|موقع(?:كم|\s+المتجر)|وين\s*موقعكم|فين\s*موقعكم|الفرع|فروعكم|خريطة\s*المتجر|خريطه\s*المتجر)/iu', $message );
+            if ( ! $is_customer_delivery_addr && $asks_store_location ) {
                 $cs = class_exists( 'SA_Customer_Service_Settings' ) ? SA_Customer_Service_Settings::get_config() : [];
                 $store_address = trim( (string) ( $cs['store_address'] ?? '' ) );
                 if ( '' !== $store_address ) {
@@ -818,6 +902,14 @@ class SA_WhatsApp_Reply {
 
                     $store_name = function_exists( 'get_bloginfo' ) ? sanitize_text_field( (string) get_bloginfo( 'name' ) ) : '';
                     $alternatives = (array) ( $cat_result['alternatives'] ?? [] );
+                    $cat_handoff_triggered = ! empty( $cat_result['handoff_triggered'] )
+                        || ( ! empty( $cat_result['product_not_found'] )
+                            && empty( $cat_result['products'] )
+                            && empty( $alternatives )
+                            && empty( $cat_result['category_url'] ) );
+                    if ( $cat_handoff_triggered && ! empty( $identity['sender_hash'] ) ) {
+                        self::mark_sender_handoff_paused( $identity['sender_hash'], 'product_not_found_handoff' );
+                    }
                     $payload = [
                         'ok'                     => true,
                         'status'                 => 'ok',
@@ -865,6 +957,8 @@ class SA_WhatsApp_Reply {
                         'context_updated'        => (bool) $cat_result['context_updated'],
                         'active_context'         => $next_active,
                         'products'               => $cat_result['products'] ?? [],
+                        'handoff_triggered'      => $cat_handoff_triggered,
+                        'handoff_pause_active'   => $cat_handoff_triggered,
                     ];
                     if ( $orchestrator_mode ) {
                         $payload['suggested_reply']                = $formatted_reply;
@@ -912,7 +1006,7 @@ class SA_WhatsApp_Reply {
 
             // === DEICTIC PHOTO PLACEHOLDER & CUSTOMER SERVICE COMPOSER ===
             if ( self::is_deictic_photo_placeholder( $message ) && empty( $active_context['last_product_ids'] ) && empty( $known_context['type'] ) ) {
-                $deictic_reply = 'أهلاً بك! لم تصلنا تفاصيل أو اسم المنتج المشار إليه في الصورة. فضلاً اكتب اسم المنتج أو نوعه وسنزودك بالسعر والتفاصيل فوراً.';
+                $deictic_reply = 'أهلاً بك! يبدو أن الصورة أو تفاصيل المنتج لم تصلني بشكل واضح هنا، هل يمكنك كتابة اسم المنتج أو نوعه وسأبحث لك عنه فوراً؟';
                 $deictic_payload = [
                     'ok'                   => true,
                     'status'               => 'ok',
@@ -928,19 +1022,65 @@ class SA_WhatsApp_Reply {
                 return $finish_complete( $deictic_payload, 200 );
             }
 
+            // Guard conversational non-shopping chatter, delivery addresses, or meta complaints cleanly without product catalog search.
+            if ( class_exists( 'SA_Taxonomy_Tree_Resolver' )
+                && method_exists( 'SA_Taxonomy_Tree_Resolver', 'is_non_shopping_chatter_or_address' )
+                && ( ! class_exists( 'SA_Customer_Service_Composer' ) || ! SA_Customer_Service_Composer::is_service_turn( $message ) )
+                && SA_Taxonomy_Tree_Resolver::is_non_shopping_chatter_or_address( $message ) ) {
+                $norm_chatter = SA_Taxonomy_Tree_Resolver::normalize_ar( $message );
+                $is_pure_greet = (bool) preg_match( '/^(?:السلام عليكم(?: ورحمه الله(?: وبركاته)?)?|سلام عليكم(?: ورحمه الله(?: وبركاته)?)?|وعليكم السلام|مرحبا|اهلا(?: وسهلا)?|هلا(?: والله)?|صباح الخير|صباح النور|مساء الخير|مساء النور|كيف الحال|كيف حالك|شلونك|الو+|الوه+|سلام|هاي|hello|hi)$/u', $norm_chatter );
+                if ( ! $is_pure_greet ) {
+                    $team_label = self::get_store_team_label();
+                    $is_polite_ack = (bool) preg_match( '/^(?:طيب|تمام|ماشي|اوكيه?|سابر|حاضر|ابشر|شكرا+|مشكور|ممتاز|يعطيك العافيه|الله يسلمك|تسلم|حياك)(?:\s+(?:طيب|تمام|شكرا+|مشكور|اخي|اختي|والله))*$/u', $norm_chatter );
+                    $is_delivery_addr = (bool) preg_match( '/(?:علي هذا العنوان|على هذا العنوان|شارع|حاره|جوار|حزيز|اربعون|شملان|خولان|السبعين|الستين|الزبيري|حده|التحرير)/u', $norm_chatter );
+                    $chatter_handoff = ! $is_polite_ack;
+                    if ( $is_polite_ack ) {
+                        $chatter_reply = 'حياك الله، يسعدنا خدمتك في أي وقت 🌸';
+                    } elseif ( $is_delivery_addr ) {
+                        $chatter_reply = "أهلاً بك، تم استلام تفاصيل العنوان وسيتواصل معك {$team_label} لتأكيد التوصيل في أقرب وقت.";
+                    } else {
+                        $chatter_reply = "أهلاً بك، وصلت رسالتك وسيتابعها {$team_label} ويرد عليك بكل سرور في أقرب وقت.";
+                    }
+                    if ( $chatter_handoff && ! empty( $identity['sender_hash'] ) ) {
+                        self::mark_sender_handoff_paused( $identity['sender_hash'], $is_delivery_addr ? 'delivery_address_handoff' : 'chatter_handoff' );
+                    }
+                    $chatter_payload = [
+                        'ok'                   => true,
+                        'status'               => 'ok',
+                        'reply'                => $orchestrator_mode ? '' : self::format_for_whatsapp( $chatter_reply ),
+                        'store_name'           => function_exists( 'get_bloginfo' ) ? sanitize_text_field( (string) get_bloginfo( 'name' ) ) : '',
+                        'intent'               => $chatter_handoff ? 'HUMAN_HANDOFF' : 'POLITE_ACK',
+                        'products'             => [],
+                        'handoff_triggered'    => $chatter_handoff,
+                        'handoff_pause_active' => $chatter_handoff,
+                    ];
+                    if ( $orchestrator_mode ) {
+                        $chatter_payload['suggested_reply']                = self::format_for_whatsapp( $chatter_reply );
+                        $chatter_payload['reply_deferred_to_orchestrator'] = true;
+                    }
+                    return $finish_complete( $chatter_payload, 200 );
+                }
+            }
+
             if ( class_exists( 'SA_Customer_Service_Composer' )
                 && method_exists( 'SA_Customer_Service_Composer', 'is_service_turn' )
                 && SA_Customer_Service_Composer::is_service_turn( $message ) ) {
                 $cs_res = SA_Customer_Service_Composer::compose( $message, $history, [], '', [] );
                 $cs_reply = trim( (string) ( $cs_res['reply'] ?? '' ) );
                 if ( '' !== $cs_reply && 'engine' !== ( $cs_res['path'] ?? 'engine' ) ) {
+                    $cs_handoff = in_array( ( $cs_res['path'] ?? '' ), [ 'handoff_guidance', 'fallback' ], true );
+                    if ( $cs_handoff && ! empty( $identity['sender_hash'] ) ) {
+                        self::mark_sender_handoff_paused( $identity['sender_hash'], 'customer_service_handoff' );
+                    }
                     $formatted_cs = self::format_for_whatsapp( $cs_reply );
                     $cs_payload = [
-                        'ok'       => true,
-                        'status'   => 'ok',
-                        'reply'    => $orchestrator_mode ? '' : $formatted_cs,
-                        'intent'   => 'CUSTOMER_SERVICE',
-                        'products' => [],
+                        'ok'                   => true,
+                        'status'               => 'ok',
+                        'reply'                => $orchestrator_mode ? '' : $formatted_cs,
+                        'intent'               => 'CUSTOMER_SERVICE',
+                        'products'             => [],
+                        'handoff_triggered'    => $cs_handoff,
+                        'handoff_pause_active' => $cs_handoff,
                     ];
                     if ( $orchestrator_mode ) {
                         $cs_payload['suggested_reply']                = $formatted_cs;
@@ -1010,6 +1150,7 @@ class SA_WhatsApp_Reply {
             $wa_interactive = null;
             $agent_handled = false;
             $agent_search_meta = null;
+            $handoff_triggered = false;
 
             // === AGENT CORE HYBRID ROUTING FOR OPEN-ENDED / COMPLEX INTENTS ===
             if ( $agent_core_on && ( 'chitchat' === $action || ( 'search' === $action && empty( $analysis['type'] ) ) ) ) {
@@ -1046,6 +1187,9 @@ class SA_WhatsApp_Reply {
                     $reply         = (string) ( $cs_res['reply'] ?? '' );
                     $legacy_intent = 'CUSTOMER_SERVICE';
                     $agent_handled = ( '' !== trim( $reply ) );
+                    if ( SA_Agent_Core::INTENT_HANDOFF === ( $agent_plan['intent'] ?? '' ) || in_array( ( $cs_res['path'] ?? '' ), [ 'handoff_guidance', 'fallback' ], true ) ) {
+                        $handoff_triggered = true;
+                    }
                 } elseif ( in_array( $agent_plan['tool'], [ SA_Agent_Core::TOOL_CART, SA_Agent_Core::TOOL_ORDER ], true ) ) {
                     $sensitive_res = apply_filters( 'sa_agent_handle_sensitive_tool', null, $agent_plan, $request, [
                         'sender'             => $sender,
@@ -1117,9 +1261,13 @@ class SA_WhatsApp_Reply {
                             $agent_handled = true;
                         } else {
                             $legacy_intent = 'PRODUCT_SEARCH';
-                            $reply         = ! empty( $attrs['budget_max'] )
-                                ? 'عذراً، لم أجد منتجات متوفرة في المتجر تطابق طلبك ضمن الميزانية المحددة (' . (float) $attrs['budget_max'] . ') حالياً.'
-                                : self::render_template( 'no_products', [], 'لم أجد منتجات متوفرة تطابق طلبك في المتجر حالياً.' );
+                            $team_label    = self::get_store_team_label();
+                            if ( ! empty( $attrs['budget_max'] ) ) {
+                                $reply = 'أهلاً بك، بحثنا في المتجر ضمن ميزانية (' . (float) $attrs['budget_max'] . ") ولم نجد خياراً مطابقاً حالياً. سيتحقق {$team_label} من الخيارات القريبة ويرد عليك في أقرب وقت.";
+                            } else {
+                                $reply = self::render_template( 'no_products', [], "أهلاً بك، بحثنا عن طلبك ولم نجد له نتيجة مطابقة في المتجر حالياً. سيتحقق {$team_label} من توفره ويرد عليك في أقرب وقت." );
+                            }
+                            $handoff_triggered = true;
                             $agent_handled = true;
                         }
                     }
@@ -1268,7 +1416,9 @@ class SA_WhatsApp_Reply {
                         : Service_Smart_Search::find( $type, $known, $message, 5 );
 
                     if ( empty( $products ) ) {
-                        $reply = self::render_template( 'no_products', [], 'لم أجد منتجات مطابقة.' );
+                        $team_label = self::get_store_team_label();
+                        $reply = self::render_template( 'no_products', [], "أهلاً بك، لم نجد منتجات مطابقة لطلبك حالياً في قوائمنا، وسيتحقق {$team_label} من توفره ويرد عليك في أقرب وقت." );
+                        $handoff_triggered = true;
                     } else {
                         $listed = array_slice( $products, 0, 3 );
                         $legacy_products = $listed;
@@ -1332,15 +1482,24 @@ class SA_WhatsApp_Reply {
                 }
             }
 
+            if ( is_array( $agent_search_meta ) && empty( $legacy_products ) && empty( $agent_search_meta['category_url'] ) && empty( $agent_search_meta['clarifying_question'] ) ) {
+                $handoff_triggered = true;
+            }
+            if ( $handoff_triggered && ! empty( $identity['sender_hash'] ) ) {
+                self::mark_sender_handoff_paused( $identity['sender_hash'], 'no_answer_handoff' );
+            }
+
             $store_name = function_exists( 'get_bloginfo' ) ? sanitize_text_field( (string) get_bloginfo( 'name' ) ) : '';
             $final_reply = self::format_for_whatsapp( $reply );
             $final_payload = [
-                'ok'         => $legacy_ok,
-                'status'     => $legacy_status,
-                'reply'      => $orchestrator_mode ? '' : $final_reply,
-                'store_name' => $store_name,
-                'intent'     => $legacy_intent,
-                'products'   => $legacy_products,
+                'ok'                   => $legacy_ok,
+                'status'               => $legacy_status,
+                'reply'                => $orchestrator_mode ? '' : $final_reply,
+                'store_name'           => $store_name,
+                'intent'               => $legacy_intent,
+                'products'             => $legacy_products,
+                'handoff_triggered'    => $handoff_triggered,
+                'handoff_pause_active' => $handoff_triggered,
             ];
             if ( is_array( $agent_search_meta ) ) {
                 $final_payload['category_card']          = $agent_search_meta['category_card'] ?? null;
@@ -1487,6 +1646,26 @@ class SA_WhatsApp_Reply {
         return $text;
     }
 
+    private static function strip_whatsapp_call_prefix( $message ) {
+        $text = trim( (string) $message );
+        if ( '' === $text ) {
+            return '';
+        }
+        $cleaned = preg_replace(
+            '/^\s*🔗?\s*مكالمة\s+(?:فيديو|صوتية)\s+عبر\s+واتساب\s*(?:\|\s*)?(?:https?:\/\/call\.whatsapp\.com\/\S+)?\s*(?:\|\s*)?/iu',
+            '',
+            $text
+        );
+        return trim( (string) $cleaned );
+    }
+
+    private static function is_remittance_transfer_notice( $message ) {
+        $norm = class_exists( 'SA_Taxonomy_Tree_Resolver' )
+            ? SA_Taxonomy_Tree_Resolver::normalize_ar( $message )
+            : mb_strtolower( trim( (string) $message ), 'UTF-8' );
+        return (bool) preg_match( '/(?:اودع\/|اودع\s+لك|لحسابك|رسلت\s+الفلوس|حولت\s+الفلوس|حولت\s+المبلغ|الفلوس\s+ناقصه|ناقصه\s+الفلوس)/u', $norm );
+    }
+
     private static function is_non_replyable_system_noise( $message ) {
         $raw = trim( (string) $message );
         if ( '' === $raw ) {
@@ -1496,8 +1675,16 @@ class SA_WhatsApp_Reply {
         if ( '' === $stripped_html || ! preg_match( '/[\p{L}\p{N}]/u', $stripped_html ) ) {
             return true;
         }
-        // Meta Ad privacy notice
-        if ( preg_match( '/(?:بدأت هذه الدردشة من إعلان على\s*meta|مشاركة البيانات للأنشطة المتعلقة بالعملاء|this chat started from an ad on\s*meta)/iu', $stripped_html ) ) {
+        // Standalone WhatsApp call links
+        if ( preg_match( '/^(?:🔗?\s*)?(?:مكالمة\s+(?:فيديو|صوتية)\s+عبر\s+واتساب\s*\|?\s*)?https?:\/\/call\.whatsapp\.com\/\S+$/iu', $stripped_html ) ) {
+            return true;
+        }
+        // Meta Cloud API test message & Meta Ad privacy notice
+        if ( preg_match( '/(?:welcome and congratulations.*whatsapp business platform|this message demonstrates your ability|بدأت هذه الدردشة من إعلان على\s*meta|مشاركة البيانات للأنشطة المتعلقة بالعملاء|this chat started from an ad on\s*meta)/iu', $stripped_html ) ) {
+            return true;
+        }
+        // Bank card deduction / balance SMS alerts
+        if ( preg_match( '/(?:تم\s+خصم\s+.*?(?:مقابل\s+تغذية\s+بطاقة|رصيدك|\*\*\*\d{4}))/iu', $stripped_html ) ) {
             return true;
         }
         // WhatsApp progress / deletion / backup / % complete
@@ -1530,7 +1717,7 @@ class SA_WhatsApp_Reply {
     private static function is_deictic_photo_placeholder( $message ) {
         $clean = trim( (string) $message );
         $clean = trim( (string) preg_replace( '/[؟?!.,،؛]+$/u', '', $clean ) );
-        return (bool) preg_match( '/^(?:📷\s*)?(?:هل\s*)?(?:يوجد|متوفر|عندكم)?\s*(?:عندكم\s*)?(?:نفس|مثل)\s+(?:هذا|هذه|هذي|ذا)(?:\s*(?:المنتج|الصوره|الصورة))?$/iu', $clean );
+        return (bool) preg_match( '/^(?:📷\s*)?(?:هل\s*)?(?:يوجد|متوفر|عندكم|عندك)?\s*(?:عندكم\s*|عندك\s*)?(?:نفس|مثل)\s+(?:هذا|هذه|هذي|ذا)(?:\s*(?:المنتج|الصوره|الصورة))?$/iu', $clean );
     }
 
     private static function load_products_by_ids( array $ids ) {

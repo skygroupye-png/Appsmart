@@ -456,19 +456,29 @@ class SA_Unified_Product_Search {
         $best_term  = null;
         $best_score = -1;
 
+        $concerns     = is_array( $specs['skin_concerns'] ?? null ) ? $specs['skin_concerns'] : [];
+        $asks_wrinkle = (bool) preg_match( '/(?:تجاعيد|شيخوخه|wrinkle|anti.?aging)/u', self::norm( $raw_message ) );
+
         foreach ( $queries as $q ) {
             $res = SA_Taxonomy_Tree_Resolver::resolve_hierarchical( $q, $ctx, $gender, [ 'style' => $specs['style'] ?? '' ] );
-            $term = is_array( $res['resolved_term'] ?? null ) ? $res['resolved_term'] : null;
+            $term = is_array( $res['term'] ?? null ) ? $res['term'] : null;
             if ( null !== $term ) {
+                $tname_norm = self::norm( (string) $term['name'] );
+                if ( in_array( 'acne', $concerns, true ) && ! $asks_wrinkle && preg_match( '/(?:تجاعيد|شيخوخه|wrinkle|anti.?aging)/u', $tname_norm ) ) {
+                    continue;
+                }
                 $score = (int) ( $term['category_level'] ?? 0 ) * 40 + ( ! empty( $term['parent_id'] ) ? 30 : 0 );
-                if ( null !== $gender && false !== strpos( self::norm( (string) $term['name'] ), self::norm( $gender ) ) ) {
+                if ( null !== $gender && false !== strpos( $tname_norm, self::norm( $gender ) ) ) {
                     $score += 60;
                 }
-                if ( 'kitchen_organization' === $purpose && preg_match( '/(?:منظم|تنظيم|ترتيب)/u', self::norm( (string) $term['name'] ) ) ) {
+                if ( 'kitchen_organization' === $purpose && preg_match( '/(?:منظم|تنظيم|ترتيب)/u', $tname_norm ) ) {
                     $score += 90;
                 }
-                if ( 'footwear_sandal' === $purpose && preg_match( '/(?:صندل|صنادل)/u', self::norm( (string) $term['name'] ) ) ) {
+                if ( 'footwear_sandal' === $purpose && preg_match( '/(?:صندل|صنادل)/u', $tname_norm ) ) {
                     $score += 90;
+                }
+                if ( in_array( 'acne', $concerns, true ) && preg_match( '/(?:حبوب|حب الشباب|بثور|بشره|عنايه)/u', $tname_norm ) ) {
+                    $score += 120;
                 }
                 if ( $score > $best_score ) {
                     $best_score = $score;
@@ -502,7 +512,12 @@ class SA_Unified_Product_Search {
                         $score += 100;
                     }
                 } elseif ( 0 === strpos( $purpose, 'skincare' ) ) {
-                    if ( preg_match( '/(?:عنايه بالبشره|بشره|غسول|سيروم|skincare)/u', $nn ) ) {
+                    if ( in_array( 'acne', $concerns, true ) && ! $asks_wrinkle && preg_match( '/(?:تجاعيد|شيخوخه|wrinkle|anti.?aging)/u', $nn ) ) {
+                        continue;
+                    }
+                    if ( in_array( 'acne', $concerns, true ) && preg_match( '/(?:حبوب|حب الشباب|بثور|acne|blemish)/u', $nn ) ) {
+                        $score += 220;
+                    } elseif ( preg_match( '/(?:عنايه بالبشره|بشره|غسول|سيروم|skincare)/u', $nn ) ) {
                         $score += 140;
                     } elseif ( 'beauty' === ( $node['domain'] ?? '' ) ) {
                         $score += 50;
@@ -860,6 +875,12 @@ class SA_Unified_Product_Search {
                 return [ 'status' => 'unsuitable', 'score' => 0, 'reasons' => [], 'reject_reason' => 'non_skincare' ];
             }
 
+            if ( in_array( 'acne', $concerns, true ) && ! preg_match( '/(?:تجاعيد|شيخوخه|wrinkle|anti.?aging)/u', self::norm( (string) ( $need['raw_message'] ?? '' ) ) ) ) {
+                if ( preg_match( '/(?:تجاعيد|التجاعيد|شيخوخه|كولاجين للتجاعيد|anti.?aging|wrinkle)/u', $blob ) && ! preg_match( '/(?:حبوب|حب الشباب|بثور|acne|salicylic|ساليسيليك)/u', $blob ) ) {
+                    return [ 'status' => 'unsuitable', 'score' => 0, 'reasons' => [], 'reject_reason' => 'wrinkle_not_acne' ];
+                }
+            }
+
             if ( 'oily' === $skin_type ) {
                 // Reject products strictly formulated for dry/very dry skin only
                 if ( preg_match( '/(?:للبشره الجافه فقط|للبشره شديده الجفاف|جافه جدا|ترطيب مكثف دهني)/u', $blob )
@@ -895,6 +916,26 @@ class SA_Unified_Product_Search {
                     ];
                 }
                 return [ 'status' => 'unsuitable', 'score' => 0, 'reasons' => [], 'reject_reason' => 'unverified_for_oily_acne' ];
+            }
+
+            if ( in_array( 'acne', $concerns, true ) ) {
+                if ( preg_match( '/(?:حبوب|حب الشباب|بثور|شوائب|مسام|ساليسيليك|نياسيناميد|شجره الشاي|تي تري|زنك|بشره دهنيه|salicylic|niacinamide|tea tree|bha|acne|pimples)/u', $blob ) ) {
+                    return [
+                        'status'        => 'match',
+                        'score'         => 110 + $score,
+                        'reasons'       => [ 'مناسب للعناية بالبشرة المعرضة لحب الشباب' ],
+                        'reject_reason' => '',
+                    ];
+                }
+                if ( preg_match( '/(?:غسول|جل|تونر|سيروم خفيف|للبشره الدهنيه|لجميع انواع البشره)/u', $blob ) ) {
+                    return [
+                        'status'        => 'alternative',
+                        'score'         => 60 + $score,
+                        'reasons'       => [ 'منتج لطيف للعناية اليومية بالبشرة' ],
+                        'reject_reason' => '',
+                    ];
+                }
+                return [ 'status' => 'unsuitable', 'score' => 0, 'reasons' => [], 'reject_reason' => 'not_matching_acne_need' ];
             }
 
             if ( preg_match( '/(?:بشره|وجه|غسول|سيروم|مرطب)/u', $blob ) ) {
@@ -1124,30 +1165,39 @@ class SA_Unified_Product_Search {
         $cat_url     = is_array( $category_card ) ? (string) ( $category_card['url'] ?? '' ) : '';
         $reply_mode  = (string) ( $config['reply_mode'] ?? 'multi_link' );
 
+        $store_label = '';
+        if ( function_exists( 'get_bloginfo' ) ) {
+            $sname = trim( wp_strip_all_tags( html_entity_decode( (string) get_bloginfo( 'name' ), ENT_QUOTES, 'UTF-8' ) ) );
+            if ( '' !== $sname ) {
+                $store_label = 'متجر ' . $sname;
+            }
+        }
+        $team_label = '' !== $store_label ? 'فريق ' . $store_label : 'فريق المتجر';
+
         if ( $is_more_page ) {
-            $lines[] = 'إليك خيارات إضافية متوفرة ومناسبة لطلبك' . ( '' !== $cat_name ? ' في «' . $cat_name . '»' : '' ) . ':';
+            $lines[] = 'أبشر، هذه خيارات إضافية متوفرة لدينا' . ( '' !== $cat_name ? ' في «' . $cat_name . '»' : '' ) . ':';
         } elseif ( $is_vague && '' !== $clarify_q ) {
             $lines[] = $clarify_q;
             if ( ! empty( $matches ) || ! empty( $alternatives ) ) {
-                $lines[] = 'وإليك مبدئياً أبرز الخيارات المتوفرة حالياً في المتجر:';
+                $lines[] = 'ومبدئياً، هذه أبرز الخيارات المتوفرة عندنا حالياً:';
             }
         } elseif ( ! empty( $matches ) ) {
             if ( 0 === strpos( $purpose, 'skincare' ) ) {
-                $lines[] = 'بناءً على احتياج بشرتك، إليك المنتجات المناسبة والمتوفرة حالياً في المتجر:';
+                $lines[] = 'حياك الله، بناءً على احتياج بشرتك، هذه أنسب المنتجات المتوفرة عندنا حالياً:';
             } elseif ( 'kitchen_organization' === $purpose ) {
-                $lines[] = 'لتنظيم وترتيب أغراضك في المطبخ' . ( null !== $budget_max ? ' ضمن ميزانيتك (حتى ' . $budget_max . ')' : '' ) . '، إليك أبرز الخيارات المتوفرة:';
+                $lines[] = 'أبشر، لترتيب أغراضك في المطبخ' . ( null !== $budget_max ? ' ضمن حدود ميزانيتك (حتى ' . $budget_max . ')' : '' ) . '، هذه أفضل الخيارات المتوفرة عندنا:';
             } else {
-                $lines[] = 'فهمت احتياجك! إليك أبرز المنتجات المناسبة والمتوفرة حالياً' . ( '' !== $cat_name ? ' في «' . $cat_name . '»' : '' ) . ':';
+                $lines[] = 'حياك الله، هذه أبرز المنتجات المناسبة والمتوفرة عندنا حالياً' . ( '' !== $cat_name ? ' في «' . $cat_name . '»' : '' ) . ':';
             }
         } elseif ( ! empty( $alternatives ) ) {
-            $lines[] = 'لم أجد تطابقاً حرفياً 100%، لكن هذه أقرب البدائل المناسبة والآمنة المتوفرة' . ( '' !== $cat_name ? ' في «' . $cat_name . '»' : '' ) . ':';
+            $lines[] = 'ما حصلت تطابقاً حرفياً 100%، لكن هذه أقرب الخيارات المناسبة والمتوفرة عندنا' . ( '' !== $cat_name ? ' في «' . $cat_name . '»' : '' ) . ':';
         } else {
             if ( null !== $budget_max && $budget_exceeded > 0 ) {
-                $lines[] = 'عذراً، لا تتوفر حالياً منتجات مناسبة بسعر ' . $budget_max . ' أو أقل (المتوفر حالياً أعلى من الميزانية المحددة).';
+                $lines[] = 'نعتذر منك، ما يتوفر عندنا حالياً منتجات بسعر ' . $budget_max . ' أو أقل (الموجود حالياً أعلى من الميزانية المحددة).';
             } elseif ( 0 === strpos( $purpose, 'skincare' ) && $blocked_unsuitable > 0 ) {
-                $lines[] = 'عذراً، لا تتوفر لدينا حالياً منتجات عناية بالبشرة مناسبة وآمنة للبشرة الدهنية المعرضة للحبوب (تم استبعاد المنتجات غير الملائمة لهذا الغرض).';
+                $lines[] = 'نعتذر منك، ما يتوفر لدينا حالياً منتجات مناسبة وآمنة لهذا النوع من العناية بالبشرة؛ سيتابع معك ' . $team_label . ' ليرشح لك الأنسب فور توفره.';
             } else {
-                $lines[] = 'عذراً، لم أجد حالياً منتجات متوفرة ومناسبة لطلبك في المخزون.';
+                $lines[] = 'أهلاً بك يا غالي، للأسف ما حصلنا على منتج مطابق لطلبك حالياً في المخزون، وسيتأكد ' . $team_label . ' ويرد عليك في أقرب وقت.';
             }
         }
 

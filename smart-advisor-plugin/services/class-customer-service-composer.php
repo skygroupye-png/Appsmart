@@ -12,6 +12,12 @@ class SA_Customer_Service_Composer {
     public static function is_service_turn( $message, $analysis = [] ) {
         $m = self::normalize( $message );
         if ( $m === '' ) return false;
+        // Never treat customer delivery address sharing ("على هذا العنوان", "الموقع . شارع ...") or external sites ("الموقع الرسمي") as a store-location question.
+        $is_customer_address_or_external = (bool) preg_match( '/(?:علي هذا العنوان|على هذا العنوان|الموقع\s*\.?\s*(?:شارع|حاره|جوار|منطقه|حي|حزيز|شملان|خولان)|الموقع الرسمي|علي اكسبرس|aliexpress)/u', $m );
+        $has_explicit_store_policy = (bool) preg_match( '/(سياسه|سياسة|الاسترجاع|الاستبدال|مواعيد العمل|ساعات العمل|طرق الدفع|عمله|عملة|موقعكم|عنوان المتجر|موقع المتجر|هل لديكم فرع)/u', $m );
+        if ( $is_customer_address_or_external && ! $has_explicit_store_policy ) {
+            return false;
+        }
         // Never intercept explicit product discovery or cart/project operations unless asking a policy/delivery/return/currency question.
         $override_policy = preg_match( '/(سياسه|سياسة|كم يستغرق|مده التوصيل|مدة التوصيل|متي يصل|متى يصل|كيف ارجع|كيف استبدل|هل يوجد توصيل|خارج|رسوم الشحن|يرجع|ترجيع|رجوع|نرجع|ما ناسب|لو ما ناسب|اذا ما ناسب|عمله|عملة|جديد ولا قديم|جديد او قديم|جديد ام قديم|بالقديم|بالجديد|سعر الصرف)/u', $m );
         if ( preg_match( '/(ابحث|رشح|اقترح|اعرض|منتج|منتجات|حذاء|عطر|ساعه|ساعة|ملابس|سله|سلة|اضف|أضف|شراء|اشتري|مشروع|خطه|خطة)/u', $m )
@@ -96,7 +102,9 @@ class SA_Customer_Service_Composer {
             if ( '' !== $store_ctx ) {
                 return $store_ctx;
             }
-            return 'يرجى التواصل مع فريق المتجر لتزويدك بعنوان المتجر والموقع الدقيق.';
+            $store_name = function_exists( 'get_bloginfo' ) ? trim( sanitize_text_field( (string) get_bloginfo( 'name' ) ) ) : '';
+            $team_label = '' !== $store_name ? 'فريق ' . $store_name : 'فريق المتجر';
+            return "أهلاً بك، سيشاركك {$team_label} العنوان والموقع الدقيق فور مراجعة رسالتك.";
         }
         return self::fallback( $config );
     }
@@ -157,9 +165,12 @@ class SA_Customer_Service_Composer {
     }
 
     private static function fallback( $config ) {
-        return ( $config['language'] ?? 'auto' ) === 'en'
-            ? 'I could not retrieve a reliable answer right now. Please contact the store team for confirmation.'
-            : 'تعذر الحصول على إجابة مؤكدة حالياً. يرجى التواصل مع فريق المتجر للتحقق من المعلومة.';
+        if ( ( $config['language'] ?? 'auto' ) === 'en' ) {
+            return 'Thanks for reaching out! Our store team will review your message and get back to you shortly.';
+        }
+        $store_name = function_exists( 'get_bloginfo' ) ? trim( sanitize_text_field( (string) get_bloginfo( 'name' ) ) ) : '';
+        $team_label = '' !== $store_name ? 'فريق ' . $store_name : 'فريق المتجر';
+        return "أهلاً بك، وصلتنا رسالتك وسيتولى {$team_label} مراجعتها والرد عليك بكل سرور في أقرب وقت.";
     }
 
     private static function normalize( $value ) {

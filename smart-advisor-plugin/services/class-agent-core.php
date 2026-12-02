@@ -267,9 +267,9 @@ class SA_Agent_Core {
             ];
         }
 
-        // Short greeting (MSA + Arabic dialects, including compound greetings like "هلا والله صباح النور")
-        $greet_atom = '(?:السلام عليكم ورحمه الله وبركاته|السلام عليكم ورحمه الله|السلام عليكم|وعليكم السلام|مرحبا بكم|مرحبا|اهلا وسهلا|اهلا|اهلين|مراحب|هلا والله|يا هلا|هلا|حيالله|الله يسعدك|صباح الخير|صباح النور|صبحكم الله بالخير|مساء الخير|مساء النور|مساكم الله بالخير|كيف الحال|كيف حالك|شلونك|ازيك|عامل ايه|هاي|سلام|hi|hello)';
-        if ( self::utf8_len( $norm ) <= 50 && preg_match( '/^' . $greet_atom . '(?:\s+' . $greet_atom . ')?$/u', $norm ) ) {
+        // Short greeting (MSA + Arabic dialects, including compound greetings like "هلا والله صباح النور" or "السلام عليكم ورحمه الله وبركاته")
+        $greet_atom = '(?:السلام عليكم ورحمه الله وبركاته|السلام عليكم ورحمه الله|سلام عليكم ورحمه الله وبركاته|سلام عليكم ورحمه الله|السلام عليكم|سلام عليكم|وعليكم السلام|مرحبا بكم|مرحبا|اهلا وسهلا|اهلا|اهلين|مراحب|هلا والله|يا هلا|هلا|حيالله|الله يسعدك|صباح الخير|صباح النور|صبحكم الله بالخير|مساء الخير|مساء النور|مساكم الله بالخير|كيف الحال|كيف حالك|شلونك|ازيك|عامل ايه|الوو+|الوه?|الو|هاي|سلام|hi|hello)';
+        if ( self::utf8_len( $norm ) <= 65 && preg_match( '/^' . $greet_atom . '(?:\s+' . $greet_atom . ')?$/u', $norm ) ) {
             return [
                 'intent'      => self::INTENT_GREETING,
                 'tool'        => self::TOOL_NONE,
@@ -504,7 +504,7 @@ PROMPT;
             'confidence'         => 0.5,
             'engine_used'        => 'local_rules',
             'fallback_triggered' => (bool) $fallback_triggered,
-            'safe_reply'         => 'أهلاً بك! فضلاً اكتب اسم المنتج أو القسم الذي تبحث عنه (أو اكتب *عروض* لمشاهدة التخفيضات الحالية) وسأخدمك فوراً.',
+            'safe_reply'         => 'أهلاً بك! يسعدنا خدمتك 🌸 اكتب لي اسم المنتج أو القسم الذي تبحث عنه (أو اكتب *عروض* لمشاهدة التخفيضات الحالية) وسأساعدك بكل سرور.',
             'source'             => 'local_fallback',
         ];
     }
@@ -714,7 +714,7 @@ PROMPT;
         } elseif ( preg_match( '/(?:مخده|مخدات|وساده|وسائد|مخدا)/u', $norm ) ) {
             $product_type  = 'مخدة';
             $category_hint = 'المخدات';
-        } elseif ( preg_match( '/(?:لحاف|مفرش|بطانيه|شرشف|مفروشات)/u', $norm ) ) {
+        } elseif ( preg_match( '/(?:لحاف|الحاف|اللحاف|مفرش|بطانيه|شرشف|مفروشات)/u', $norm ) ) {
             $product_type  = 'مفروشات';
             $category_hint = 'المفروشات';
         } elseif ( preg_match( '/(?:هديه|هدايا|تقديم هديه|gift)/u', $norm ) ) {
@@ -1032,6 +1032,7 @@ PROMPT;
         );
         $s = function_exists( 'mb_strtolower' ) ? mb_strtolower( $s, 'UTF-8' ) : strtolower( $s );
         $s = preg_replace( '/[؟?!.,،؛:"\'()\[\]{}\/\\\\]+/u', ' ', (string) $s );
+        $s = (string) preg_replace( '/(?:(?<=^)|(?<=\s))(تبيعون|تبيعو|معاكم|عندكم)(?=[\x{0621}-\x{064A}]{4,})/u', '$1 ', $s );
         return trim( preg_replace( '/\s+/u', ' ', (string) $s ) );
     }
 

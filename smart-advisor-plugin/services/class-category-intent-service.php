@@ -311,6 +311,7 @@ class SA_Category_Intent_Service {
             $text
         );
         $text = preg_replace( '/[؟?!.,،؛:"\'()\[\]{}🔗👟😊🌹✨💄🏠👗🛏️⌚👜📱🧴]+/u', ' ', $text );
+        $text = (string) preg_replace( '/(?:(?<=^)|(?<=\s))(تبيعون|تبيعو|معاكم|عندكم)(?=[\x{0621}-\x{064A}]{4,})/u', '$1 ', $text );
         $text = preg_replace( '/\s+/u', ' ', $text );
         return trim( $text );
     }
@@ -343,12 +344,24 @@ class SA_Category_Intent_Service {
             return null;
         }
 
-        // Strip Meta Click-to-WhatsApp Arabic/Spanish/English ad boilerplate before any signal or context extraction.
+        // Strip WhatsApp call log prefix and Meta Click-to-WhatsApp ad boilerplate before any signal or context extraction.
         $cleaned_raw = trim( (string) preg_replace(
-            '/(?:¡?hola!?\s*quiero\s+m[aá]s\s+informaci[oó]n|hello!?\s*i\s*want\s*more\s*info|مرحب[ااً]!?[.,،؛]*\s*(?:هل\s+يمكنني\s+الحصول\s+عل[ىي]\s+مزيد\s+من\s+المعلومات\s+حول\s+هذا[؟?]?)|هل\s+يمكنني\s+الحصول\s+عل[ىي]\s+مزيد\s+من\s+المعلومات\s+حول\s+هذا[؟?]?)/iu',
+            '/(?:🔗?\s*مكالمة\s+(?:فيديو|صوتية)\s+عبر\s+واتساب\s*(?:\|\s*)?(?:https?:\/\/call\.whatsapp\.com\/\S+)?\s*(?:\|\s*)?|¡?hola!?\s*quiero\s+m[aá]s\s+informaci[oó]n|hello!?\s*i\s*want\s*more\s*info|مرحب[ااً]!?[.,،؛]*\s*(?:هل\s+يمكنني\s+الحصول\s+عل[ىي]\s+مزيد\s+من\s+المعلومات\s+حول\s+هذا[؟?]?)|هل\s+يمكنني\s+الحصول\s+عل[ىي]\s+مزيد\s+من\s+المعلومات\s+حول\s+هذا[؟?]?)/iu',
             ' ',
             $raw_message
         ) );
+        // Strip leading greeting prefix ONLY when real shopping/inquiry text follows it (preserve standalone greetings for defer_to_legacy_flow).
+        $without_lead_greet = trim( (string) preg_replace(
+            '/^(?:السلام\s+عليكم(?:\s+ورحمة\s+الله(?:\s+وبركاته)?)?|سلام\s+عليكم(?:\s+ورحمة\s+الله(?:\s+وبركاته)?)?|مرحب[ااً]|أهلاً(?:\s+وسهلاً)?|اهلا(?:\s+وسهلا)?|هلا(?:\s+والله)?|صباح\s+الخير|مساء\s+الخير|ألو+|الوو+|ألوه|متجر\s+أفتح\s+يا\s+سمسم|متجر\s+افتح\s+يا\s+سمسم|يا\s*غالي)[\s,!،؟?\n]+(?=\S)/iu',
+            '',
+            $cleaned_raw
+        ) );
+        if ( '' !== $without_lead_greet && '' !== $cleaned_raw && $without_lead_greet !== $cleaned_raw ) {
+            // Only adopt stripped text if there is substantive content left; otherwise keep greeting intact.
+            if ( self::str_len( self::normalize_ar( $without_lead_greet ) ) >= 2 ) {
+                $cleaned_raw = $without_lead_greet;
+            }
+        }
         $cleaned_raw = trim( (string) preg_replace( '/\s+/u', ' ', $cleaned_raw ) );
         $raw_message = $cleaned_raw;
         $norm = self::normalize_ar( $raw_message );
@@ -744,9 +757,15 @@ class SA_Category_Intent_Service {
             return true;
         }
         // Pure greetings (short greeting without category nouns).
-        $greetings = [ 'صباح الخير', 'صباح النور', 'مساء الخير', 'مساء النور', 'مرحبا', 'اهلا', 'اهلا وسهلا', 'السلام عليكم', 'سلام', 'هاي', 'hello', 'hi', 'كيف الحال', 'كيف حالك', 'شلونك' ];
+        $greetings = [
+            'صباح الخير', 'صباح النور', 'مساء الخير', 'مساء النور', 'مرحبا', 'اهلا', 'اهلا وسهلا',
+            'السلام عليكم ورحمه الله وبركاته', 'السلام عليكم ورحمه الله', 'السلام عليكم',
+            'سلام عليكم ورحمه الله وبركاته', 'سلام عليكم ورحمه الله', 'سلام عليكم',
+            'وعليكم السلام', 'سلام', 'هاي', 'hello', 'hi', 'كيف الحال', 'كيف حالك', 'شلونك',
+            'الو', 'الوو', 'الووو', 'الوه',
+        ];
         $len = function_exists( 'mb_strlen' ) ? mb_strlen( $norm, 'UTF-8' ) : strlen( $norm );
-        if ( $len <= 40 ) {
+        if ( $len <= 65 ) {
             foreach ( $greetings as $g ) {
                 if ( $norm === self::normalize_ar( $g ) ) {
                     return true;
@@ -1459,10 +1478,13 @@ class SA_Category_Intent_Service {
         $next_ctx = $ctx;
         $next_ctx['last_intent'] = $intent;
 
+        $store_name = function_exists( 'get_bloginfo' ) ? trim( sanitize_text_field( (string) get_bloginfo( 'name' ) ) ) : '';
+        $team_label = '' !== $store_name ? 'فريق ' . $store_name : 'فريق المتجر';
+
         if ( ! empty( $available ) ) {
-            $reply = 'عذراً، لم أجد تصنيفاً مطابقاً لطلبك في المتجر حالياً. هل تقصد أحد الأقسام المتوفرة مثل: ' . implode( '، ', $available ) . ' أم تبحث عن مواصفات أخرى؟';
+            $reply = 'أهلاً بك! يسعدني مساعدتك 🌸 لم يتبين لي قسم مطابق تماماً لطلبك، لكن يمكنك تصفح أقسامنا المتوفرة مثل: ' . implode( '، ', $available ) . " — أو أخبرني باسم المنتج مباشرة وسيسعد {$team_label} بخدمتك.";
         } else {
-            $reply = 'عذراً، لم أجد تصنيفاً مطابقاً لطلبك في المتجر حالياً. هل يمكنك توضيح نوع المنتج الذي تبحث عنه؟';
+            $reply = "أهلاً بك! لم يتضح لي اسم المنتج أو القسم المطلوب تماماً، يمكنك كتابته بشكل أوضح وسيتابع معك {$team_label} إذا احتجت أي مساعدة.";
         }
 
         $res = self::make_result( $intent, $reply, $next_ctx, false );
@@ -2266,7 +2288,7 @@ class SA_Category_Intent_Service {
             'في', 'من', 'علي', 'على', 'عن', 'و', 'ال', 'مع', 'ل', 'ام', 'او', 'ولا', 'هل', 'لي', 'لك', 'كم', 'بكم', 'بكام',
             'اشتي', 'ابغي', 'ابغى', 'ابي', 'بدي', 'اريد', 'عايز', 'عاوز', 'ودي', 'ابحث', 'عندكم', 'لديكم', 'معكم', 'لكم',
             'يوجد', 'متوفر', 'متوفرة', 'متوفره', 'متاح', 'متاحة', 'متاحه', 'موجود', 'موجوده', 'موجودة',
-            'تبيعون', 'ارسل', 'اعطني', 'عطني', 'ابعت', 'ابعث', 'هات', 'وين', 'فين', 'شوف',
+            'تبيعون', 'تبيعو', 'ارسل', 'اعطني', 'عطني', 'ابعت', 'ابعث', 'هات', 'وين', 'فين', 'شوف',
             'اشتري', 'شراء', 'ارغب', 'ممكن', 'لو', 'سمحت', 'سمحتم', 'فضلك', 'بليز', 'متجر', 'بالمتجر',
             'محل', 'حاليا', 'يا', 'اخي', 'اختي', 'بس', 'فقط', 'طيب', 'اذا', 'تكرمت', 'ما', 'لا',
             'اسم', 'منتج', 'منتجات', 'نوع', 'موديل', 'ماركه', 'ماركة', 'رابط', 'لينك', 'تصنيف', 'قسم', 'فئه',
@@ -2276,6 +2298,9 @@ class SA_Category_Intent_Service {
             'صوره', 'صور', 'صوؤ', 'صوور', 'بالطبيعه', 'طبيعه', 'حقيقه', 'فعليه', 'فيديو',
             'مرحبا', 'يمكنني', 'الحصول', 'حصول', 'مزيد', 'معلومات', 'حول', 'موقعكم',
             'نفس', 'مثل', 'مقارب', 'مقاربه', 'قريب', 'قريبه', 'مشابه', 'مشابهه',
+            'غالي', 'ياغالي', 'تسطيع', 'تستطيع', 'الان', 'الرد', 'يمك', 'يمكن', 'احصل', 'زال',
+            'وش', 'ايش', 'شنو', 'منتضر', 'منتظر', 'ردك', 'سمسم', 'افتح', 'سابر', 'اوكيه', 'اوكي',
+            'السلام', 'سلام', 'عليكم', 'ورحمه', 'الله', 'وبركاته', 'الو', 'الوو', 'الوه', 'هيه',
             'عمله', 'عملة', 'جديد', 'قديم', 'يرجع', 'رجوع', 'نرجع', 'ترجيع', 'استرجاع', 'استبدال', 'ناسب', 'طلب', 'الطلب',
             'hola', 'quiero', 'mas', 'informacion', 'info', 'more', 'hello', 'photo', 'picture',
         ];
@@ -2423,7 +2448,7 @@ class SA_Category_Intent_Service {
 
         // Preserve readable requested product label for customer-facing reply
         $display = trim( (string) $raw_message );
-        $display = preg_replace( '/^(?:و\s*)?(?:اشتي|أبغى|ابغى|أبي|ابي|أريد|اريد|عايز|أبحث عن|ابحث عن|هل عندكم|عندكم|هل يوجد|يوجد|هل يتوفر|متوفر عندكم|متوفر|تبيعون|أرسل لي|ارسل لي|أرسل|ارسل|أعطني|عطني|ممكن|لو سمحت)\s+/iu', '', $display );
+        $display = preg_replace( '/^(?:و\s*)?(?:اشتي|أبغى|ابغى|أبي|ابي|أريد|اريد|عايز|أبحث عن|ابحث عن|هل عندكم|عندكم|معاكم|هل يوجد|يوجد|هل يتوفر|متوفر عندكم|متوفر|تبيعون|تبيعو|أرسل لي|ارسل لي|أرسل|ارسل|أعطني|عطني|ممكن|لو سمحت)\s+/iu', '', $display );
         $display = preg_replace( '/^(?:اسم\s+منتج|منتج)\s+/iu', '', trim( (string) $display ) );
         $display = trim( (string) preg_replace( '/[؟?!.,،؛]+$/u', '', trim( (string) $display ) ) );
         if ( '' === $display ) {
@@ -2801,10 +2826,15 @@ class SA_Category_Intent_Service {
             ? (string) $oob_product['name']
             : $requested_name;
 
+        $store_name = function_exists( 'get_bloginfo' ) ? trim( sanitize_text_field( (string) get_bloginfo( 'name' ) ) ) : '';
+        $team_label = '' !== $store_name ? 'فريق ' . $store_name : 'فريق المتجر';
+
         if ( 'out_of_stock' === $availability ) {
-            $headline = 'المنتج «' . $display_requested . '» موجود في متجرنا، لكنه غير متوفر حالياً (نفد من المخزون).';
+            $headline = 'نعتذر منك، منتج «' . $display_requested . '» نفد من المخزون وغير متوفر حالياً في المتجر.';
+        } elseif ( '' === $cat_url && empty( $alternatives ) ) {
+            $headline = 'أهلاً بك، بحثنا عن «' . $requested_name . "» وهو غير متوفر حالياً في قوائمنا الإلكترونية. سيتحقق {$team_label} من توفره ويرد عليك في أقرب وقت.";
         } else {
-            $headline = 'عذراً، المنتج «' . $requested_name . '» غير موجود في متجرنا وغير متوفر حالياً.';
+            $headline = 'أهلاً بك، بحثنا عن «' . $requested_name . '» وهو غير متوفر حالياً لدينا' . ( ! empty( $alternatives ) ? '، لكن يسعدنا ترشيح خيارات قريبة قد تعجبك:' : '.' );
         }
 
         $lines = [ $headline ];
@@ -2826,7 +2856,7 @@ class SA_Category_Intent_Service {
             }
             $lines[] = 'يمكنك طلب: «أرخص واحد» أو «الأعلى تقييماً» أو «الأكثر مبيعاً» أو «وريني المشابه».';
         } elseif ( '' !== $cat_url ) {
-            $lines[] = 'لا توجد بدائل متوفرة في هذا التصنيف حالياً، ويمكنك متابعة جديد القسم عبر الرابط أعلاه.';
+            $lines[] = "لا توجد بدائل متوفرة في هذا التصنيف حالياً، ويمكنك متابعة جديد القسم عبر الرابط أعلاه أو انتظار تأكيد {$team_label}.";
         }
 
         $reply = implode( "\n\n", $lines );
@@ -3113,10 +3143,10 @@ class SA_Category_Intent_Service {
     }
 
     private static function extract_unknown_shopping_candidate( $norm ) {
-        if ( preg_match( '/^(?:و\s*)?(?:اشتي|ابغى|ابي|اريد|ابحث عن|عندكم|هل يوجد|تبيعون|متوفر عندكم|ارسل لي|ارسل)\s+(.+)$/iu', $norm, $m ) ) {
+        if ( preg_match( '/^(?:و\s*)?(?:اشتي|ابغى|ابي|اريد|ابحث عن|عندكم|معاكم|هل يوجد|تبيعون|تبيعو|متوفر عندكم|ارسل لي|ارسل)\s+(.+)$/iu', $norm, $m ) ) {
             $cand = trim( $m[1] );
-            // Ignore account/greeting/service/deictic/generic words.
-            if ( preg_match( '/^(?:تسجيل|اربط|حساب|دخول|موظف|المزيد|مساعده|نفس\s+(?:هذا|هذه|هذي)|مثل\s+(?:هذا|هذه|هذي)|منتجات(?:\s+(?:مقاربه|قريبه|مشابهه))?)$/iu', $cand ) ) {
+            // Ignore account/greeting/service/deictic/chatter/generic words.
+            if ( preg_match( '/^(?:تسجيل|اربط|حساب|دخول|موظف|المزيد|مساعده|نفس\s+(?:هذا|هذه|هذي)|مثل\s+(?:هذا|هذه|هذي)|منتجات(?:\s+(?:مقاربه|قريبه|مشابهه))?|ما\s+زال\s+متوفر|من\s+فين\s+.*|لا\s+تسطيع.*|لا\s+تستطيع.*|يا\s*غالي|غالي)$/iu', $cand ) ) {
                 return null;
             }
             return self::str_len( $cand ) >= 2 ? $cand : null;
