@@ -161,6 +161,7 @@ class SA_Category_Intent_Service {
             'shown_product_ids'    => [],
             'last_product_ids'     => [],
             'candidate_product_ids'=> [],
+            'last_need_profile'    => null,
             'requested_product'    => null,
             'requested_product_id' => null,
             'product_found'        => null,
@@ -247,6 +248,47 @@ class SA_Category_Intent_Service {
                 }
                 $out[ $lk ] = $clean_ids;
             }
+        }
+        if ( is_array( $ctx['last_need_profile'] ?? null ) ) {
+            $np = $ctx['last_need_profile'];
+            $clean_np = [
+                'intent_type'     => isset( $np['intent_type'] ) && is_scalar( $np['intent_type'] ) ? trim( (string) $np['intent_type'] ) : 'product_search',
+                'product_name'    => isset( $np['product_name'] ) && is_scalar( $np['product_name'] ) ? trim( (string) $np['product_name'] ) : '',
+                'product_type'    => isset( $np['product_type'] ) && is_scalar( $np['product_type'] ) ? trim( (string) $np['product_type'] ) : '',
+                'purpose'         => isset( $np['purpose'] ) && is_scalar( $np['purpose'] ) ? trim( (string) $np['purpose'] ) : '',
+                'budget_max'      => ( isset( $np['budget_max'] ) && is_numeric( $np['budget_max'] ) && (float) $np['budget_max'] > 0 ) ? (float) $np['budget_max'] : null,
+                'sort_by'         => isset( $np['sort_by'] ) && is_scalar( $np['sort_by'] ) ? trim( (string) $np['sort_by'] ) : 'relevance',
+                'category_hint'   => isset( $np['category_hint'] ) && is_scalar( $np['category_hint'] ) ? trim( (string) $np['category_hint'] ) : '',
+                'search_keywords' => isset( $np['search_keywords'] ) && is_scalar( $np['search_keywords'] ) ? trim( (string) $np['search_keywords'] ) : '',
+                'raw_message'     => isset( $np['raw_message'] ) && is_scalar( $np['raw_message'] ) ? trim( (string) $np['raw_message'] ) : '',
+                'is_vague_need'   => ! empty( $np['is_vague_need'] ),
+                'clarifying_question' => isset( $np['clarifying_question'] ) && is_scalar( $np['clarifying_question'] ) ? trim( (string) $np['clarifying_question'] ) : '',
+                'specs'           => [],
+                'suitability_rules' => [],
+            ];
+            if ( is_array( $np['specs'] ?? null ) ) {
+                foreach ( $np['specs'] as $sk => $sv ) {
+                    if ( is_string( $sk ) ) {
+                        if ( is_array( $sv ) ) {
+                            $clean_np['specs'][ $sk ] = array_values( array_filter( array_map( 'strval', $sv ) ) );
+                        } elseif ( is_scalar( $sv ) ) {
+                            $clean_np['specs'][ $sk ] = is_bool( $sv ) ? $sv : trim( (string) $sv );
+                        }
+                    }
+                }
+            }
+            if ( is_array( $np['suitability_rules'] ?? null ) ) {
+                foreach ( $np['suitability_rules'] as $rk => $rv ) {
+                    if ( is_string( $rk ) ) {
+                        if ( is_array( $rv ) ) {
+                            $clean_np['suitability_rules'][ $rk ] = array_values( array_filter( array_map( 'strval', $rv ) ) );
+                        } elseif ( is_scalar( $rv ) ) {
+                            $clean_np['suitability_rules'][ $rk ] = is_bool( $rv ) ? $rv : trim( (string) $rv );
+                        }
+                    }
+                }
+            }
+            $out['last_need_profile'] = $clean_np;
         }
         return $out;
     }
@@ -386,6 +428,30 @@ class SA_Category_Intent_Service {
         // 4.8) Ambiguous competing sub-categories -> ask 1 clarifying question using real store options only
         if ( 'ambiguous' === ( $extracted['resolution_status'] ?? '' ) && count( $extracted['candidates'] ?? [] ) >= 2 ) {
             return self::build_ambiguous_category_result( $extracted['candidates'], $ctx );
+        }
+
+        // 4.9) Intent-First Hybrid Search Layer (SA_Agent_Core::analyze_need + SA_Unified_Product_Search)
+        self::ensure_agent_core_loaded();
+        self::ensure_unified_search_loaded();
+        if ( class_exists( 'SA_Agent_Core' ) && class_exists( 'SA_Unified_Product_Search' ) ) {
+            $need_profile = SA_Agent_Core::analyze_need( [
+                'message'        => $raw_message,
+                'active_context' => $ctx,
+            ] );
+            if ( SA_Unified_Product_Search::should_handle_turn( $need_profile, $extracted, $ctx ) ) {
+                $pre_spec = self::extract_specific_product_request( $raw_message, $norm, $extracted );
+                $is_bare_specific = ! empty( $pre_spec['tokens'] )
+                    && '' === (string) ( $need_profile['purpose'] ?? '' )
+                    && empty( $need_profile['is_vague_need'] )
+                    && 'recommendation' !== (string) ( $need_profile['intent_type'] ?? '' )
+                    && null === ( $need_profile['budget_max'] ?? null );
+                if ( ! $is_bare_specific ) {
+                    $unified_res = SA_Unified_Product_Search::search( $need_profile, $ctx, $config );
+                    if ( is_array( $unified_res ) && ! empty( $unified_res['handled'] ) ) {
+                        return $unified_res;
+                    }
+                }
+            }
         }
 
         // 5) Category mentioned in message -> distinguish SPECIFIC_PRODUCT vs PRODUCT_SEARCH vs CATEGORY_BROWSE (supporting parent -> sub-category narrowing).
@@ -1501,6 +1567,13 @@ class SA_Category_Intent_Service {
                 false,
                 []
             );
+        }
+
+        if ( ! empty( $ctx['last_need_profile'] ) ) {
+            self::ensure_unified_search_loaded();
+            if ( class_exists( 'SA_Unified_Product_Search' ) ) {
+                return SA_Unified_Product_Search::continue_more( $ctx, $config );
+            }
         }
 
         if ( ! class_exists( 'Service_Smart_Search' ) ) {
@@ -2927,7 +3000,7 @@ class SA_Category_Intent_Service {
         return self::make_result( self::INTENT_PRODUCT_FILTER, $reply, $next_ctx, true, $listed, $extra );
     }
 
-    private static function format_category_card( $term, $ctx ) {
+    private static function format_category_card( $term, $ctx, array $opts = [] ) {
         $url = (string) ( $ctx['category_url'] ?? ( is_array( $term ) ? ( $term['url'] ?? '' ) : '' ) );
         $title = (string) ( $ctx['category_name'] ?? ( is_array( $term ) ? ( $term['name'] ?? '' ) : '' ) );
         if ( '' === $url || '' === $title ) {
@@ -2973,7 +3046,10 @@ class SA_Category_Intent_Service {
             }
         }
 
+        $cta_label = ! empty( $opts['cta_label'] ) ? (string) $opts['cta_label'] : 'عرض التصنيف';
+
         return [
+            'type'          => 'category_card',
             'id'            => $cat_id,
             'category_id'   => $cat_id,
             'title'         => $title,
@@ -2982,7 +3058,7 @@ class SA_Category_Intent_Service {
             'url'           => $url,
             'image'         => $image,
             'product_count' => $prod_count,
-            'cta_label'     => 'عرض التصنيف',
+            'cta_label'     => $cta_label,
         ];
     }
 
@@ -2997,6 +3073,24 @@ class SA_Category_Intent_Service {
     private static function ensure_tree_resolver_loaded() {
         if ( ! class_exists( 'SA_Taxonomy_Tree_Resolver' ) ) {
             $path = __DIR__ . '/class-taxonomy-tree-resolver.php';
+            if ( is_readable( $path ) ) {
+                require_once $path;
+            }
+        }
+    }
+
+    private static function ensure_agent_core_loaded() {
+        if ( ! class_exists( 'SA_Agent_Core' ) ) {
+            $path = __DIR__ . '/class-agent-core.php';
+            if ( is_readable( $path ) ) {
+                require_once $path;
+            }
+        }
+    }
+
+    private static function ensure_unified_search_loaded() {
+        if ( ! class_exists( 'SA_Unified_Product_Search' ) ) {
+            $path = __DIR__ . '/class-unified-product-search.php';
             if ( is_readable( $path ) ) {
                 require_once $path;
             }

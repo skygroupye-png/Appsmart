@@ -16,6 +16,9 @@ class SA_Agent_Core {
     const INTENT_PENDING_CONFIRM  = 'pending_confirm';
     const INTENT_PENDING_REJECT   = 'pending_reject';
     const INTENT_PRODUCT_SEARCH   = 'product_search';
+    const INTENT_RECOMMENDATION   = 'recommendation';
+    const INTENT_CATEGORY_BROWSE  = 'category_browse';
+    const INTENT_MORE_PRODUCTS    = 'more_products';
     const INTENT_COMPARE_PRODUCTS = 'compare_products';
     const INTENT_OFFERS           = 'offers';
     const INTENT_CUSTOMER_SERVICE = 'customer_service';
@@ -40,6 +43,9 @@ class SA_Agent_Core {
             self::INTENT_PENDING_CONFIRM,
             self::INTENT_PENDING_REJECT,
             self::INTENT_PRODUCT_SEARCH,
+            self::INTENT_RECOMMENDATION,
+            self::INTENT_CATEGORY_BROWSE,
+            self::INTENT_MORE_PRODUCTS,
             self::INTENT_COMPARE_PRODUCTS,
             self::INTENT_OFFERS,
             self::INTENT_CUSTOMER_SERVICE,
@@ -105,10 +111,18 @@ class SA_Agent_Core {
             }
         }
 
+        $need_profile = self::analyze_need( [
+            'message'            => $message,
+            'active_context'     => $active_ctx,
+            'known_context'      => $known_ctx,
+            'conversation_state' => $conv_state,
+        ] );
+
         // 2) Deterministic Fast-Path Rules (zero latency & zero token cost for clear intents)
         $deterministic = self::detect_deterministic_intent( $message, $active_ctx, $known_ctx, $conv_state, $is_group );
         if ( is_array( $deterministic ) ) {
-            $deterministic['trace_id'] = $trace_id;
+            $deterministic['trace_id']     = $trace_id;
+            $deterministic['need_profile'] = $need_profile;
             return self::finalize_plan( $deterministic, $start_ms );
         }
 
@@ -122,7 +136,7 @@ class SA_Agent_Core {
             if ( is_string( $raw ) && ! is_wp_error( $raw ) ) {
                 $parsed = self::parse_json_response( $raw );
                 if ( is_array( $parsed ) ) {
-                    $validated = self::validate_llm_plan( $parsed, $message, $gem_trace, $trace_id, $is_group );
+                    $validated = self::validate_llm_plan( $parsed, $message, $gem_trace, $trace_id, $is_group, $need_profile );
                     if ( is_array( $validated ) ) {
                         return self::finalize_plan( $validated, $start_ms );
                     }
@@ -130,12 +144,12 @@ class SA_Agent_Core {
             }
 
             // LLM failed / circuit open / malformed JSON -> Seamless local fallback
-            $fb = self::local_classify_fallback( $message, $active_ctx, $known_ctx, true, $trace_id );
+            $fb = self::local_classify_fallback( $message, $active_ctx, $known_ctx, true, $trace_id, $need_profile );
             return self::finalize_plan( $fb, $start_ms );
         }
 
         // 4) Local-only fallback when LLM router disabled
-        $local = self::local_classify_fallback( $message, $active_ctx, $known_ctx, false, $trace_id );
+        $local = self::local_classify_fallback( $message, $active_ctx, $known_ctx, false, $trace_id, $need_profile );
         return self::finalize_plan( $local, $start_ms );
     }
 
@@ -342,7 +356,7 @@ PROMPT;
     /**
      * Validate and sanitize structured JSON output from Core_Gemini.
      */
-    private static function validate_llm_plan( array $parsed, $original_message, array $gem_trace, $trace_id, $is_group ) {
+    private static function validate_llm_plan( array $parsed, $original_message, array $gem_trace, $trace_id, $is_group, array $need_profile = [] ) {
         $intent = sanitize_key( (string) ( $parsed['intent'] ?? '' ) );
         $tool   = sanitize_key( (string) ( $parsed['tool'] ?? '' ) );
 
@@ -356,14 +370,15 @@ PROMPT;
             || in_array( $tool, [ self::TOOL_CART, self::TOOL_ORDER ], true );
 
         $attrs_raw  = is_array( $parsed['attributes'] ?? null ) ? $parsed['attributes'] : [];
+        $need_specs = is_array( $need_profile['specs'] ?? null ) ? $need_profile['specs'] : [];
         $attributes = [
-            'brand'      => sanitize_text_field( (string) ( $attrs_raw['brand'] ?? '' ) ),
-            'color'      => sanitize_text_field( (string) ( $attrs_raw['color'] ?? '' ) ),
-            'size'       => sanitize_text_field( (string) ( $attrs_raw['size'] ?? '' ) ),
-            'gender'     => sanitize_text_field( (string) ( $attrs_raw['gender'] ?? '' ) ),
+            'brand'      => sanitize_text_field( (string) ( $attrs_raw['brand'] ?? $need_specs['brand'] ?? '' ) ),
+            'color'      => sanitize_text_field( (string) ( $attrs_raw['color'] ?? $need_specs['color'] ?? '' ) ),
+            'size'       => sanitize_text_field( (string) ( $attrs_raw['size'] ?? $need_specs['size'] ?? '' ) ),
+            'gender'     => sanitize_text_field( (string) ( $attrs_raw['gender'] ?? $need_specs['gender'] ?? '' ) ),
             'budget_max' => ( isset( $attrs_raw['budget_max'] ) && is_numeric( $attrs_raw['budget_max'] ) && (float) $attrs_raw['budget_max'] > 0 )
                 ? (float) $attrs_raw['budget_max']
-                : null,
+                : ( $need_profile['budget_max'] ?? null ),
         ];
 
         $safe_reply = self::sanitize_safe_reply( (string) ( $parsed['safe_reply'] ?? '' ) );
@@ -375,13 +390,31 @@ PROMPT;
             ? max( 0.0, min( 1.0, (float) $parsed['confidence'] ) )
             : 0.8;
 
+        // Merge LLM hints with deterministic safety need profile (suitability guards are never relaxed by LLM).
+        if ( empty( $need_profile ) ) {
+            $need_profile = self::analyze_need( [ 'message' => $original_message ] );
+        }
+        $llm_hint = sanitize_text_field( (string) ( $parsed['category_hint'] ?? '' ) );
+        if ( '' !== $llm_hint && empty( $need_profile['category_hint'] ) ) {
+            $need_profile['category_hint'] = $llm_hint;
+        }
+        foreach ( [ 'brand', 'color', 'size', 'gender' ] as $sk ) {
+            if ( '' !== $attributes[ $sk ] && empty( $need_profile['specs'][ $sk ] ) ) {
+                $need_profile['specs'][ $sk ] = $attributes[ $sk ];
+            }
+        }
+        if ( null !== $attributes['budget_max'] && null === ( $need_profile['budget_max'] ?? null ) ) {
+            $need_profile['budget_max'] = $attributes['budget_max'];
+        }
+
         return [
             'trace_id'           => $trace_id,
             'intent'             => $intent,
             'tool'               => $tool,
             'search_query'       => sanitize_text_field( (string) ( $parsed['search_query'] ?? $original_message ) ),
-            'category_hint'      => sanitize_text_field( (string) ( $parsed['category_hint'] ?? '' ) ),
+            'category_hint'      => $llm_hint ?: (string) ( $need_profile['category_hint'] ?? '' ),
             'attributes'         => $attributes,
+            'need_profile'       => $need_profile,
             'requires_approval'  => $requires_approval,
             'confidence'         => $confidence,
             'engine_used'        => (string) ( $gem_trace['engine'] ?? 'Core_Gemini' ),
@@ -394,32 +427,64 @@ PROMPT;
     /**
      * Local deterministic fallback classifier when Core_Gemini is unavailable or returns invalid JSON.
      */
-    public static function local_classify_fallback( $message, array $active_ctx = [], array $known_ctx = [], $fallback_triggered = true, $trace_id = '' ) {
+    public static function local_classify_fallback( $message, array $active_ctx = [], array $known_ctx = [], $fallback_triggered = true, $trace_id = '', array $need_profile = [] ) {
         $norm       = self::normalize_ar( $message );
-        $budget_max = self::extract_budget_max( $message );
-        $keywords   = self::extract_search_keywords( $message );
+        $need       = ! empty( $need_profile ) ? $need_profile : self::analyze_need( [
+            'message'        => $message,
+            'active_context' => $active_ctx,
+            'known_context'  => $known_ctx,
+        ] );
+        $budget_max = $need['budget_max'];
+        $keywords   = '' !== (string) ( $need['search_keywords'] ?? '' )
+            ? (string) $need['search_keywords']
+            : self::extract_search_keywords( $message );
 
         $has_search_signal = (bool) preg_match(
-            '/(?:ابحث|بحث|عندكم|لديكم|متوفر|يوجد|تبيعون|بكم|بكام|كم سعر|سعره|سعر|اريد|ابغي|ابغى|ابي|اشتي|بدي|عايز|عاوز|ودي|احتاج|افضل|رشح|اقترح|مواصفات|مقاس|لون|ماركه|موديل|بديل|منتج|منتجات|شيء|شي|حاجه|غرض|اغراض|يرتب|ترتيب|ينظم|تنظيم|منظم|تخزين|مطبخ|هدايا|هديه|ساعه|حذاء|عطر|مفروشات|ملابس|شنطه|حقيبه|سماعه|كريم|بشره|شعر)/u',
+            '/(?:ابحث|بحث|عندكم|لديكم|متوفر|يوجد|تبيعون|بكم|بكام|كم سعر|سعره|سعر|اريد|ابغي|ابغى|ابي|اشتي|بدي|عايز|عاوز|ودي|احتاج|افضل|رشح|اقترح|تنصحني|تنصحوني|انصحني|ينصح|توصي|توصيه|مناسب|مناسبه|مواصفات|مقاس|لون|ماركه|موديل|بديل|منتج|منتجات|شيء|شي|حاجه|غرض|اغراض|يرتب|ترتيب|ينظم|تنظيم|منظم|تخزين|مطبخ|هدايا|هديه|ساعه|حذاء|صندل|شبشب|كوتشي|عطر|مفروشات|ملابس|شنطه|حقيبه|سماعه|كريم|بشره|بشرتي|دهنيه|جافه|حبوب|بثور|غسول|سيروم|مرطب|واقي|شعر)/u',
             $norm
         );
 
-        // Price inquiry or explicit budget paired with at least one content word also signals product search
-        if ( ! $has_search_signal && null !== $budget_max && '' !== $keywords ) {
+        if ( ! empty( $need['is_more_request'] ) ) {
+            return [
+                'trace_id'           => $trace_id ?: self::generate_trace_id(),
+                'intent'             => self::INTENT_PRODUCT_SEARCH,
+                'tool'               => self::TOOL_SMART_SEARCH,
+                'search_query'       => (string) ( $active_ctx['product_type'] ?? $known_ctx['type'] ?? $keywords ),
+                'category_hint'      => sanitize_text_field( (string) ( $active_ctx['category_name'] ?? $active_ctx['product_type'] ?? $known_ctx['type'] ?? '' ) ),
+                'attributes'         => [ 'budget_max' => $active_ctx['filters']['budget_max'] ?? $budget_max ],
+                'need_profile'       => $need,
+                'requires_approval'  => false,
+                'confidence'         => 0.9,
+                'engine_used'        => 'local_rules',
+                'fallback_triggered' => (bool) $fallback_triggered,
+                'safe_reply'         => '',
+                'source'             => 'local_fallback',
+            ];
+        }
+
+        // Price inquiry, dialect need, or explicit budget paired with at least one content word signals search
+        if ( ! $has_search_signal && ( null !== $budget_max || ! empty( $need['purpose'] ) || ! empty( $need['is_vague_need'] ) ) && ( '' !== $keywords || '' !== (string) $need['category_hint'] ) ) {
             $has_search_signal = true;
         }
 
         if ( $has_search_signal || ! empty( $active_ctx['product_type'] ) || ! empty( $known_ctx['type'] ) ) {
             $search_query = '' !== $keywords ? $keywords : sanitize_text_field( $message );
+            $attrs_out    = [ 'budget_max' => $budget_max ];
+            foreach ( [ 'gender', 'style', 'color', 'size', 'brand' ] as $sk ) {
+                if ( ! empty( $need['specs'][ $sk ] ) ) {
+                    $attrs_out[ $sk ] = $need['specs'][ $sk ];
+                }
+            }
             return [
                 'trace_id'           => $trace_id ?: self::generate_trace_id(),
                 'intent'             => self::INTENT_PRODUCT_SEARCH,
                 'tool'               => self::TOOL_SMART_SEARCH,
                 'search_query'       => $search_query,
-                'category_hint'      => sanitize_text_field( (string) ( $active_ctx['product_type'] ?? $known_ctx['type'] ?? '' ) ),
-                'attributes'         => [ 'budget_max' => $budget_max ],
+                'category_hint'      => sanitize_text_field( (string) ( $need['category_hint'] ?: ( $active_ctx['product_type'] ?? $known_ctx['type'] ?? '' ) ) ),
+                'attributes'         => $attrs_out,
+                'need_profile'       => $need,
                 'requires_approval'  => false,
-                'confidence'         => null !== $budget_max ? 0.85 : 0.75,
+                'confidence'         => null !== $budget_max ? 0.88 : ( '' !== (string) $need['purpose'] ? 0.86 : 0.78 ),
                 'engine_used'        => 'local_rules',
                 'fallback_triggered' => (bool) $fallback_triggered,
                 'safe_reply'         => '',
@@ -434,12 +499,310 @@ PROMPT;
             'search_query'       => '',
             'category_hint'      => '',
             'attributes'         => [],
+            'need_profile'       => $need,
             'requires_approval'  => false,
             'confidence'         => 0.5,
             'engine_used'        => 'local_rules',
             'fallback_triggered' => (bool) $fallback_triggered,
             'safe_reply'         => 'أهلاً بك! فضلاً اكتب اسم المنتج أو القسم الذي تبحث عنه (أو اكتب *عروض* لمشاهدة التخفيضات الحالية) وسأخدمك فوراً.',
             'source'             => 'local_fallback',
+        ];
+    }
+
+    /**
+     * Intent-First Need & Constraint Analyzer (SA_Agent_Core).
+     * Extracts structured intent, product type, purpose/use-case, specs, budget,
+     * Arabic/Yemeni dialects, suitability guardrails, and clarifying questions
+     * BEFORE running catalog keyword/semantic queries.
+     *
+     * @param array $input
+     * @return array
+     */
+    public static function analyze_need( array $input ) {
+        $raw_message = trim( (string) ( $input['message'] ?? '' ) );
+        $active_ctx  = is_array( $input['active_context'] ?? null ) ? $input['active_context'] : [];
+        $known_ctx   = is_array( $input['known_context'] ?? null ) ? $input['known_context'] : [];
+        $norm        = self::normalize_ar( $raw_message );
+
+        $budget_max      = self::extract_budget_max( $raw_message );
+        $search_keywords = self::extract_search_keywords( $raw_message );
+
+        // 1) Dialect signals (especially Yemeni, Gulf, Egyptian, Levantine)
+        $dialect_signals = [];
+        $dialect_lexicon = [
+            'اشتي'           => 'أريد',
+            'ابغى'           => 'أريد',
+            'ابغي'           => 'أريد',
+            'ابي'            => 'أريد',
+            'عايز'           => 'أريد',
+            'عاوز'           => 'أريد',
+            'بدي'            => 'أريد',
+            'ودي'            => 'أريد',
+            'بحدود'          => 'الحد الأقصى للميزانية',
+            'رخيص'           => 'سعر منخفض / اقتصادي',
+            'للاستخدام اليومي' => 'استخدام يومي عملي',
+        ];
+        foreach ( $dialect_lexicon as $d_term => $meaning ) {
+            $dn = self::normalize_ar( $d_term );
+            if ( '' !== $dn && false !== strpos( $norm, $dn ) ) {
+                $dialect_signals[ $d_term ] = $meaning;
+            }
+        }
+
+        // 2) Continue / More products request
+        $is_more_request = (bool) preg_match( '/(?:ارسل المزيد|اعرض المزيد|عرض المزيد|المزيد من|مزيد من|^المزيد$|منتجات اخرى|منتجات اضافيه|خيارات اخرى|خيارات ثانيه|^غيرها$|^غيرهم$|بدائل اخرى|هات غيرها|وريني غيرها|show more|more products)/iu', $norm );
+
+        // 3) Extract gender, specs, skin profile, daily use, sort preference
+        $gender = '';
+        if ( preg_match( '/(?:^|\s)(?:ال)?(?:رجالي|رجاليه|رجال|للرجال|شبابي|ولادي|mens?)(?:\s|$)/u', $norm ) ) {
+            $gender = 'رجالي';
+        } elseif ( preg_match( '/(?:^|\s)(?:ال)?(?:نسائي|نسائيه|نساء|للنساء|حريمي|بناتي|سيدات|womens?|ladies)(?:\s|$)/u', $norm ) ) {
+            $gender = 'نسائي';
+        } elseif ( preg_match( '/(?:^|\s)(?:ال)?(?:اطفال|اطفالي|للاطفال|طفل|طفله|بيبي|kids|children)(?:\s|$)/u', $norm ) ) {
+            $gender = 'أطفال';
+        }
+
+        $style = '';
+        $style_map = [
+            'رياضي'     => '/(?:رياضي|رياضيه|سبورت|جري|مشي|sport|running)/u',
+            'رسمي'      => '/(?:رسمي|رسميه|كلاسيك|سهره|formal|classic)/u',
+            'يومي'      => '/(?:للاستخدام اليومي|استخدام يومي|يومي|يوميه|عملي|عمليه|كاجول|كاجوال|casual|daily)/u',
+            'طبي'       => '/(?:طبي|طبيه|مريح|مريحه|ميموري|تقويمي|orthopedic|comfort)/u',
+            'فندقي'     => '/(?:فندقي|فندقيه|فاخر|hotel)/u',
+            'قطن'       => '/(?:قطن|قطني|قطنيه|cotton)/u',
+        ];
+        foreach ( $style_map as $canon => $rx ) {
+            if ( preg_match( $rx, $norm ) ) {
+                $style = $canon;
+                break;
+            }
+        }
+
+        $color = '';
+        $color_map = [
+            'أسود'  => '/(?:^|\s)(?:اسود|سوداء|black)(?:\s|$)/u',
+            'أبيض'  => '/(?:^|\s)(?:ابيض|بيضاء|white)(?:\s|$)/u',
+            'بني'   => '/(?:^|\s)(?:بني|بنيه|عسلي|جملي|brown|tan)(?:\s|$)/u',
+            'أزرق'  => '/(?:^|\s)(?:ازرق|زرقاء|كحلي|سماوي|blue|navy)(?:\s|$)/u',
+            'أحمر'  => '/(?:^|\s)(?:احمر|حمراء|عنابي|red)(?:\s|$)/u',
+            'أخضر'  => '/(?:^|\s)(?:اخضر|خضراء|زيتي|green)(?:\s|$)/u',
+            'رمادي' => '/(?:^|\s)(?:رمادي|رصاصي|فضي|gray|grey|silver)(?:\s|$)/u',
+            'بيج'   => '/(?:^|\s)(?:بيج|سكري|كريمي|beige|cream)(?:\s|$)/u',
+            'ذهبي'  => '/(?:^|\s)(?:ذهبي|ذهبيه|gold)(?:\s|$)/u',
+            'وردي'  => '/(?:^|\s)(?:وردي|ورديه|زهري|بينك|pink)(?:\s|$)/u',
+        ];
+        foreach ( $color_map as $canon => $rx ) {
+            if ( preg_match( $rx, $norm ) ) {
+                $color = $canon;
+                break;
+            }
+        }
+
+        $size = '';
+        if ( preg_match( '/(?:مقاس|نمره|قياس|سايز|size)\s*[:\-]?\s*(\d{2})/iu', $norm, $sm ) ) {
+            $size = (string) $sm[1];
+        } elseif ( preg_match( '/(?:^|\s)(نفرين|نفر|XXL|XL|XS|S|M|L)(?:\s|$)/iu', $norm, $sm ) ) {
+            $size = strtoupper( (string) $sm[1] );
+        }
+
+        $brand = '';
+        $brand_map = [
+            'skechers' => '/(?:سكيتشرز|سكيتشرس|سكتشرز|skechers)/u',
+            'nike'     => '/(?:نايك|نايكي|nike)/u',
+            'adidas'   => '/(?:اديداس|adidas)/u',
+            'puma'     => '/(?:بوما|puma)/u',
+            'casio'    => '/(?:كاسيو|casio)/u',
+        ];
+        foreach ( $brand_map as $canon => $rx ) {
+            if ( preg_match( $rx, $norm ) ) {
+                $brand = $canon;
+                break;
+            }
+        }
+
+        $skin_type = '';
+        if ( preg_match( '/(?:بشره\s*دهنيه|بشرتي\s*دهنيه|للبشره\s*الدهنيه|وجهي\s*دهني|دهنيه|oily\s*skin)/u', $norm ) ) {
+            $skin_type = 'oily';
+        } elseif ( preg_match( '/(?:بشره\s*جافه|بشرتي\s*جافه|للبشره\s*الجافه|جافه|dry\s*skin)/u', $norm ) ) {
+            $skin_type = 'dry';
+        } elseif ( preg_match( '/(?:بشره\s*حساسه|بشرتي\s*حساسه|حساسه|sensitive\s*skin)/u', $norm ) ) {
+            $skin_type = 'sensitive';
+        } elseif ( preg_match( '/(?:بشره\s*مختلطه|بشرتي\s*مختلطه|مختلطه|combination\s*skin)/u', $norm ) ) {
+            $skin_type = 'combination';
+        }
+
+        $skin_concerns = [];
+        if ( preg_match( '/(?:حبوب|حب الشباب|بثور|حبه|رؤوس سوداء|مسام|افرازات دهنيه|اثار الحبوب|acne|pimples|blemish)/u', $norm ) ) {
+            $skin_concerns[] = 'acne';
+        }
+        if ( preg_match( '/(?:تصبغات|بقع|تفتيح|اسمرار|نضاره)/u', $norm ) ) {
+            $skin_concerns[] = 'pigmentation';
+        }
+        if ( preg_match( '/(?:جفاف|ترطيب|تقشر)/u', $norm ) ) {
+            $skin_concerns[] = 'hydration';
+        }
+
+        $daily_use   = (bool) preg_match( '/(?:للاستخدام اليومي|استخدام يومي|لليوم|يومي|يوميه|عملي|عمليه)/u', $norm );
+        $budget_tier = preg_match( '/(?:رخيص|ارخص|اقل سعر|اقتصادي|سعر مناسب|ميزانيه محدوده)/u', $norm ) ? 'low' : '';
+        $sort_by     = 'relevance';
+        if ( preg_match( '/(?:ارخص|الارخص|اقل سعر|رخيص)/u', $norm ) ) {
+            $sort_by = 'price_asc';
+        } elseif ( preg_match( '/(?:اغلي|اعلي سعر)/u', $norm ) ) {
+            $sort_by = 'price_desc';
+        } elseif ( preg_match( '/(?:اعلي تقييم|افضل تقييم)/u', $norm ) ) {
+            $sort_by = 'rating_desc';
+        } elseif ( preg_match( '/(?:احدث|اجدد)/u', $norm ) ) {
+            $sort_by = 'newest';
+        }
+
+        // 4) Product type, category hint & semantic purpose detection
+        $product_type  = '';
+        $product_name  = '';
+        $category_hint = '';
+        $purpose       = '';
+
+        $has_kitchen_word = (bool) preg_match( '/(?:مطبخ|المطبخ|اواني|اطبخ|طهي|طبخ|بهارات|ثلاجه|مواعين|kitchen)/u', $norm );
+        $has_org_word     = (bool) preg_match( '/(?:يرتب|رتب|ترتيب|لترتيب|ينظم|نظم|تنظيم|لتنظيم|منظم|منظمات|تخزين|لتخزين|لتوزيع|ارفف|رفوف|رف|ادراج|سله|سلال|حافظات|علب|اغراض|اغراضي|organizer|storage)/u', $norm );
+        $is_unknown_name  = (bool) preg_match( '/(?:لا اعرف اسمه|ما اعرف اسمه|مااعرف اسمه|نسيت اسمه|مدري اسمه|وش اسمه|ايش اسمه|ما اعرف نوعه|غير محدد|لا اعلم اسمه)/u', $norm );
+        $has_advice_ask   = (bool) preg_match( '/(?:تنصحني|تنصحوني|انصحني|بماذا تنصح|ما تنصحني|وش تنصحني|ايش تنصحني|رشح لي|اقترح لي|وش يناسب|ايش يناسب|ايش الافضل|وش الافضل|مناسب ل)/u', $norm );
+
+        if ( '' !== $skin_type && in_array( 'acne', $skin_concerns, true ) ) {
+            $purpose       = 'skincare_oily_acne';
+            $product_type  = 'منتجات العناية بالبشرة';
+            $category_hint = 'العناية بالبشرة';
+        } elseif ( '' !== $skin_type || ! empty( $skin_concerns ) ) {
+            $purpose       = 'oily' === $skin_type ? 'skincare_oily' : ( 'dry' === $skin_type ? 'skincare_dry' : 'skincare_general' );
+            $product_type  = 'منتجات العناية بالبشرة';
+            $category_hint = 'العناية بالبشرة';
+        } elseif ( $has_kitchen_word && $has_org_word ) {
+            $purpose       = 'kitchen_organization';
+            $product_type  = 'منظم مطبخ';
+            $category_hint = 'منظمات المطبخ';
+        } elseif ( $has_kitchen_word ) {
+            $purpose       = $is_unknown_name ? 'kitchen_general' : 'kitchen_use';
+            $category_hint = 'المطبخ';
+            if ( preg_match( '/(?:قلايه|قلاية)/u', $norm ) ) {
+                $product_type = 'قلاية';
+            } elseif ( preg_match( '/(?:خلاط|عصاره)/u', $norm ) ) {
+                $product_type = 'خلاط';
+            } elseif ( preg_match( '/(?:غلايه|كتل)/u', $norm ) ) {
+                $product_type = 'غلاية';
+            }
+        } elseif ( preg_match( '/(?:صندل|صنادل|شحاطه|شحاطات|sandal)/u', $norm ) ) {
+            $product_type  = 'صندل';
+            $category_hint = ( 'رجالي' === $gender ) ? 'صنادل رجالية' : ( ( 'نسائي' === $gender ) ? 'صنادل نسائية' : 'صنادل' );
+            $purpose       = $daily_use ? 'daily_wear' : 'footwear_sandal';
+        } elseif ( preg_match( '/(?:شبشب|شباشب|سليبر|زنوبه|slipper)/u', $norm ) ) {
+            $product_type  = 'شبشب';
+            $category_hint = ( 'رجالي' === $gender ) ? 'أحذية رجالية' : 'أحذية';
+            $purpose       = $daily_use ? 'daily_wear' : 'footwear_slipper';
+        } elseif ( preg_match( '/(?:كوتشي|سنيكرز|حذاء رياضي|sneaker)/u', $norm ) ) {
+            $product_type  = 'حذاء رياضي';
+            $category_hint = 'أحذية رياضية';
+            $purpose       = 'sport';
+        } elseif ( preg_match( '/(?:حذاء|احذيه|جزمه|جزم|شوز|shoes?)/u', $norm ) ) {
+            $product_type  = 'حذاء';
+            $category_hint = ( 'رجالي' === $gender ) ? 'أحذية رجالية' : ( ( 'نسائي' === $gender ) ? 'أحذية نسائية' : 'أحذية' );
+            $purpose       = $daily_use ? 'daily_wear' : '';
+        } elseif ( preg_match( '/(?:واقي شمس|صن بلوك|الحمايه من الشمس|sunscreen|sunblock)/u', $norm ) ) {
+            $product_type  = 'واقي شمس';
+            $category_hint = 'الحماية من الشمس';
+            $purpose       = 'sun_protection';
+        } elseif ( preg_match( '/(?:عطر|عطور|برفان|عود|مسك|perfume)/u', $norm ) ) {
+            $product_type  = 'عطر';
+            $category_hint = ( 'رجالي' === $gender ) ? 'عطور رجالية' : ( ( 'نسائي' === $gender ) ? 'عطور نسائية' : 'العطور' );
+        } elseif ( preg_match( '/(?:مخده|مخدات|وساده|وسائد|مخدا)/u', $norm ) ) {
+            $product_type  = 'مخدة';
+            $category_hint = 'المخدات';
+        } elseif ( preg_match( '/(?:لحاف|مفرش|بطانيه|شرشف|مفروشات)/u', $norm ) ) {
+            $product_type  = 'مفروشات';
+            $category_hint = 'المفروشات';
+        } elseif ( preg_match( '/(?:هديه|هدايا|تقديم هديه|gift)/u', $norm ) ) {
+            $purpose       = 'gift';
+            $category_hint = 'هدايا';
+        }
+
+        // Preserve context on follow-up if needed
+        if ( '' === $category_hint && ! empty( $active_ctx['category_name'] ) && ( $is_more_request || null !== $budget_max || '' !== $style || '' !== $color || '' !== $size ) ) {
+            $category_hint = (string) $active_ctx['category_name'];
+        }
+        if ( '' === $product_type && ! empty( $active_ctx['product_type'] ) && ( $is_more_request || null !== $budget_max || '' !== $style || '' !== $color || '' !== $size ) ) {
+            $product_type = (string) $active_ctx['product_type'];
+        }
+
+        // 5) Intent Type Classification
+        $intent_type = 'product_search';
+        if ( $is_more_request ) {
+            $intent_type = 'more_products';
+        } elseif ( preg_match( '/(?:قارن|مقارنه|الفرق بين|وش الفرق|ايهما افضل|compare)/u', $norm ) ) {
+            $intent_type = 'compare';
+        } elseif ( preg_match( '/(?:تصفح|ارسل رابط تصنيف|رابط تصنيف|رابط قسم|اقسام|تصنيفات)/u', $norm ) ) {
+            $intent_type = 'category_browse';
+        } elseif ( $has_advice_ask || '' !== $skin_type || ! empty( $skin_concerns ) || $is_unknown_name ) {
+            $intent_type = 'recommendation';
+        } elseif ( preg_match( '/^(?:كم سعر|تفاصيل|مواصفات|هل متوفر|هل يوجد فرق|كيف يستخدم)/u', $norm ) ) {
+            $intent_type = 'inquiry';
+        }
+
+        // 6) Missing Info & Clarifying Question (when truly vague/ambiguous)
+        $missing_info        = [];
+        $clarifying_question = '';
+        $is_vague_need       = false;
+
+        if ( $is_unknown_name || preg_match( '/^(?:و\s*)?(?:اشتي|ابغى|ابي|اريد|احتاج)\s+(?:شيئا|شيء|شي|حاجه|غرض)(?:\s+ل(?:ل)?(?:مطبخ|غرفه|منزل|بيت))?(?:\s+لكن\s+لا\s+اعرف\s+اسمه)?$/u', $norm ) ) {
+            $is_vague_need = true;
+            $missing_info[] = 'product_type';
+            $missing_info[] = 'use_case';
+            if ( $has_kitchen_word ) {
+                $clarifying_question = 'أبشر! هل تقصدين أداة لترتيب وتنظيم المطبخ (مثل منظم بهارات أو رف تخزين)، أم للطبخ والتحضير، أم للتقديم؟';
+            } else {
+                $clarifying_question = 'أبشر! هل يمكنك إخباري بالغرض أو الاستخدام المطلوب أو اسم القسم الأقرب لأساعدك بالخيار المناسب؟';
+            }
+        } elseif ( 'oily' === $skin_type && empty( $skin_concerns ) ) {
+            $missing_info[] = 'skin_concern';
+            $clarifying_question = 'هل تفضلين غسولاً يومياً لتنظيم الدهون أم مرطباً خفيفاً خالياً من الزيوت أم واقي شمس؟';
+        }
+
+        // 7) Suitability & Safety Guardrails
+        $suitability_rules = [
+            'strict_gender'           => $gender,
+            'require_facial_skincare' => ( '' !== $skin_type || ! empty( $skin_concerns ) ),
+            'block_hair_body_oils'    => ( 'oily' === $skin_type || in_array( 'acne', $skin_concerns, true ) ),
+            'medical_safety_guard'    => ( ! empty( $skin_concerns ) || '' !== $skin_type || (bool) preg_match( '/(?:علاج|التهاب|حساسيه|اكزيما|طفح|جرح|طبي|مرض)/u', $norm ) ),
+            'require_kitchen_org'     => ( 'kitchen_organization' === $purpose ),
+        ];
+
+        $product_name = ( '' !== $product_type && ! $is_vague_need ) ? $product_type : '';
+
+        return [
+            'raw_message'         => $raw_message,
+            'normalized_message'  => $norm,
+            'intent_type'         => $intent_type,
+            'product_name'        => $product_name,
+            'product_type'        => $product_type,
+            'purpose'             => $purpose,
+            'specs'               => [
+                'gender'        => $gender,
+                'style'         => $style,
+                'color'         => $color,
+                'size'          => $size,
+                'brand'         => $brand,
+                'skin_type'     => $skin_type,
+                'skin_concerns' => $skin_concerns,
+                'daily_use'     => $daily_use,
+                'budget_tier'   => $budget_tier,
+            ],
+            'budget_max'          => $budget_max,
+            'sort_by'             => $sort_by,
+            'category_hint'       => $category_hint,
+            'dialect_signals'     => $dialect_signals,
+            'suitability_rules'   => $suitability_rules,
+            'search_keywords'     => $search_keywords,
+            'is_more_request'     => $is_more_request,
+            'is_vague_need'       => $is_vague_need,
+            'missing_info'        => $missing_info,
+            'clarifying_question' => $clarifying_question,
+            'confidence'          => $is_vague_need ? 0.65 : ( '' !== $purpose || '' !== $product_type ? 0.92 : 0.72 ),
         ];
     }
 
@@ -618,6 +981,7 @@ PROMPT;
             'search_query'       => '',
             'category_hint'      => '',
             'attributes'         => [],
+            'need_profile'       => [],
             'requires_approval'  => false,
             'pending_action'     => null,
             'pending_decision'   => '',

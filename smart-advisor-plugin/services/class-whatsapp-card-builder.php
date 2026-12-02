@@ -107,10 +107,12 @@ class SA_WhatsApp_Card_Builder {
             if ( ! empty( $cards_text ) ) {
                 $parts[] = implode( "\n\n──────────\n\n", $cards_text );
             }
-        } elseif ( is_array( $category_card ) && ! empty( $category_card['title'] ) ) {
+        }
+        if ( is_array( $category_card ) && ! empty( $category_card['title'] ) ) {
             $cat_url = self::clean_public_url( (string) ( $category_card['url'] ?? '' ) );
             if ( '' !== $cat_url && false === strpos( $text, $cat_url ) ) {
-                $parts[] = '📂 *' . sanitize_text_field( (string) $category_card['title'] ) . "*\n🔗 " . $cat_url;
+                $cat_cta = sanitize_text_field( (string) ( $category_card['cta_label'] ?? 'تصفح التصنيف' ) );
+                $parts[] = '📂 *' . sanitize_text_field( (string) $category_card['title'] ) . "*\n" . $cat_cta . ': ' . $cat_url;
             }
         }
 
@@ -185,8 +187,36 @@ class SA_WhatsApp_Card_Builder {
                 }
             }
 
+            $product_urls = [];
             foreach ( array_slice( $products, 0, self::MAX_PRODUCT_CARDS ) as $p ) {
                 $messages[] = self::build_single_product_card_payload( $to, $p, $store_name );
+                $p_u = self::clean_public_url( (string) ( $p['url'] ?? '' ) );
+                if ( '' !== $p_u ) {
+                    $product_urls[] = $p_u;
+                }
+            }
+
+            if ( $category_card && ! empty( $category_card['title'] ) ) {
+                $cat_url = self::clean_public_url( (string) ( $category_card['url'] ?? '' ) );
+                if ( '' !== $cat_url && ! in_array( $cat_url, $product_urls, true ) ) {
+                    $cat_img   = self::clean_public_url( (string) ( $category_card['image'] ?? '' ) );
+                    $cta_label = sanitize_text_field( (string) ( $category_card['cta_label'] ?? 'تصفح التصنيف' ) );
+                    $cat_body  = '📂 *' . sanitize_text_field( (string) $category_card['title'] ) . '*';
+                    if ( ! empty( $category_card['subtitle'] ) ) {
+                        $cat_body .= "\n" . sanitize_text_field( (string) $category_card['subtitle'] );
+                    }
+                    if ( ! empty( $category_card['product_count'] ) ) {
+                        $cat_body .= "\n🛍️ " . absint( $category_card['product_count'] ) . ' منتج متاح';
+                    }
+                    $messages[] = self::cta_url_payload(
+                        $to,
+                        $cat_body,
+                        $cat_url,
+                        self::utf8_substr( $cta_label ?: 'تصفح التصنيف', 0, self::META_BTN_LIMIT ),
+                        $cat_img,
+                        $store_name
+                    );
+                }
             }
 
             return $messages;

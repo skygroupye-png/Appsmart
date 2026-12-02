@@ -38,6 +38,7 @@ $mba_files = [
     'services/class-agent-core.php',
     'services/class-agent-commerce-tools.php',
     'services/class-taxonomy-tree-resolver.php',
+    'services/class-unified-product-search.php',
     'services/class-category-intent-service.php',
     'services/class-whatsapp-reply.php',
     'services/class-meta-whatsapp-webhook.php',

@@ -632,7 +632,8 @@ class Core_Chat_Controller {
                     : [];
                 $web_intent = (string) ( $cat_res['intent'] ?? '' );
                 $include_cat_card = ! empty( $cat_res['category_card'] ) && (
-                    ! empty( $cat_res['product_not_found'] )
+                    ! empty( $cat_res['show_category_card'] )
+                    || ! empty( $cat_res['product_not_found'] )
                     || in_array( $web_intent, [ SA_Category_Intent_Service::INTENT_CATEGORY_BROWSE, SA_Category_Intent_Service::INTENT_CATEGORY_LINK ], true )
                 );
                 $formatted_alts = ! empty( $cat_res['alternatives'] )
@@ -648,6 +649,7 @@ class Core_Chat_Controller {
                     $web_state_out,
                     [
                         'intent'                 => $cat_res['intent'] ?? null,
+                        'search_stage'           => (string) ( $cat_res['search_stage'] ?? '' ),
                         'category_id'            => $cat_res['category_id'] ?? null,
                         'category_name'          => $cat_res['category_name'] ?? null,
                         'category_url'           => $cat_res['category_url'] ?? null,
@@ -657,6 +659,8 @@ class Core_Chat_Controller {
                         'category_path'          => $cat_res['category_path'] ?? null,
                         'category_level'         => (int) ( $cat_res['category_level'] ?? 0 ),
                         'clarification_needed'   => ! empty( $cat_res['clarification_needed'] ),
+                        'clarifying_question'    => (string) ( $cat_res['clarifying_question'] ?? '' ),
+                        'medical_safety_applied' => ! empty( $cat_res['medical_safety_applied'] ),
                         'question'               => $cat_question,
                         'matched_via_synonym'    => ! empty( $cat_res['matched_via_synonym'] ),
                         'product_not_found'      => ! empty( $cat_res['product_not_found'] ),
@@ -668,6 +672,7 @@ class Core_Chat_Controller {
                         'requested_product_id'   => $cat_res['requested_product_id'] ?? null,
                         'selected_product_id'    => $cat_res['selected_product_id'] ?? null,
                         'category_card'          => $include_cat_card ? $cat_res['category_card'] : null,
+                        'show_category_card'     => $include_cat_card,
                         'alternatives'           => $formatted_alts,
                         'alternatives_count'     => (int) ( $cat_res['alternatives_count'] ?? count( $formatted_alts ) ),
                         'recommendation_reason'  => (string) ( $cat_res['recommendation_reason'] ?? '' ),
@@ -726,6 +731,59 @@ class Core_Chat_Controller {
         $type = $analysis['type'];
         $search_known = is_array( $analysis['known'] ) ? $analysis['known'] : [];
         if ( $type === null && empty( $search_known['name_contains'] ) ) {
+            if ( class_exists( 'SA_Agent_Core' ) && class_exists( 'SA_Unified_Product_Search' ) ) {
+                $active_ctx_web = is_array( $conversation_state['active_context'] ?? null ) ? $conversation_state['active_context'] : [];
+                $need_web = SA_Agent_Core::analyze_need( [
+                    'message'        => $user_message_only,
+                    'active_context' => $active_ctx_web,
+                ] );
+                if ( SA_Unified_Product_Search::should_handle_turn( $need_web, [], $active_ctx_web ) ) {
+                    $u_web = SA_Unified_Product_Search::search( $need_web, $active_ctx_web );
+                    if ( is_array( $u_web ) && ! empty( $u_web['handled'] ) ) {
+                        $next_active_u = is_array( $u_web['active_context'] ?? null ) ? $u_web['active_context'] : $active_ctx_web;
+                        $web_ctx_u = [
+                            'type'  => $next_active_u['product_type'] ?? null,
+                            'known' => is_array( $next_active_u['filters'] ?? null ) ? $next_active_u['filters'] : [],
+                        ];
+                        $web_state_u = array_merge( $conversation_state, [
+                            'last_product_ids' => (array) ( $next_active_u['last_product_ids'] ?? [] ),
+                            'active_context'   => $next_active_u,
+                        ] );
+                        $formatted_u_products = ! empty( $u_web['products'] )
+                            ? self::format_products( array_slice( (array) $u_web['products'], 0, 3 ) )
+                            : [];
+                        $formatted_u_alts = ! empty( $u_web['alternatives'] )
+                            ? self::format_products( array_slice( (array) $u_web['alternatives'], 0, 3 ) )
+                            : [];
+                        return self::chat_response(
+                            (string) ( $u_web['reply'] ?? '' ),
+                            $formatted_u_products,
+                            $web_ctx_u,
+                            $web_state_u,
+                            [
+                                'intent'                 => $u_web['intent'] ?? 'PRODUCT_SEARCH',
+                                'search_stage'           => (string) ( $u_web['search_stage'] ?? '' ),
+                                'category_id'            => $u_web['category_id'] ?? null,
+                                'category_name'          => $u_web['category_name'] ?? null,
+                                'category_url'           => $u_web['category_url'] ?? null,
+                                'category_image'         => (string) ( $u_web['category_image'] ?? '' ),
+                                'parent_category_id'     => $u_web['parent_category_id'] ?? null,
+                                'parent_category_name'   => $u_web['parent_category_name'] ?? null,
+                                'category_path'          => $u_web['category_path'] ?? null,
+                                'category_level'         => (int) ( $u_web['category_level'] ?? 0 ),
+                                'clarification_needed'   => ! empty( $u_web['clarification_needed'] ),
+                                'clarifying_question'    => (string) ( $u_web['clarifying_question'] ?? '' ),
+                                'medical_safety_applied' => ! empty( $u_web['medical_safety_applied'] ),
+                                'category_card'          => $u_web['category_card'] ?? null,
+                                'show_category_card'     => ! empty( $u_web['show_category_card'] ),
+                                'alternatives'           => $formatted_u_alts,
+                                'alternatives_count'     => (int) ( $u_web['alternatives_count'] ?? count( $formatted_u_alts ) ),
+                                'recommendation_reason'  => (string) ( $u_web['recommendation_reason'] ?? '' ),
+                            ]
+                        );
+                    }
+                }
+            }
             return self::chat_response( 'ماذا تبحث عنه بالضبط؟ (ساعة، عطر، حذاء، ...)', [], $context_out, $state_out );
         }
 

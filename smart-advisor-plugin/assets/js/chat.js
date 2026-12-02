@@ -308,7 +308,7 @@
         actions.className = 'sa-card-actions';
         if (isCategory) {
             var rawCta = item.cta_label ? String(item.cta_label).trim() : '';
-            var ctaText = (rawCta && rawCta !== 'تصفح التصنيف') ? rawCta : 'عرض التصنيف';
+            var ctaText = rawCta || 'تصفح التصنيف';
             var catBtn = document.createElement('a');
             catBtn.className = 'sa-btn sa-btn-cart';
             catBtn.href = itemURL || '#';
@@ -413,6 +413,8 @@
             var items = baseProducts.slice();
             if (sortByPrice) {
                 items.sort(function(a, b){ return parseNumericPrice(a) - parseNumericPrice(b); });
+            } else {
+                items.sort(function(a, b){ return (a.is_alternative ? 1 : 0) - (b.is_alternative ? 1 : 0); });
             }
 
             items.forEach(function(p){
@@ -669,11 +671,11 @@
                     cta_label: 'عرض التصنيف'
                 };
             }
-            if (catCard) addCategoryCard(catCard, !!data.product_not_found);
             var displayProducts = (Array.isArray(data.products) && data.products.length)
                 ? data.products
                 : (Array.isArray(data.alternatives) ? data.alternatives : []);
             if (displayProducts.length) addProducts(displayProducts);
+            if (catCard) addCategoryCard(catCard, !!data.product_not_found);
             if (data.question && typeof data.question === 'object') {
                 addQuickReplies(data.question);
             }

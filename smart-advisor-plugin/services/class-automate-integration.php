@@ -569,6 +569,10 @@ class SA_AutoMate_Integration {
                     'requested_product_id'   => $cat_res['requested_product_id'] ?? null,
                     'selected_product_id'    => $cat_res['selected_product_id'] ?? null,
                     'category_card'          => $cat_res['category_card'] ?? null,
+                    'show_category_card'     => ! empty( $cat_res['show_category_card'] ) || ! empty( $cat_res['category_card'] ),
+                    'search_stage'           => (string) ( $cat_res['search_stage'] ?? '' ),
+                    'clarifying_question'    => (string) ( $cat_res['clarifying_question'] ?? '' ),
+                    'medical_safety_applied' => ! empty( $cat_res['medical_safety_applied'] ),
                     'category_image'         => (string) ( $cat_res['category_image'] ?? '' ),
                     'category_id'            => $cat_res['category_id'],
                     'category_name'          => $cat_res['category_name'],
@@ -619,35 +623,60 @@ class SA_AutoMate_Integration {
         }
 
         $products = [];
+        $extra_category_card = null;
+        $extra_search_meta   = [];
         $can_search_products = in_array( $intent, [ 'product_search', 'product_details', 'offers' ], true );
         if ( $can_search_products && function_exists( 'wc_get_products' ) ) {
-            $customer_hints = [];
-            if ( ! $is_group && self::enabled( 'memory_sync_enabled' ) ) {
-                $ck = self::sanitize_customer_key( (string) $request->get_param( 'customer_key' ) );
-                if ( '' !== $ck ) {
-                    $customer_hints = self::read_personalization_hints( $ck );
+            if ( 'product_search' === $intent && '' !== trim( (string) $query ) && class_exists( 'SA_Unified_Product_Search' ) ) {
+                $u_auto = SA_Unified_Product_Search::search( $query, $incoming_ctx, $wa_config );
+                if ( is_array( $u_auto ) && ! empty( $u_auto['handled'] ) && ( ! empty( $u_auto['products'] ) || ! empty( $u_auto['category_card'] ) ) ) {
+                    $products            = (array) ( $u_auto['products'] ?? [] );
+                    $extra_category_card = $u_auto['category_card'] ?? null;
+                    $incoming_ctx        = is_array( $u_auto['active_context'] ?? null ) ? $u_auto['active_context'] : $incoming_ctx;
+                    $extra_search_meta   = [
+                        'search_stage'           => (string) ( $u_auto['search_stage'] ?? '' ),
+                        'clarifying_question'    => (string) ( $u_auto['clarifying_question'] ?? '' ),
+                        'medical_safety_applied' => ! empty( $u_auto['medical_safety_applied'] ),
+                        'suggested_reply'        => (string) ( $u_auto['reply'] ?? '' ),
+                        'category_id'            => $u_auto['category_id'] ?? null,
+                        'category_name'          => $u_auto['category_name'] ?? null,
+                        'category_url'           => $u_auto['category_url'] ?? null,
+                    ];
                 }
             }
-            $products = self::find_verified_products( $intent, $query, $limit, $customer_hints, $exclude_ids, $incoming_ctx );
+            if ( empty( $products ) ) {
+                $customer_hints = [];
+                if ( ! $is_group && self::enabled( 'memory_sync_enabled' ) ) {
+                    $ck = self::sanitize_customer_key( (string) $request->get_param( 'customer_key' ) );
+                    if ( '' !== $ck ) {
+                        $customer_hints = self::read_personalization_hints( $ck );
+                    }
+                }
+                $products = self::find_verified_products( $intent, $query, $limit, $customer_hints, $exclude_ids, $incoming_ctx );
+            }
         }
 
-        $summary = self::build_knowledge_summary( $intent, $facts, $products );
-        $has_verified = ! empty( $facts ) || ! empty( $products );
+        $summary = ! empty( $extra_search_meta['suggested_reply'] )
+            ? $extra_search_meta['suggested_reply']
+            : self::build_knowledge_summary( $intent, $facts, $products );
+        $has_verified = ! empty( $facts ) || ! empty( $products ) || ! empty( $extra_category_card );
 
-        $fallback_payload = self::attach_diag( $request, [
-            'ok'                => true,
-            'source'            => 'smart_advisor_woocommerce',
-            'store_name'        => $store_name,
-            'intent'            => $intent,
-            'summary'           => $summary,
-            'facts'             => array_values( $facts ),
-            'categories'        => [],
-            'active_context'    => ! empty( $incoming_ctx ) ? $incoming_ctx : null,
-            'items'             => $products,
-            'products'          => $products,
-            'has_verified_data' => $has_verified,
-            'instruction'       => 'هذه بيانات متجر موثوقة. لا تخترع حقائق أو أسعاراً غير موجودة، وصغ الرد النهائي في AutoMate AI.',
-        ], 'sa_knowledge', '/wp-json/smart-advisor/v1/whatsapp/assistant/knowledge', 'context_memory_loaded', 200 );
+        $fallback_payload = self::attach_diag( $request, array_merge( [
+            'ok'                 => true,
+            'source'             => 'smart_advisor_woocommerce',
+            'store_name'         => $store_name,
+            'intent'             => $intent,
+            'summary'            => $summary,
+            'facts'              => array_values( $facts ),
+            'categories'         => $extra_category_card ? [ $extra_category_card ] : [],
+            'category_card'      => $extra_category_card,
+            'show_category_card' => is_array( $extra_category_card ),
+            'active_context'     => ! empty( $incoming_ctx ) ? $incoming_ctx : null,
+            'items'              => $products,
+            'products'           => $products,
+            'has_verified_data'  => $has_verified,
+            'instruction'        => 'هذه بيانات متجر موثوقة. لا تخترع حقائق أو أسعاراً غير موجودة، وصغ الرد النهائي في AutoMate AI.',
+        ], $extra_search_meta ), 'sa_knowledge', '/wp-json/smart-advisor/v1/whatsapp/assistant/knowledge', 'context_memory_loaded', 200 );
         if ( class_exists( 'SA_QTM_Channel_Adapter' ) ) {
             $fallback_payload = SA_QTM_Channel_Adapter::decorate_payload( $fallback_payload, [
                 'conversation_id' => SA_QTM_Channel_Adapter::opaque_conversation_id( (string) $request->get_param( 'customer_key' ) ),

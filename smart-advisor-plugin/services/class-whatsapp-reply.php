@@ -846,10 +846,15 @@ class SA_WhatsApp_Reply {
                         'requested_product_id'   => $cat_result['requested_product_id'] ?? null,
                         'selected_product_id'    => $cat_result['selected_product_id'] ?? null,
                         'category_card'          => $cat_result['category_card'] ?? null,
+                        'show_category_card'     => ! empty( $cat_result['show_category_card'] ) || ! empty( $cat_result['category_card'] ),
+                        'search_stage'           => (string) ( $cat_result['search_stage'] ?? '' ),
+                        'clarifying_question'    => (string) ( $cat_result['clarifying_question'] ?? '' ),
+                        'medical_safety_applied' => ! empty( $cat_result['medical_safety_applied'] ),
                         'candidate_categories'   => (array) ( $cat_result['candidates'] ?? [] ),
                         'product_type'           => $cat_result['product_type'],
                         'gender'                 => $cat_result['gender'],
                         'filters'                => $cat_result['filters'],
+                        'matches'                => (array) ( $cat_result['matches'] ?? [] ),
                         'alternatives'           => $alternatives,
                         'alternatives_count'     => (int) ( $cat_result['alternatives_count'] ?? count( $alternatives ) ),
                         'recommendation_reason'  => (string) ( $cat_result['recommendation_reason'] ?? '' ),
@@ -1004,6 +1009,7 @@ class SA_WhatsApp_Reply {
             $wa_question = null;
             $wa_interactive = null;
             $agent_handled = false;
+            $agent_search_meta = null;
 
             // === AGENT CORE HYBRID ROUTING FOR OPEN-ENDED / COMPLEX INTENTS ===
             if ( $agent_core_on && ( 'chitchat' === $action || ( 'search' === $action && empty( $analysis['type'] ) ) ) ) {
@@ -1067,37 +1073,55 @@ class SA_WhatsApp_Reply {
                         $agent_handled = true;
                     }
                 } elseif ( in_array( $agent_plan['tool'], [ SA_Agent_Core::TOOL_SMART_SEARCH, SA_Agent_Core::TOOL_CATEGORY_PIPELINE ], true ) ) {
-                    $q_term = trim( (string) ( $agent_plan['search_query'] ?: $message ) );
-                    $attrs  = is_array( $agent_plan['attributes'] ?? null ) ? $agent_plan['attributes'] : [];
-                    if ( ! isset( $attrs['budget_max'] ) || null === $attrs['budget_max'] ) {
-                        $attrs['budget_max'] = SA_Agent_Core::extract_budget_max( $message );
+                    $unified_res = null;
+                    if ( class_exists( 'SA_Unified_Product_Search' ) ) {
+                        $need_input = ! empty( $agent_plan['need_profile'] ) && is_array( $agent_plan['need_profile'] )
+                            ? $agent_plan['need_profile']
+                            : $message;
+                        $unified_res = SA_Unified_Product_Search::search( $need_input, $active_context, $config );
                     }
-                    $found = self::search_catalog_by_keyword( $q_term, $attrs, 3 );
-                    if ( ! empty( $found ) ) {
-                        $legacy_products = $found;
-                        $legacy_intent   = 'PRODUCT_SEARCH';
-                        $lines           = [ self::render_template( 'products_intro', [], 'وجدت لك هذه المنتجات:' ) ];
-                        foreach ( $found as $idx => $p ) {
-                            $line = '• ' . ( $p['name'] ?? 'منتج' );
-                            if ( '' !== (string) ( $p['price'] ?? '' ) ) {
-                                $line .= ' — ' . $p['price'];
-                            }
-                            if ( 'single_link' === $config['reply_mode'] && 0 === $idx && ! empty( $p['url'] ) ) {
-                                $line .= "\n\n " . $p['url'] . " \n";
-                            } elseif ( 'multi_link' === $config['reply_mode'] && ! empty( $p['url'] ) ) {
-                                $line .= "\n " . $p['url'];
-                            }
-                            $lines[] = $line;
+                    if ( is_array( $unified_res ) && ! empty( $unified_res['handled'] ) ) {
+                        $reply             = (string) ( $unified_res['reply'] ?? '' );
+                        $legacy_products   = (array) ( $unified_res['products'] ?? [] );
+                        $legacy_intent     = (string) ( $unified_res['intent'] ?? 'PRODUCT_SEARCH' );
+                        if ( is_array( $unified_res['active_context'] ?? null ) ) {
+                            $active_context = $unified_res['active_context'];
                         }
-                        $lines[]       = self::render_template( 'products_outro', [], 'هل تريد تفاصيل أكثر أو مقارنة بينها؟' );
-                        $reply         = implode( "\n", $lines );
-                        $agent_handled = true;
+                        $agent_search_meta = $unified_res;
+                        $agent_handled     = true;
                     } else {
-                        $legacy_intent = 'PRODUCT_SEARCH';
-                        $reply         = ! empty( $attrs['budget_max'] )
-                            ? 'عذراً، لم أجد منتجات متوفرة في المتجر تطابق طلبك ضمن الميزانية المحددة (' . (float) $attrs['budget_max'] . ') حالياً.'
-                            : self::render_template( 'no_products', [], 'لم أجد منتجات متوفرة تطابق طلبك في المتجر حالياً.' );
-                        $agent_handled = true;
+                        $q_term = trim( (string) ( $agent_plan['search_query'] ?: $message ) );
+                        $attrs  = is_array( $agent_plan['attributes'] ?? null ) ? $agent_plan['attributes'] : [];
+                        if ( ! isset( $attrs['budget_max'] ) || null === $attrs['budget_max'] ) {
+                            $attrs['budget_max'] = SA_Agent_Core::extract_budget_max( $message );
+                        }
+                        $found = self::search_catalog_by_keyword( $q_term, $attrs, 3 );
+                        if ( ! empty( $found ) ) {
+                            $legacy_products = $found;
+                            $legacy_intent   = 'PRODUCT_SEARCH';
+                            $lines           = [ self::render_template( 'products_intro', [], 'وجدت لك هذه المنتجات:' ) ];
+                            foreach ( $found as $idx => $p ) {
+                                $line = '• ' . ( $p['name'] ?? 'منتج' );
+                                if ( '' !== (string) ( $p['price'] ?? '' ) ) {
+                                    $line .= ' — ' . $p['price'];
+                                }
+                                if ( 'single_link' === $config['reply_mode'] && 0 === $idx && ! empty( $p['url'] ) ) {
+                                    $line .= "\n\n " . $p['url'] . " \n";
+                                } elseif ( 'multi_link' === $config['reply_mode'] && ! empty( $p['url'] ) ) {
+                                    $line .= "\n " . $p['url'];
+                                }
+                                $lines[] = $line;
+                            }
+                            $lines[]       = self::render_template( 'products_outro', [], 'هل تريد تفاصيل أكثر أو مقارنة بينها؟' );
+                            $reply         = implode( "\n", $lines );
+                            $agent_handled = true;
+                        } else {
+                            $legacy_intent = 'PRODUCT_SEARCH';
+                            $reply         = ! empty( $attrs['budget_max'] )
+                                ? 'عذراً، لم أجد منتجات متوفرة في المتجر تطابق طلبك ضمن الميزانية المحددة (' . (float) $attrs['budget_max'] . ') حالياً.'
+                                : self::render_template( 'no_products', [], 'لم أجد منتجات متوفرة تطابق طلبك في المتجر حالياً.' );
+                            $agent_handled = true;
+                        }
                     }
                 } elseif ( SA_Agent_Core::TOOL_NONE === $agent_plan['tool'] && '' !== $agent_plan['safe_reply'] ) {
                     $reply         = $agent_plan['safe_reply'];
@@ -1318,6 +1342,21 @@ class SA_WhatsApp_Reply {
                 'intent'     => $legacy_intent,
                 'products'   => $legacy_products,
             ];
+            if ( is_array( $agent_search_meta ) ) {
+                $final_payload['category_card']          = $agent_search_meta['category_card'] ?? null;
+                $final_payload['show_category_card']     = ! empty( $agent_search_meta['show_category_card'] );
+                $final_payload['category_id']            = $agent_search_meta['category_id'] ?? null;
+                $final_payload['category_name']          = $agent_search_meta['category_name'] ?? null;
+                $final_payload['category_url']           = $agent_search_meta['category_url'] ?? null;
+                $final_payload['category_image']         = (string) ( $agent_search_meta['category_image'] ?? '' );
+                $final_payload['search_stage']           = (string) ( $agent_search_meta['search_stage'] ?? '' );
+                $final_payload['clarifying_question']    = (string) ( $agent_search_meta['clarifying_question'] ?? '' );
+                $final_payload['medical_safety_applied'] = ! empty( $agent_search_meta['medical_safety_applied'] );
+                $final_payload['matches']                = (array) ( $agent_search_meta['matches'] ?? [] );
+                $final_payload['alternatives']           = (array) ( $agent_search_meta['alternatives'] ?? [] );
+                $final_payload['alternatives_count']     = (int) ( $agent_search_meta['alternatives_count'] ?? 0 );
+                $final_payload['active_context']         = $active_context;
+            }
             if ( null !== $wa_question ) {
                 $final_payload['question'] = $wa_question;
             }

@@ -12,11 +12,12 @@
 --------------------------------------------------------------------------------
 
 1) فحص ملفات JavaScript (`node --check`)
-   - النتيجة: نجاح (JS CHECK OK) لجميع ملفات `.js` تحت `assets/js/` (4 ملفات).
+   - النتيجة: نجاح (JS CHECK OK) لجميع ملفات `.js` تحت `assets/js/` (بما فيها `assets/js/chat.js`).
    - فحص كتلة JavaScript المضمّنة في `core/class-whatsapp-settings.php` (`INLINE JS CHECK OK`).
 
 2) الفحص اللغوي/النحوي الثابت لجميع ملفات PHP (عبر محلل Python 3 المخصص)
-   - النطاق: جميع ملفات `.php` وعددها 98 ملفاً (باستثناء `.backups/`).
+   - النطاق: جميع ملفات `.php` في الإضافة (شاملة `class-unified-product-search.php`
+     و`test-7.0.0-phase8-intent-hybrid-search.php`، باستثناء `.backups/`).
    - ما تم التحقق منه:
      * توازن وسوم `<?php`/`?>`، والأقواس `{}` و`()` و`[]`، وعلامات الاقتباس، والتعليقات،
        وكتل Heredoc/Nowdoc: 0 أخطاء.
@@ -25,14 +26,12 @@
 
 3) التحقق من الثوابت والتوافق مع الإصدار 7.0.0:
    - ثوابت `Core_Gemini` (`Gateway -> Ollama -> Gemini`) مع `redact_error_text()`: موثقة وموجودة.
-   - مسارات REST (`smart-advisor/v1/...`) و`SA_AutoMate_Integration`: سليمة ولم تُمس.
-   - تحميل ملفات `require_once` في جميع مجموعات الاختبار من Phase 1 إلى Phase 7: مكتملة
-     (missing = []).
-   - تغطية محاكيات `Mock_WPDB` و`WooCommerce` و`SA_Phase6_Mock_Product` في ملفات الاختبار
-     (تم إصلاح `SA_Phase5_Mock_WPDB` واستكمال دوال WooCommerce و`SA_Phase6_Mock_Product`
-     في Phase 6، وتغطية محاكي إعدادات Meta وتشفير `AES-256-GCM` في Phase 7).
+   - مسارات REST (`smart-advisor/v1/...`) و`SA_AutoMate_Integration`: سليمة ومتوافقة.
+   - تحميل ملفات `require_once` في `smart-advisor.php` ومجموعات الاختبار من Phase 1 إلى Phase 8: مكتملة.
+   - تغطية محاكيات `Mock_WPDB` و`WooCommerce` و`SA_Phase6_Mock_Product` و`SA_P8_Mock_Product`
+     (تصنيفات شجرية، صور تصنيفات، ميزانية، وسيناريوهات اللهجة اليمنية وحظر زيت السعد وتصفح المزيد).
 
-4) التحقق من حزمة التسليم المضغوطة (`smart-advisor-plugin-7.0.0-fixed.zip`)
+4) التحقق من حزمة التسليم المضغوطة (`smart-advisor-plugin-7.0.0-fixed-search.zip`)
    - استبعاد `.backups/` وملفات `.zip` من الحزمة.
    - فحص سلامة الأرشيف عبر `unzip -t` ومحتوياته عبر `unzip -l`: مكتمل بعد التعديل النهائي.
 
@@ -46,10 +45,10 @@
 1) فحص النحو الفعلي عبر PHP CLI لكل الملفات:
    find . -path './.backups' -prune -o -name '*.php' -print0 | xargs -0 -n1 php -l
 
-2) تشغيل حزمة الاختبارات الموحدة (Phases 1 - 7):
+2) تشغيل حزمة الاختبارات الموحدة (Phases 1 - 8):
    php tests/run-all-7.0.0-tests.php
 
-   وتشمل المراحل السبع:
+   وتشمل المراحل الثماني:
    - Phase 1 (`test-7.0.0-phase1-outbox-and-store.php`): قاعدة Outbox وPending Actions وDecision Store.
    - Phase 2 (`test-7.0.0-phase2-webhook-cards-hybrid.php`): بوابة Meta Webhook والبطاقات والوضع الهجين واستعادة Outbox.
    - Phase 3 (`test-7.0.0-phase3-agent-core.php`): نواة الوكيل الهجينة وحراس الأمان والتراجع المحلي.
@@ -63,6 +62,11 @@
      أولوية `wp-config.php` والبديل من قاعدة البيانات، إبقاء الأسرار الفارغة، التغيير والحذف
      المستقل، اختبار الاتصال القرائي فقط، التحقق من `manage_options` والمدخلات، وعدم تسريب
      الأسرار في HTML أو رسائل الخطأ).
+   - Phase 8 (`test-7.0.0-phase8-intent-hybrid-search.php`): اختبارات البحث الهجين المعتمد على النية
+     (`اشتي صندل رجالي` مع استبعاد النسائي، تنظيم المطبخ `<= 300` واستبعاد الأعلى سعراً، حظر
+     «زيت السعد» مع البشرة الدهنية والحبوب + إخلاء المسؤولية غير الطبي، الطلب الغامض للمطبخ + السؤال التوضيحي،
+     بطاقة التصنيف الفرعي الأقرب وصورة التصنيف الحقيقية فقط، عدم التكرار في `أرسل المزيد`، وترتيب البطاقات
+     في Web Chat وWhatsApp Cloud/Manual وAutoMate AI والتراجع المحلي لـ LLM).
 
 --------------------------------------------------------------------------------
 ثالثاً: خطوات الترقية الآمنة من 6.5.8 (أو 7.0.0 السابقة) إلى 7.0.0 المصححة
