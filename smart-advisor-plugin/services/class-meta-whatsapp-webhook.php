@@ -20,7 +20,7 @@ class SA_Meta_WhatsApp_Webhook {
 
     public static function init() {
         add_action( 'rest_api_init', [ __CLASS__, 'register_routes' ] );
-        add_filter( 'rest_pre_serve_request', [ __CLASS__, 'serve_raw_verify_challenge' ], 10, 4 );
+        add_filter( 'rest_pre_serve_request', [ __CLASS__, 'serve_raw_verify_challenge' ], 99, 4 );
         add_filter( 'cron_schedules', [ __CLASS__, 'register_cron_schedule' ] );
         add_action( self::CRON_HOOK, [ __CLASS__, 'cron_dispatch_due_outbox' ] );
         if ( function_exists( 'wp_next_scheduled' ) && function_exists( 'wp_schedule_event' ) && ! wp_next_scheduled( self::CRON_HOOK ) ) {
@@ -204,7 +204,7 @@ class SA_Meta_WhatsApp_Webhook {
             if ( function_exists( 'status_header' ) ) {
                 status_header( 200 );
             }
-            header( 'Content-Type: text/plain; charset=utf-8' );
+            header( 'Content-Type: text/plain; charset=utf-8', true );
         }
         echo (string) $data;
         return true;
@@ -219,6 +219,16 @@ class SA_Meta_WhatsApp_Webhook {
         if ( '' === $mode ) $mode = (string) $request->get_param( 'hub.mode' );
         if ( '' === $token ) $token = (string) $request->get_param( 'hub.verify_token' );
         if ( '' === $challenge ) $challenge = (string) $request->get_param( 'hub.challenge' );
+        // Fallback to raw $_GET (after wp_unslash) if REST parameter normalization omitted dotted/underscored keys.
+        if ( '' === $mode && isset( $_GET['hub_mode'] ) ) {
+            $mode = (string) ( function_exists( 'wp_unslash' ) ? wp_unslash( $_GET['hub_mode'] ) : $_GET['hub_mode'] );
+        }
+        if ( '' === $token && isset( $_GET['hub_verify_token'] ) ) {
+            $token = (string) ( function_exists( 'wp_unslash' ) ? wp_unslash( $_GET['hub_verify_token'] ) : $_GET['hub_verify_token'] );
+        }
+        if ( '' === $challenge && isset( $_GET['hub_challenge'] ) ) {
+            $challenge = (string) ( function_exists( 'wp_unslash' ) ? wp_unslash( $_GET['hub_challenge'] ) : $_GET['hub_challenge'] );
+        }
 
         if ( '' === $expected || 'subscribe' !== $mode || '' === $challenge || ! hash_equals( $expected, $token ) ) {
             return new WP_REST_Response( [ 'ok' => false, 'error' => 'Webhook verification failed.' ], 403 );

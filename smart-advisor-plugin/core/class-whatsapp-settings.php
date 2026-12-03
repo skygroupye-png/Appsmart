@@ -596,7 +596,8 @@ class SA_WhatsApp_Settings {
                         continue;
                     }
                     if ( ! self::has_wp_config_constant( $spec['const'] ) && array_key_exists( $spec['input'], $input ) ) {
-                        $raw_secret = trim( (string) preg_replace( '/[\r\n\t\x00-\x1F\x7F]/', '', (string) $input[ $spec['input'] ] ) );
+                        $raw_val    = function_exists( 'wp_unslash' ) ? wp_unslash( (string) $input[ $spec['input'] ] ) : (string) $input[ $spec['input'] ];
+                        $raw_secret = trim( (string) preg_replace( '/[\r\n\t\x00-\x1F\x7F]/', '', $raw_val ) );
                         if ( '' === $raw_secret ) {
                             // Leave blank to preserve existing encrypted secret.
                             continue;

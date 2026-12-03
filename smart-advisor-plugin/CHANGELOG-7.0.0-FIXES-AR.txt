@@ -312,6 +312,11 @@ Meta أو رقم WhatsApp الإنتاجي أو إرسال رسائل حقيقي
      مع ربط `AAD` بحقل `verify_token` وتخزينه في `sa_whatsapp_meta_secrets` (`autoload = false`).
    - عرض حقل `password` فارغاً في الإعدادات مع أزرار التغيير والحذف المستقلين وشاملة
      تصفية الأسرار عبر `SA_WhatsApp_Settings::redact_secrets()` وعدم كشف القيم في HTML
-     أو REST أو السجلات.
-   - نسخة احتياطية قبل التعديل محفوظة في `.backups/pre-7.0.0-webhook-verify-token-fix/`.
+     أو REST أو السجلات، مع إضافة `wp_unslash()` في `sanitize()` قبل التشفير لحماية
+     الرموز الخاصة من تشويه `options.php`.
+   - رفع أولوية `rest_pre_serve_request` إلى `99` مع فرض استبدال ترويسة `Content-Type`
+     وإضافة fallback آمن لـ `$_GET` في `SA_Meta_WhatsApp_Webhook::verify()`، مع إثبات
+     حتمية استخدام رابط `www` لتفادي تحويل Cloudflare 301 الذي يجرّد معاملات الاستعلام.
+   - نسخة احتياطية قبل التعديل محفوظة في `.backups/pre-7.0.0-webhook-verify-token-fix/`
+     و`.backups/pre-7.0.0-webhook-minimal-fix/`.
 

@@ -141,7 +141,7 @@ if ( ! function_exists( 'is_wp_error' ) ) {
         $sa_test_status_code = (int) $code;
     }
     function absint( $v ) { return abs( (int) $v ); }
-    function wp_unslash( $v ) { return $v; }
+    function wp_unslash( $v ) { return is_string( $v ) ? stripslashes( $v ) : $v; }
     function sanitize_key( $k ) { return strtolower( preg_replace( '/[^a-zA-Z0-9_\-]/', '', (string) $k ) ); }
     function sanitize_text_field( $s ) { return trim( strip_tags( (string) $s ) ); }
     function sanitize_textarea_field( $s ) { return trim( strip_tags( (string) $s ) ); }
@@ -539,6 +539,39 @@ sa_test_assert(
     && false === strpos( $html_const, 'wp_config_priority_verify_token_2026' )
     && false === strpos( $html_const, $db_verify_token ),
     'Rendered settings disables Verify Token input under wp-config.php and never leaks any Verify Token'
+);
+
+// -----------------------------------------------------------------------------
+// 6. Slashed Special-Character Secret Unslashing + $_GET Fallback + Priority 99
+// -----------------------------------------------------------------------------
+// Confirm rest_pre_serve_request registered at priority 99
+$registered_serve_prio = null;
+foreach ( ( $sa_test_filters['rest_pre_serve_request'] ?? [] ) as $entry ) {
+    if ( is_array( $entry['cb'] ) && 'serve_raw_verify_challenge' === ( $entry['cb'][1] ?? '' ) ) {
+        $registered_serve_prio = (int) $entry['p'];
+    }
+}
+sa_test_assert( 99 === $registered_serve_prio, 'rest_pre_serve_request filter is registered with priority 99' );
+
+// Simulate WordPress options.php adding magic slashes to special characters in secrets
+$raw_special_secret = "tok'with\"quotes\\slash";
+$slashed_secret     = addslashes( $raw_special_secret );
+sa_p10_submit_form( [ 'meta_app_secret' => $slashed_secret ] );
+sa_test_assert(
+    $raw_special_secret === SA_WhatsApp_Settings::get_meta_credential_value( 'app_secret' ),
+    'SA_WhatsApp_Settings::sanitize() unslashes special-character secrets before AES-256-GCM encryption'
+);
+
+// $_GET fallback when WP_REST_Request::get_param() is empty
+$empty_param_req = new WP_REST_Request( 'GET', '/smart-advisor/v1/meta-whatsapp/webhook' );
+$_GET['hub_mode']         = 'subscribe';
+$_GET['hub_verify_token'] = 'wp_config_priority_verify_token_2026';
+$_GET['hub_challenge']    = '77889900';
+$fallback_get_res = SA_Meta_WhatsApp_Webhook::verify( $empty_param_req );
+unset( $_GET['hub_mode'], $_GET['hub_verify_token'], $_GET['hub_challenge'] );
+sa_test_assert(
+    200 === $fallback_get_res->get_status() && '77889900' === $fallback_get_res->get_data(),
+    'Webhook verify() falls back to $_GET hub_* params when WP_REST_Request::get_param() returns empty'
 );
 
 echo "ALL PHASE 10 TESTS PASSED!\n";
