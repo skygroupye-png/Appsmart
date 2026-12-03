@@ -269,6 +269,7 @@ class SA_WhatsApp_Reply {
 
         $config  = self::get_config();
         $message = $request->get_param( 'message' );
+        $interactive_reply_id = sanitize_text_field( (string) $request->get_param( 'interactive_reply_id' ) );
         $sender  = $request->get_param( 'sender' );
 
         if ( ! is_string( $sender ) || trim( $sender ) === '' ) {
@@ -791,6 +792,7 @@ class SA_WhatsApp_Reply {
                 if ( is_array( $active_pending ) ) {
                     $guard_plan = SA_Agent_Core::plan_turn( [
                         'message'            => $message,
+                        'interactive_reply_id' => $interactive_reply_id,
                         'sender_hash'        => $identity['sender_hash'],
                         'active_context'     => $active_context,
                         'known_context'      => $known_context,
@@ -1156,6 +1158,7 @@ class SA_WhatsApp_Reply {
             if ( $agent_core_on && ( 'chitchat' === $action || ( 'search' === $action && empty( $analysis['type'] ) ) ) ) {
                 $agent_plan = SA_Agent_Core::plan_turn( [
                     'message'            => $message,
+                    'interactive_reply_id' => $interactive_reply_id,
                     'sender_hash'        => $identity['sender_hash'] ?? '',
                     'history'            => $history,
                     'known_context'      => $known_context,

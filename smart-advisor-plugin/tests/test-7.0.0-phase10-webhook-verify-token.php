@@ -496,55 +496,59 @@ sa_test_assert(
 );
 
 // -----------------------------------------------------------------------------
-// 5. wp-config.php Constant SA_META_WA_VERIFY_TOKEN Strictly Overrides DB
+// 5. 7.0.1 Verify Token Remains DB-Managed Even If Legacy Constant Exists Later
 // -----------------------------------------------------------------------------
-define( 'SA_META_WA_VERIFY_TOKEN', 'wp_config_priority_verify_token_2026' );
+define( 'SA_META_WA_VERIFY_TOKEN', 'wp_config_legacy_verify_token_2026' );
 
-$vt_const_res = SA_WhatsApp_Settings::resolve_meta_credential( 'verify_token' );
+$vt_db_managed = SA_WhatsApp_Settings::resolve_meta_credential( 'verify_token' );
 sa_test_assert(
-    'wp-config' === $vt_const_res['source']
-    && 'wp_config_priority_verify_token_2026' === $vt_const_res['value']
-    && true === $vt_const_res['db_saved'],
-    'SA_META_WA_VERIFY_TOKEN in wp-config.php strictly overrides encrypted DB value'
+    'database' === $vt_db_managed['source']
+    && $db_verify_token === $vt_db_managed['value']
+    && true === $vt_db_managed['db_saved'],
+    '7.0.1 keeps Verify Token DB-managed once migrated/saved even if legacy wp-config constant is defined'
 );
 
-$old_db_vt_req = new WP_REST_Request( 'GET', '/smart-advisor/v1/meta-whatsapp/webhook' );
-$old_db_vt_req->set_param( 'hub.mode', 'subscribe' );
-$old_db_vt_req->set_param( 'hub.verify_token', $db_verify_token );
-$old_db_vt_req->set_param( 'hub.challenge', '44556677' );
+$legacy_vt_req = new WP_REST_Request( 'GET', '/smart-advisor/v1/meta-whatsapp/webhook' );
+$legacy_vt_req->set_param( 'hub.mode', 'subscribe' );
+$legacy_vt_req->set_param( 'hub.verify_token', 'wp_config_legacy_verify_token_2026' );
+$legacy_vt_req->set_param( 'hub.challenge', '44556677' );
 sa_test_assert(
-    403 === SA_Meta_WhatsApp_Webhook::verify( $old_db_vt_req )->get_status(),
-    'Webhook rejects old DB verify_token once SA_META_WA_VERIFY_TOKEN is defined in wp-config.php'
+    403 === SA_Meta_WhatsApp_Webhook::verify( $legacy_vt_req )->get_status(),
+    'Webhook rejects legacy wp-config Verify Token when encrypted DB Verify Token is active'
 );
 
-$const_vt_req = new WP_REST_Request( 'GET', '/smart-advisor/v1/meta-whatsapp/webhook' );
-$const_vt_req->set_param( 'hub.mode', 'subscribe' );
-$const_vt_req->set_param( 'hub.verify_token', 'wp_config_priority_verify_token_2026' );
-$const_vt_req->set_param( 'hub.challenge', '44556677' );
-$const_vt_res = SA_Meta_WhatsApp_Webhook::verify( $const_vt_req );
+$active_db_req = new WP_REST_Request( 'GET', '/smart-advisor/v1/meta-whatsapp/webhook' );
+$active_db_req->set_param( 'hub.mode', 'subscribe' );
+$active_db_req->set_param( 'hub.verify_token', $db_verify_token );
+$active_db_req->set_param( 'hub.challenge', '44556677' );
+$active_db_res = SA_Meta_WhatsApp_Webhook::verify( $active_db_req );
 ob_start();
-$served_const = apply_filters( 'rest_pre_serve_request', false, $const_vt_res, $const_vt_req, null );
-$raw_const    = (string) ob_get_clean();
+$served_db_final = apply_filters( 'rest_pre_serve_request', false, $active_db_res, $active_db_req, null );
+$raw_db_final    = (string) ob_get_clean();
 sa_test_assert(
-    200 === $const_vt_res->get_status() && true === $served_const && '44556677' === $raw_const,
-    'Webhook accepts wp-config.php SA_META_WA_VERIFY_TOKEN and serves raw challenge'
+    200 === $active_db_res->get_status() && true === $served_db_final && '44556677' === $raw_db_final,
+    'Webhook accepts active encrypted DB Verify Token and serves raw challenge'
 );
 
 ob_start();
 SA_WhatsApp_Settings::render();
-$html_const = (string) ob_get_clean();
+$html_final = (string) ob_get_clean();
+$vt_match   = [];
+$vt_editable = preg_match( '/<input id="sa_meta_verify_token"([^>]*)>/', $html_final, $vt_match )
+    && false === strpos( $vt_match[1], 'disabled' );
 sa_test_assert(
-    false !== strpos( $html_const, 'مُعرَّف عبر wp-config.php' )
-    && false !== strpos( $html_const, 'حذف النسخة الاحتياطية في قاعدة البيانات' )
-    && false === strpos( $html_const, 'wp_config_priority_verify_token_2026' )
-    && false === strpos( $html_const, $db_verify_token ),
-    'Rendered settings disables Verify Token input under wp-config.php and never leaks any Verify Token'
+    $vt_editable
+    && false !== strpos( $html_final, 'sa-meta-generate-verify-token' )
+    && false !== strpos( $html_final, 'sa-meta-toggle-secret' )
+    && false !== strpos( $html_final, 'sa-meta-copy-verify-token' )
+    && false === strpos( $html_final, 'wp_config_legacy_verify_token_2026' )
+    && false === strpos( $html_final, $db_verify_token ),
+    'Rendered settings keeps Verify Token editable with 7.0.1 controls and never leaks any Verify Token'
 );
 
 // -----------------------------------------------------------------------------
 // 6. Slashed Special-Character Secret Unslashing + $_GET Fallback + Priority 99
 // -----------------------------------------------------------------------------
-// Confirm rest_pre_serve_request registered at priority 99
 $registered_serve_prio = null;
 foreach ( ( $sa_test_filters['rest_pre_serve_request'] ?? [] ) as $entry ) {
     if ( is_array( $entry['cb'] ) && 'serve_raw_verify_challenge' === ( $entry['cb'][1] ?? '' ) ) {
@@ -553,7 +557,6 @@ foreach ( ( $sa_test_filters['rest_pre_serve_request'] ?? [] ) as $entry ) {
 }
 sa_test_assert( 99 === $registered_serve_prio, 'rest_pre_serve_request filter is registered with priority 99' );
 
-// Simulate WordPress options.php adding magic slashes to special characters in secrets
 $raw_special_secret = "tok'with\"quotes\\slash";
 $slashed_secret     = addslashes( $raw_special_secret );
 sa_p10_submit_form( [ 'meta_app_secret' => $slashed_secret ] );
@@ -562,10 +565,9 @@ sa_test_assert(
     'SA_WhatsApp_Settings::sanitize() unslashes special-character secrets before AES-256-GCM encryption'
 );
 
-// $_GET fallback when WP_REST_Request::get_param() is empty
 $empty_param_req = new WP_REST_Request( 'GET', '/smart-advisor/v1/meta-whatsapp/webhook' );
 $_GET['hub_mode']         = 'subscribe';
-$_GET['hub_verify_token'] = 'wp_config_priority_verify_token_2026';
+$_GET['hub_verify_token'] = $db_verify_token;
 $_GET['hub_challenge']    = '77889900';
 $fallback_get_res = SA_Meta_WhatsApp_Webhook::verify( $empty_param_req );
 unset( $_GET['hub_mode'], $_GET['hub_verify_token'], $_GET['hub_challenge'] );

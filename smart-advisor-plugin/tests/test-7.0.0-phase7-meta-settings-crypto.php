@@ -28,7 +28,7 @@ if ( ! defined( 'AUTH_SALT' ) ) {
 if ( ! defined( 'SECURE_AUTH_SALT' ) ) {
     define( 'SECURE_AUTH_SALT', 'sa-phase7-secure-auth-salt-material-2026' );
 }
-// Verify Token stays exclusively in wp-config.php and must never be replaced.
+// Legacy Verify Token is migrated once into encrypted DB storage; DB becomes its settings source.
 if ( ! defined( 'SA_META_WA_VERIFY_TOKEN' ) ) {
     define( 'SA_META_WA_VERIFY_TOKEN', 'verify_token_phase7_unchanged' );
 }
@@ -485,8 +485,27 @@ sa_test_assert(
     'DB fallback resolves Phone ID, Graph Version, and decrypted secrets accurately when wp-config constants are absent'
 );
 sa_test_assert(
-    'wp-config' === $r_vt['source'] && 'verify_token_phase7_unchanged' === $r_vt['value'],
-    'Existing Verify Token remains exclusively sourced from wp-config.php untouched'
+    'database' === $r_vt['source'] && 'verify_token_phase7_unchanged' === $r_vt['value']
+    && true === $r_vt['db_saved']
+    && ! empty( $sa_test_options[ SA_WhatsApp_Settings::VERIFY_TOKEN_MIGRATION_OPTION ] ),
+    'Legacy wp-config Verify Token is migrated to encrypted DB and becomes settings-managed'
+);
+
+$rotated_verify = 'verify_token_rotated_from_settings_2026';
+sa_phase7_submit_form( [ 'meta_verify_token' => $rotated_verify ] );
+$r_vt_rotated = SA_WhatsApp_Settings::resolve_meta_credential( 'verify_token' );
+sa_test_assert(
+    'database' === $r_vt_rotated['source'] && $rotated_verify === $r_vt_rotated['value'],
+    'Verify Token can be rotated from settings even while legacy wp-config constant remains defined'
+);
+$verify_get = new WP_REST_Request( 'GET' );
+$verify_get->set_param( 'hub_mode', 'subscribe' );
+$verify_get->set_param( 'hub_verify_token', $rotated_verify );
+$verify_get->set_param( 'hub_challenge', 'sa701challenge' );
+$verify_response = SA_Meta_WhatsApp_Webhook::verify( $verify_get );
+sa_test_assert(
+    200 === $verify_response->get_status() && 'sa701challenge' === $verify_response->get_data(),
+    'Meta GET verification uses the newly saved encrypted settings token and returns raw challenge data'
 );
 
 $safe_status = SA_WhatsApp_Settings::get_meta_credentials_status();
@@ -588,6 +607,16 @@ sa_test_assert(
     && false !== strpos( $rendered_html, 'wp-config.php' ),
     'Rendered settings page displays Meta Cloud API section, placeholders, change/delete actions, connection button, and source badges'
 );
+$verify_input_match = [];
+$verify_input_enabled = preg_match( '/<input id="sa_meta_verify_token"([^>]*)>/', $rendered_html, $verify_input_match )
+    && false === strpos( $verify_input_match[1], 'disabled' );
+sa_test_assert(
+    $verify_input_enabled
+    && false !== strpos( $rendered_html, 'sa-meta-generate-verify-token' )
+    && false !== strpos( $rendered_html, 'sa-meta-toggle-secret' )
+    && false !== strpos( $rendered_html, 'sa-meta-copy-verify-token' ),
+    'Verify Token settings field is editable and includes reveal, secure generation, and copy controls'
+);
 sa_test_assert(
     false === strpos( $rendered_html, $secret_tok )
     && false === strpos( $rendered_html, $secret_app )
@@ -643,11 +672,21 @@ sa_phase7_submit_form( [
     'meta_phone_number_id'  => '998877665544',
     'meta_graph_version'    => 'v22.0',
     'clear_meta_app_secret' => '1',
+    'clear_meta_verify_token' => '1',
 ] );
 sa_test_assert(
     ! array_key_exists( SA_WhatsApp_Settings::SECRETS_OPTION, $sa_test_options )
-    && '' === SA_WhatsApp_Settings::get_meta_credential_value( 'app_secret' ),
+    && '' === SA_WhatsApp_Settings::get_meta_credential_value( 'app_secret' )
+    && '' === SA_WhatsApp_Settings::get_meta_credential_value( 'verify_token' ),
     'Deleting last secret cleanly removes sa_whatsapp_meta_secrets option via delete_option'
+);
+$cleared_verify_get = new WP_REST_Request( 'GET' );
+$cleared_verify_get->set_param( 'hub.mode', 'subscribe' );
+$cleared_verify_get->set_param( 'hub.verify_token', 'verify_token_phase7_unchanged' );
+$cleared_verify_get->set_param( 'hub.challenge', 'must-not-pass' );
+sa_test_assert(
+    403 === SA_Meta_WhatsApp_Webhook::verify( $cleared_verify_get )->get_status(),
+    'Clearing settings-managed Verify Token does not silently reactivate the legacy wp-config constant'
 );
 
 // -----------------------------------------------------------------------------

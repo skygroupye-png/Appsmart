@@ -112,11 +112,14 @@ class SA_Settings {
         $position = sanitize_key( $input['position'] ?? ( $old['position'] ?? 'bottom-right' ) );
         $symbol = self::sanitize_icon_symbol( $input['icon_symbol'] ?? ( $old['icon_symbol'] ?? 'دردشة' ) );
 
+        $raw_api_key     = ! empty( $input['api_key'] ) ? ( function_exists( 'wp_unslash' ) ? wp_unslash( $input['api_key'] ) : $input['api_key'] ) : '';
+        $raw_gateway_key = ! empty( $input['gateway_key'] ) ? ( function_exists( 'wp_unslash' ) ? wp_unslash( $input['gateway_key'] ) : $input['gateway_key'] ) : '';
+
         $result = [
             'provider'         => in_array( sanitize_key( $input['provider'] ?? ( $old['provider'] ?? 'gateway' ) ), [ 'gateway', 'gemini', 'ollama' ], true ) ? sanitize_key( $input['provider'] ?? ( $old['provider'] ?? 'gateway' ) ) : 'gateway',
-            'api_key'          => $clear_api ? '' : ( ! empty( $input['api_key'] ) ? trim( sanitize_text_field( $input['api_key'] ) ) : ( $old['api_key'] ?? '' ) ),
+            'api_key'          => $clear_api ? '' : ( '' !== $raw_api_key ? trim( sanitize_text_field( $raw_api_key ) ) : ( $old['api_key'] ?? '' ) ),
             'gateway_url'      => $gateway_url,
-            'gateway_key'      => $clear_gateway ? '' : ( ! empty( $input['gateway_key'] ) ? trim( sanitize_text_field( $input['gateway_key'] ) ) : ( $old['gateway_key'] ?? '' ) ),
+            'gateway_key'      => $clear_gateway ? '' : ( '' !== $raw_gateway_key ? trim( sanitize_text_field( $raw_gateway_key ) ) : ( $old['gateway_key'] ?? '' ) ),
             'model'            => trim( sanitize_text_field( $input['model'] ?? ( $old['model'] ?? 'smart-advisor' ) ) ),
             'ollama_url'       => $ollama_url,
             'ollama_model'     => trim( sanitize_text_field( $input['ollama_model'] ?? ( $old['ollama_model'] ?? 'qwen2.5:1.5b' ) ) ),
@@ -173,6 +176,9 @@ class SA_Settings {
         ];
         if ( in_array( $option, $watched, true ) ) {
             self::clear_option_cache( $option );
+        }
+        if ( self::OPTION === $option && class_exists( 'Core_Gemini' ) && method_exists( 'Core_Gemini', 'reset_all_circuits' ) ) {
+            Core_Gemini::reset_all_circuits();
         }
     }
 
@@ -363,7 +369,10 @@ class SA_Settings {
                 break;
 
             case 'ollama':
-                $url = $c['ollama_url'] ?? 'http://172.18.0.8:11434/v1/chat/completions';
+                $url = trim( (string) ( $c['ollama_url'] ?? 'http://172.18.0.8:11434/v1/chat/completions' ) );
+                if ( '' === $url ) {
+                    wp_send_json_error( [ 'message' => 'Ollama URL فارغ (معطّل)' ] );
+                }
                 $base = preg_replace( '#/(?:v1|api)/.*$#', '', $url );
                 $tags_url = rtrim( $base, '/' ) . '/api/tags';
 
@@ -417,11 +426,15 @@ class SA_Settings {
         $page_ids = $c['display_page_ids'] ?? '';
         $show_guests = array_key_exists( 'display_to_guests', $c ) ? (bool) $c['display_to_guests'] : true;
         $show_logged_in = array_key_exists( 'display_to_logged_in', $c ) ? (bool) $c['display_to_logged_in'] : true;
-        $gateway_url = $c['gateway_url'] ?? '';
-        $version = defined( 'MBA_VERSION' ) ? MBA_VERSION : 'dev';
-        $is_local_gateway = ( $gateway_url !== '' && preg_match( '#^https?://(172\.(1[6-9]|2[0-9]|3[01])\.|192\.168\.|10\.|127\.)#i', $gateway_url ) );
+        $gateway_url       = trim( (string) ( $c['gateway_url'] ?? '' ) );
+        $ollama_url        = trim( (string) ( $c['ollama_url'] ?? 'http://172.18.0.8:11434/v1/chat/completions' ) );
+        $version           = defined( 'MBA_VERSION' ) ? MBA_VERSION : 'dev';
+        $is_local_gateway  = ( $gateway_url !== '' && preg_match( '#^https?://(172\.(1[6-9]|2[0-9]|3[01])\.|192\.168\.|10\.|127\.)#i', $gateway_url ) );
+        $is_local_ollama   = ( $ollama_url !== '' && preg_match( '#^https?://(172\.(1[6-9]|2[0-9]|3[01])\.|192\.168\.|10\.|127\.)#i', $ollama_url ) );
         $has_const_gemini  = defined( 'SA_GEMINI_API_KEY' ) && SA_GEMINI_API_KEY;
         $has_const_gateway = defined( 'SA_GATEWAY_KEY' ) && SA_GATEWAY_KEY;
+        $has_gemini_key    = $has_const_gemini || ! empty( $c['api_key'] );
+        $provider          = $c['provider'] ?? 'gateway';
         ?>
         <div class="wrap" dir="rtl">
             <h1>⚙️ إعدادات Smart Advisor (v<?php echo esc_html( $version ); ?>)</h1>
@@ -430,6 +443,18 @@ class SA_Settings {
             <?php if ( $is_local_gateway ) : ?>
                 <div class="notice notice-warning is-dismissible">
                     <p>⚠️ <strong>تنبيه:</strong> Gateway URL يشير إلى عنوان IP محلي (<code><?php echo esc_html( $gateway_url ); ?></code>). إذا كان المتجر على بيئة أخرى أو خلف Proxy/CDN، قد لا يعمل هذا الرابط.</p>
+                </div>
+            <?php endif; ?>
+
+            <?php if ( $is_local_ollama && in_array( $provider, [ 'gateway', 'ollama' ], true ) ) : ?>
+                <div class="notice notice-warning is-dismissible">
+                    <p>⚠️ <strong>تنبيه Ollama:</strong> الرابط <code><?php echo esc_html( $ollama_url ); ?></code> يشير إلى عنوان شبكة Docker/محلي. إذا لم تكن حاوية Ollama تعمل على هذا العنوان تحديداً، فستظهر أخطاء <code>network_error</code> في السجل. حدّث العنوان أو اتركه فارغاً لتعطيل Ollama.</p>
+                </div>
+            <?php endif; ?>
+
+            <?php if ( ! $has_gemini_key && ( 'gemini' === $provider || ( 'ollama' === $provider && '' === $ollama_url ) ) ) : ?>
+                <div class="notice notice-warning is-dismissible">
+                    <p>⚠️ <strong>تنبيه Gemini:</strong> لا يوجد <code>Gemini API Key</code> مُدخل ولا مزود أساسي نشط. أدخل مفتاح Gemini أو فعّل Gateway / Ollama.</p>
                 </div>
             <?php endif; ?>
 
@@ -522,6 +547,7 @@ class SA_Settings {
                             <input id="sa_ollama_url" type="url" name="<?php echo esc_attr( self::OPTION ); ?>[ollama_url]" value="<?php echo esc_attr( $c['ollama_url'] ?? 'http://172.18.0.8:11434/v1/chat/completions' ); ?>" class="regular-text" dir="ltr" placeholder="http://host:11434/v1/chat/completions">
                             <button type="button" class="button sa-test-btn" data-provider="ollama">اختبار</button>
                             <span class="sa-test-result" id="sa-test-ollama" style="margin-right:10px;font-weight:bold"></span>
+                            <p class="description">اترك الحقل فارغاً لتعطيل Ollama وتجنب محاولات الاتصال وأخطاء <code>network_error</code> في السجل.</p>
                         </td>
                     </tr>
 

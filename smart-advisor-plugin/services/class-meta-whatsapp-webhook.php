@@ -133,6 +133,12 @@ class SA_Meta_WhatsApp_Webhook {
      * Resolve Meta credential honoring strict precedence: wp-config.php constant -> encrypted/saved DB fallback -> default.
      */
     private static function resolve_credential( $field, $const_name, $default = '' ) {
+        // Verify Token is settings-managed after the one-time encrypted migration.
+        // Return even an empty value so clearing it in settings cannot reactivate
+        // the legacy wp-config.php constant behind the administrator's back.
+        if ( 'verify_token' === $field && class_exists( 'SA_WhatsApp_Settings' ) && method_exists( 'SA_WhatsApp_Settings', 'get_meta_credential_value' ) ) {
+            return SA_WhatsApp_Settings::get_meta_credential_value( $field, $default );
+        }
         if ( defined( $const_name ) ) {
             $const_val = trim( (string) constant( $const_name ) );
             if ( '' !== $const_val ) {

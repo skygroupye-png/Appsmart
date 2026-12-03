@@ -4,11 +4,13 @@ if ( ! defined( 'ABSPATH' ) ) exit;
 class SA_WhatsApp_Settings {
     const OPTION                     = 'sa_whatsapp_config';
     const SECRETS_OPTION             = 'sa_whatsapp_meta_secrets';
+    const VERIFY_TOKEN_MIGRATION_OPTION = 'sa_meta_verify_token_migrated_v1';
     const DEFAULT_META_GRAPH_VERSION = 'v23.0';
 
     public static function init() {
         add_action( 'admin_menu', [ __CLASS__, 'menu' ], 45 );
         add_action( 'admin_init', [ __CLASS__, 'register' ] );
+        add_action( 'init', [ __CLASS__, 'migrate_legacy_verify_token' ], 1 );
         add_action( 'wp_ajax_sa_test_meta_connection', [ __CLASS__, 'ajax_test_meta_connection' ] );
         add_filter( 'option_page_capability_sa_whatsapp_group', [ __CLASS__, 'required_capability' ] );
     }
@@ -316,8 +318,66 @@ class SA_WhatsApp_Settings {
     }
 
     /**
-     * Resolve a single Meta WhatsApp setting honoring wp-config.php precedence over database fallback.
-     * NOTE: Internal server-side use only; never pass ['value'] for secrets into HTML/REST/logs.
+     * One-time migration of the effective legacy Verify Token from wp-config.php
+     * into encrypted database storage. After successful migration, the database
+     * is the sole source for Verify Token; the legacy constant is ignored.
+     *
+     * This preserves the currently active token during the transition and allows
+     * administrators to rotate or clear it from the settings screen afterwards.
+     */
+    public static function migrate_legacy_verify_token() {
+        if ( get_option( self::VERIFY_TOKEN_MIGRATION_OPTION, false ) ) {
+            return true;
+        }
+
+        $secrets = self::get_stored_meta_secrets();
+        if ( self::has_wp_config_constant( 'SA_META_WA_VERIFY_TOKEN' ) ) {
+            $legacy_value = trim( (string) constant( 'SA_META_WA_VERIFY_TOKEN' ) );
+            // A previous request may have completed the encrypted write but failed
+            // to persist the migration marker. Detect that case without rotating
+            // the ciphertext on every subsequent request.
+            if ( isset( $secrets['verify_token'] ) && is_array( $secrets['verify_token'] ) ) {
+                $existing_plain = self::decrypt_meta_secret( $secrets['verify_token'], 'verify_token' );
+                if ( is_string( $existing_plain ) && hash_equals( $legacy_value, $existing_plain ) ) {
+                    update_option( self::VERIFY_TOKEN_MIGRATION_OPTION, 1, false );
+                    return true;
+                }
+            }
+            $encrypted   = self::encrypt_meta_secret( $legacy_value, 'verify_token' );
+            if ( is_wp_error( $encrypted ) ) {
+                return false;
+            }
+            // Preserve the credential that was active before this upgrade.
+            $secrets['verify_token'] = $encrypted;
+            if ( ! self::save_stored_meta_secrets( $secrets ) ) {
+                return false;
+            }
+            $check = self::decrypt_meta_secret( $encrypted, 'verify_token' );
+            if ( ! is_string( $check ) || ! hash_equals( $legacy_value, $check ) ) {
+                return false;
+            }
+            update_option( self::VERIFY_TOKEN_MIGRATION_OPTION, 1, false );
+            return true;
+        }
+
+        // If a database token already exists, mark the source transition complete.
+        if ( isset( $secrets['verify_token'] ) && is_array( $secrets['verify_token'] ) ) {
+            $check = self::decrypt_meta_secret( $secrets['verify_token'], 'verify_token' );
+            if ( is_string( $check ) && '' !== $check ) {
+                update_option( self::VERIFY_TOKEN_MIGRATION_OPTION, 1, false );
+                return true;
+            }
+        }
+
+        // Do not mark complete when nothing is configured; a constant may be
+        // added later and should still be eligible for one-time migration.
+        return false;
+    }
+
+    /**
+     * Resolve a single Meta WhatsApp setting. Verify Token uses encrypted DB
+     * storage after one-time migration; other credentials retain wp-config priority.
+     * NOTE: Internal server-side use only; never pass secret values into HTML/REST/logs.
      *
      * @param string $field 'phone_number_id'|'graph_version'|'access_token'|'app_secret'|'verify_token'
      * @return array{value:string,configured:bool,source:string,source_label:string,db_saved:bool,decrypt_error:bool}
@@ -346,7 +406,16 @@ class SA_WhatsApp_Settings {
             $db_saved = isset( $raw_secrets[ $field ] ) && is_array( $raw_secrets[ $field ] );
         }
 
-        if ( '' !== $const_name && self::has_wp_config_constant( $const_name ) ) {
+        if ( 'verify_token' === $field ) {
+            self::migrate_legacy_verify_token();
+            $raw_secrets = self::get_stored_meta_secrets();
+            $db_saved    = isset( $raw_secrets['verify_token'] ) && is_array( $raw_secrets['verify_token'] );
+        }
+
+        // Verify Token is deliberately database-first after migration so its
+        // value can be managed from Smart Advisor settings. Other credentials
+        // keep the established wp-config.php override behavior.
+        if ( 'verify_token' !== $field && '' !== $const_name && self::has_wp_config_constant( $const_name ) ) {
             return [
                 'value'         => trim( (string) constant( $const_name ) ),
                 'configured'    => true,
@@ -420,6 +489,24 @@ class SA_WhatsApp_Settings {
                 'source_label'  => 'قاعدة البيانات (تعذر فك التشفير)',
                 'db_saved'      => true,
                 'decrypt_error' => true,
+            ];
+        }
+
+        // If the one-time migration cannot complete (for example, crypto support
+        // is temporarily unavailable), keep the legacy constant active so Meta
+        // verification does not break during deployment. The settings field stays editable.
+        if (
+            'verify_token' === $field
+            && ! get_option( self::VERIFY_TOKEN_MIGRATION_OPTION, false )
+            && self::has_wp_config_constant( 'SA_META_WA_VERIFY_TOKEN' )
+        ) {
+            return [
+                'value'         => trim( (string) constant( 'SA_META_WA_VERIFY_TOKEN' ) ),
+                'configured'    => true,
+                'source'        => 'wp-config-fallback',
+                'source_label'  => 'wp-config.php (مؤقتاً حتى نجاح النقل)',
+                'db_saved'      => false,
+                'decrypt_error' => false,
             ];
         }
 
@@ -595,7 +682,8 @@ class SA_WhatsApp_Settings {
                         }
                         continue;
                     }
-                    if ( ! self::has_wp_config_constant( $spec['const'] ) && array_key_exists( $spec['input'], $input ) ) {
+                    $field_is_editable = ( 'verify_token' === $s_key ) || ! self::has_wp_config_constant( $spec['const'] );
+                    if ( $field_is_editable && array_key_exists( $spec['input'], $input ) ) {
                         $raw_val    = function_exists( 'wp_unslash' ) ? wp_unslash( (string) $input[ $spec['input'] ] ) : (string) $input[ $spec['input'] ];
                         $raw_secret = trim( (string) preg_replace( '/[\r\n\t\x00-\x1F\x7F]/', '', $raw_val ) );
                         if ( '' === $raw_secret ) {
@@ -1075,6 +1163,9 @@ class SA_WhatsApp_Settings {
                     if ( 'wp-config' === $st['source'] ) {
                         return '<span style="display:inline-block;padding:2px 8px;border-radius:4px;font-size:11px;font-weight:600;background:#edfaef;color:#007017;">🔒 المصدر: wp-config.php</span>';
                     }
+                    if ( 'wp-config-fallback' === $st['source'] ) {
+                        return '<span style="display:inline-block;padding:2px 8px;border-radius:4px;font-size:11px;font-weight:600;background:#fcf0f1;color:#996800;">⚠️ مصدر مؤقت: wp-config.php — تعذر إتمام النقل</span>';
+                    }
                     if ( 'database' === $st['source'] ) {
                         return '<span style="display:inline-block;padding:2px 8px;border-radius:4px;font-size:11px;font-weight:600;background:#f0f6fc;color:#135e96;">🗄️ المصدر: قاعدة البيانات</span>';
                     }
@@ -1169,29 +1260,27 @@ class SA_WhatsApp_Settings {
                     <tr>
                         <th><label for="sa_meta_verify_token">Verify Token (Webhook)</label></th>
                         <td>
-                            <input id="sa_meta_verify_token" type="password" name="<?php echo esc_attr( self::OPTION ); ?>[meta_verify_token]" value="" placeholder="<?php echo esc_attr( $vt_is_const ? 'مُعرَّف عبر wp-config.php' : ( $vt_stat['db_saved'] ? 'محفوظ — اتركه فارغاً للإبقاء عليه' : 'أدخل نفس Verify Token المسجل في Meta...' ) ); ?>" class="regular-text sa-meta-secret-input" dir="ltr" autocomplete="new-password" <?php disabled( $vt_is_const ); ?>>
+                            <input id="sa_meta_verify_token" type="password" name="<?php echo esc_attr( self::OPTION ); ?>[meta_verify_token]" value="" placeholder="<?php echo esc_attr( $vt_stat['db_saved'] ? 'محفوظ — اتركه فارغاً للإبقاء عليه' : 'أدخل نفس Verify Token المسجل في Meta...' ); ?>" class="regular-text sa-meta-secret-input" dir="ltr" autocomplete="new-password">
                             <?php echo $badge_html( $vt_stat ); ?>
-                            <?php if ( ! $vt_is_const && $vt_stat['db_saved'] ) : ?>
+                            <button type="button" class="button button-small sa-meta-toggle-secret" data-target="sa_meta_verify_token">إظهار</button>
+                            <button type="button" class="button button-small" id="sa-meta-generate-verify-token">توليد رمز قوي</button>
+                            <button type="button" class="button button-small" id="sa-meta-copy-verify-token">نسخ الرمز المكتوب</button>
+                            <?php if ( $vt_stat['db_saved'] ) : ?>
                                 <button type="button" class="button button-small sa-meta-change-secret" data-target="sa_meta_verify_token">تغيير Verify Token</button>
                                 <label style="display:inline-flex;align-items:center;gap:6px;margin-right:8px;color:#d63638;font-size:12px;cursor:pointer;">
                                     <input type="checkbox" name="<?php echo esc_attr( self::OPTION ); ?>[clear_meta_verify_token]" value="1" class="sa-meta-clear-secret" data-target="sa_meta_verify_token">
                                     حذف Verify Token المحفوظ
                                 </label>
-                            <?php elseif ( $vt_is_const && $vt_stat['db_saved'] ) : ?>
-                                <label style="display:inline-flex;align-items:center;gap:6px;margin-right:8px;color:#d63638;font-size:12px;cursor:pointer;">
-                                    <input type="checkbox" name="<?php echo esc_attr( self::OPTION ); ?>[clear_meta_verify_token]" value="1">
-                                    حذف النسخة الاحتياطية في قاعدة البيانات
-                                </label>
                             <?php endif; ?>
                             <p class="description">
-                                <?php if ( $vt_is_const ) : ?>
-                                    يُستخدم حالياً ثابت <code>SA_META_WA_VERIFY_TOKEN</code> من <code>wp-config.php</code> بأولوية كاملة دون استبدال.
+                                <?php if ( 'wp-config-fallback' === $vt_stat['source'] ) : ?>
+                                    ⚠️ الرمز الحالي يعمل مؤقتاً من <code>wp-config.php</code> لأن نقله المشفّر لم يكتمل. أدخل الرمز الحالي هنا واحفظه لإتمام النقل.
                                 <?php elseif ( ! empty( $vt_stat['decrypt_error'] ) ) : ?>
-                                    ⚠️ تعذر فك تشفير Verify Token المحفوظ. أدخل القيمة من جديد أو احذفها.
+                                    ⚠️ تعذر فك تشفير Verify Token المحفوظ. أدخل القيمة من جديد أو احذفه.
                                 <?php elseif ( $vt_stat['db_saved'] ) : ?>
-                                    ✅ محفوظ ومشفّر في قاعدة البيانات (AES-256-GCM، autoload=false) ولا يُرسل للمتصفح أبداً.
+                                    ✅ محفوظ ومشفّر في قاعدة البيانات (AES-256-GCM، autoload=false). لا يُرسل الرمز المحفوظ إلى المتصفح؛ اترك الحقل فارغاً للإبقاء عليه.
                                 <?php else : ?>
-                                    أدخل نفس رمز التحقق الذي أدخلته في Meta Developers &gt; WhatsApp &gt; Configuration (لا يتم توليد رمز تلقائياً).
+                                    أدخل رمز التحقق الذي ستستخدمه في Meta Developers &gt; WhatsApp &gt; Configuration، أو ولّد رمزاً قوياً من الزر أعلاه.
                                 <?php endif; ?>
                                 <br>رابط Webhook: <code><?php echo esc_html( rest_url( 'smart-advisor/v1/meta-whatsapp/webhook' ) ); ?></code>
                             </p>
@@ -1270,6 +1359,48 @@ class SA_WhatsApp_Settings {
                             metaRes.style.color = '#d63638';
                         } finally {
                             metaBtn.disabled = false;
+                        }
+                    });
+                }
+                document.querySelectorAll('.sa-meta-toggle-secret').forEach(function(btn){
+                    btn.addEventListener('click', function(){
+                        var target = document.getElementById(btn.getAttribute('data-target'));
+                        if (!target) return;
+                        var reveal = target.type === 'password';
+                        target.type = reveal ? 'text' : 'password';
+                        btn.textContent = reveal ? 'إخفاء' : 'إظهار';
+                    });
+                });
+                var verifyInput = document.getElementById('sa_meta_verify_token');
+                var generateVerify = document.getElementById('sa-meta-generate-verify-token');
+                var copyVerify = document.getElementById('sa-meta-copy-verify-token');
+                if (generateVerify && verifyInput) {
+                    generateVerify.addEventListener('click', function(){
+                        if (!window.crypto || !window.crypto.getRandomValues) {
+                            window.alert('المتصفح لا يدعم التوليد العشوائي الآمن.');
+                            return;
+                        }
+                        var bytes = new Uint8Array(32);
+                        window.crypto.getRandomValues(bytes);
+                        var token = Array.prototype.map.call(bytes, function(b){ return b.toString(16).padStart(2, '0'); }).join('');
+                        verifyInput.value = token;
+                        verifyInput.type = 'text';
+                        verifyInput.focus();
+                    });
+                }
+                if (copyVerify && verifyInput) {
+                    copyVerify.addEventListener('click', async function(){
+                        if (!verifyInput.value) {
+                            window.alert('أدخل أو ولّد الرمز أولاً. الرمز المحفوظ لا يُعرض تلقائياً.');
+                            return;
+                        }
+                        try {
+                            await navigator.clipboard.writeText(verifyInput.value);
+                            copyVerify.textContent = 'تم النسخ';
+                        } catch (e) {
+                            verifyInput.select();
+                            document.execCommand('copy');
+                            copyVerify.textContent = 'تم النسخ';
                         }
                     });
                 }

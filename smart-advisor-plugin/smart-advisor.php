@@ -2,7 +2,7 @@
 /**
  * Plugin Name: Smart Advisor – Modular Commerce AI Agent
  * Description: Smart Advisor 7.0.0 Hybrid AI Agent with Meta WhatsApp Cloud API, Coexistence Outbox & Free Drafts, Rich Product Cards, Verified WooCommerce Cart/Order Tools, and AutoMate AI cooperation.
- * Version: 7.0.0
+ * Version: 7.0.1
  * Author: Smart Advisor
  * Text Domain: smart-advisor
  */
@@ -15,7 +15,7 @@ if ( version_compare( PHP_VERSION, '7.4', '<' ) ) {
     return;
 }
 
-if ( ! defined( 'MBA_VERSION' ) ) define( 'MBA_VERSION', '7.0.0' );
+if ( ! defined( 'MBA_VERSION' ) ) define( 'MBA_VERSION', '7.0.1' );
 if ( ! defined( 'MBA_SANDBOX_PATH' ) ) define( 'MBA_SANDBOX_PATH', plugin_dir_path( __FILE__ ) );
 if ( ! defined( 'MBA_SANDBOX_URL' ) ) define( 'MBA_SANDBOX_URL', plugin_dir_url( __FILE__ ) );
 
@@ -51,6 +51,7 @@ $mba_files = [
     'services/class-qtm-repository.php',
     'services/class-qtm-woocommerce-reader.php',
     'services/class-qtm-ai-generator.php',
+    'services/class-category-response-template-generator.php',
     'services/class-qtm-memory-layer.php',
     'services/class-qtm-dynamic-engine.php',
     'services/class-qtm-learning-service.php',
@@ -66,6 +67,7 @@ $mba_files = [
     'core/class-chat-controller.php',
     'core/class-qtm-rest-controller.php',
     'core/class-qtm-admin.php',
+    'core/class-category-response-templates-admin.php',
     'core/class-frontend.php',
 ];
 
@@ -132,6 +134,7 @@ add_action( 'plugins_loaded', function() {
     if ( class_exists( 'Core_Chat_Controller' ) ) Core_Chat_Controller::init();
     if ( class_exists( 'SA_QTM_REST_Controller' ) ) SA_QTM_REST_Controller::init();
     if ( class_exists( 'SA_QTM_Admin' ) ) SA_QTM_Admin::init();
+    if ( class_exists( 'SA_Category_Response_Templates_Admin' ) ) SA_Category_Response_Templates_Admin::init();
     if ( class_exists( 'SA_Frontend' ) ) SA_Frontend::init();
 }, 10 );
 

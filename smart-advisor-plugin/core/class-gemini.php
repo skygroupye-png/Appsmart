@@ -46,13 +46,14 @@ class Core_Gemini {
     }
 
     public static function chat( $messages, $system_prompt, $enable_web_search = false ) {
-        $provider = Core_Settings::get( 'provider', 'gateway' );
-        $chain    = self::build_chain( $provider );
-        $steps    = [ 'engine_selected' ];
+        $provider           = Core_Settings::get( 'provider', 'gateway' );
+        $chain              = self::build_chain( $provider );
+        $chain_count        = count( $chain );
+        $steps              = [ 'engine_selected' ];
         $fallback_triggered = false;
-        $primary_step = $chain[0] ?? 'gateway';
-        $last_error_code = '';
-        self::$last_trace = [
+        $primary_step       = $chain[0] ?? 'gateway';
+        $last_error_code    = '';
+        self::$last_trace   = [
             'engine'             => self::map_engine_label( $primary_step ),
             'fallback_triggered' => false,
             'error_code'         => '',
@@ -60,6 +61,7 @@ class Core_Gemini {
         ];
 
         foreach ( $chain as $idx => $step ) {
+            $has_next     = ( $idx < ( $chain_count - 1 ) );
             $engine_label = self::map_engine_label( $step );
             if ( $idx > 0 ) {
                 $fallback_triggered = true;
@@ -149,14 +151,34 @@ class Core_Gemini {
                     return $result;
                 }
 
+                // Unconfigured optional fallbacks should not pollute circuit breakers or emit misleading "trying next" errors.
+                if ( 'not_configured' === $code ) {
+                    if ( 0 === $idx ) {
+                        self::throttled_log(
+                            $has_next
+                                ? "{$step} skipped (not_configured) — trying next"
+                                : "{$step} skipped (not_configured) — no fallback configured"
+                        );
+                    }
+                    continue;
+                }
+
                 // Everything else transitions to the next provider:
                 // network_error, rate_limit, not_found, invalid_response, unknown
-                self::throttled_log( "{$step} failed ({$code}) — trying next" );
+                $safe_detail = self::redact_error_text( $result->get_error_message() );
+                if ( '' !== $safe_detail ) {
+                    $safe_detail = function_exists( 'mb_substr' ) ? mb_substr( $safe_detail, 0, 120, 'UTF-8' ) : substr( $safe_detail, 0, 120 );
+                    $log_msg     = "{$step} failed ({$code}: {$safe_detail})";
+                } else {
+                    $log_msg = "{$step} failed ({$code})";
+                }
+                $log_msg .= $has_next ? ' — trying next' : ' — no further fallback';
+                self::throttled_log( $log_msg );
                 self::bump_circuit( $step );
             } else {
                 $last_error_code = 'empty_response';
                 $steps[] = $step . '_empty';
-                self::throttled_log( "{$step} returned empty — trying next" );
+                self::throttled_log( $has_next ? "{$step} returned empty — trying next" : "{$step} returned empty — no further fallback" );
                 self::bump_circuit( $step );
             }
         }
@@ -237,8 +259,31 @@ class Core_Gemini {
     }
 
     private static function reset_circuit( $step ) {
-        delete_transient( self::cb_key( $step ) );
-        delete_transient( self::cb_key( $step ) . '_count' );
+        if ( function_exists( 'delete_transient' ) ) {
+            delete_transient( self::cb_key( $step ) );
+            delete_transient( self::cb_key( $step ) . '_count' );
+        }
+    }
+
+    public static function reset_all_circuits() {
+        foreach ( [ 'gateway', 'ollama', 'gemini' ] as $step ) {
+            self::reset_circuit( $step );
+        }
+    }
+
+    private static function is_private_or_local_url( $url ) {
+        $host = wp_parse_url( (string) $url, PHP_URL_HOST );
+        if ( ! is_string( $host ) || '' === $host ) {
+            return false;
+        }
+        $host = strtolower( trim( $host, '[]' ) );
+        if ( in_array( $host, [ 'localhost', '::1', 'host.docker.internal' ], true ) ) {
+            return true;
+        }
+        if ( substr( $host, -6 ) === '.local' || substr( $host, -9 ) === '.internal' ) {
+            return true;
+        }
+        return (bool) preg_match( '/^(127\.|10\.|192\.168\.|172\.(1[6-9]|2[0-9]|3[01])\.)/', $host );
     }
 
     // -------------------------------------------------------------------------
@@ -309,7 +354,8 @@ class Core_Gemini {
         ] );
 
         if ( is_wp_error( $response ) ) {
-            return new WP_Error( 'network_error', 'تعذر الاتصال بالبوابة' );
+            $reason = self::redact_error_text( $response->get_error_message() );
+            return new WP_Error( 'network_error', '' !== $reason ? 'تعذر الاتصال بالبوابة: ' . $reason : 'تعذر الاتصال بالبوابة' );
         }
 
         $code = (int) wp_remote_retrieve_response_code( $response );
@@ -334,8 +380,14 @@ class Core_Gemini {
     // -------------------------------------------------------------------------
 
     private static function chat_ollama( $messages, $system_prompt ) {
-        $ollama_url   = Core_Settings::get( 'ollama_url', self::OLLAMA_URL );
-        $ollama_model = Core_Settings::get( 'ollama_model', 'qwen2.5:1.5b' );
+        $ollama_url   = trim( (string) Core_Settings::get( 'ollama_url', self::OLLAMA_URL ) );
+        $ollama_model = trim( (string) Core_Settings::get( 'ollama_model', 'qwen2.5:1.5b' ) );
+        if ( '' === $ollama_url ) {
+            return new WP_Error( 'not_configured', 'رابط Ollama غير معد' );
+        }
+        if ( '' === $ollama_model ) {
+            $ollama_model = 'qwen2.5:1.5b';
+        }
 
         $contents = [];
         if ( ! empty( $system_prompt ) ) {
@@ -372,14 +424,16 @@ class Core_Gemini {
             ];
         }
 
+        $default_timeout = self::is_private_or_local_url( $ollama_url ) ? 6 : 20;
         $response = wp_remote_post( $ollama_url, [
-            'timeout' => apply_filters( 'sa_ai_http_timeout', 20 ),
+            'timeout' => apply_filters( 'sa_ai_http_timeout', $default_timeout ),
             'headers' => [ 'Content-Type' => 'application/json' ],
             'body'    => wp_json_encode( $body ),
         ] );
 
         if ( is_wp_error( $response ) ) {
-            return new WP_Error( 'network_error', 'تعذر الاتصال بـ Ollama' );
+            $reason = self::redact_error_text( $response->get_error_message() );
+            return new WP_Error( 'network_error', '' !== $reason ? 'تعذر الاتصال بـ Ollama: ' . $reason : 'تعذر الاتصال بـ Ollama' );
         }
 
         $code = (int) wp_remote_retrieve_response_code( $response );
@@ -424,8 +478,8 @@ class Core_Gemini {
             $body['systemInstruction'] = [ 'parts' => [ [ 'text' => $system_prompt ] ] ];
         }
 
-        $model = Core_Settings::get( 'model', 'gemini-2.5-flash' );
-        if ( $model === '' || $model === 'smart-advisor' ) {
+        $model = trim( (string) Core_Settings::get( 'model', 'gemini-2.5-flash' ) );
+        if ( '' === $model || 'smart-advisor' === $model || 0 !== stripos( $model, 'gemini' ) ) {
             $model = 'gemini-2.5-flash';
         }
         $model = preg_replace( '/[^a-zA-Z0-9._-]/', '', $model );
@@ -446,7 +500,8 @@ class Core_Gemini {
         );
 
         if ( is_wp_error( $response ) ) {
-            return new WP_Error( 'network_error', 'تعذر الاتصال بجوجل' );
+            $reason = self::redact_error_text( $response->get_error_message() );
+            return new WP_Error( 'network_error', '' !== $reason ? 'تعذر الاتصال بجوجل: ' . $reason : 'تعذر الاتصال بجوجل' );
         }
 
         $code = (int) wp_remote_retrieve_response_code( $response );

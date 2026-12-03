@@ -80,6 +80,7 @@ class SA_Agent_Core {
     public static function plan_turn( array $input ) {
         $start_ms    = (int) round( microtime( true ) * 1000 );
         $message     = trim( (string) ( $input['message'] ?? '' ) );
+        $interactive_reply_id = sanitize_text_field( (string) ( $input['interactive_reply_id'] ?? '' ) );
         $sender_hash = trim( (string) ( $input['sender_hash'] ?? '' ) );
         $history     = is_array( $input['history'] ?? null ) ? $input['history'] : [];
         $active_ctx  = is_array( $input['active_context'] ?? null ) ? $input['active_context'] : [];
@@ -93,7 +94,7 @@ class SA_Agent_Core {
         if ( '' !== $sender_hash && class_exists( 'SA_Agent_Store' ) ) {
             $pending = SA_Agent_Store::get_active_pending_action( $sender_hash );
             if ( is_array( $pending ) ) {
-                $decision = self::detect_pending_decision( $message );
+                $decision = self::detect_pending_decision( $message, $interactive_reply_id );
                 if ( '' !== $decision ) {
                     $intent = ( 'approve' === $decision ) ? self::INTENT_PENDING_CONFIRM : self::INTENT_PENDING_REJECT;
                     return self::finalize_plan( [
@@ -156,7 +157,11 @@ class SA_Agent_Core {
     /**
      * Detect approve/reject confirmation phrases for active pending actions.
      */
-    public static function detect_pending_decision( $message ) {
+    public static function detect_pending_decision( $message, $interactive_reply_id = '' ) {
+        $interactive_reply_id = sanitize_key( (string) $interactive_reply_id );
+        if ( 'sa_cart_approve' === $interactive_reply_id ) { return 'approve'; }
+        if ( in_array( $interactive_reply_id, [ 'sa_cart_cancel', 'sa_cart_reject' ], true ) ) { return 'reject'; }
+
         $norm = self::normalize_ar( $message );
         $len  = self::utf8_len( $norm );
         if ( '' === $norm || $len > 45 ) {
@@ -371,14 +376,15 @@ PROMPT;
 
         $attrs_raw  = is_array( $parsed['attributes'] ?? null ) ? $parsed['attributes'] : [];
         $need_specs = is_array( $need_profile['specs'] ?? null ) ? $need_profile['specs'] : [];
+        // Deterministic constraints from the customer's message are authoritative.
         $attributes = [
-            'brand'      => sanitize_text_field( (string) ( $attrs_raw['brand'] ?? $need_specs['brand'] ?? '' ) ),
-            'color'      => sanitize_text_field( (string) ( $attrs_raw['color'] ?? $need_specs['color'] ?? '' ) ),
-            'size'       => sanitize_text_field( (string) ( $attrs_raw['size'] ?? $need_specs['size'] ?? '' ) ),
-            'gender'     => sanitize_text_field( (string) ( $attrs_raw['gender'] ?? $need_specs['gender'] ?? '' ) ),
-            'budget_max' => ( isset( $attrs_raw['budget_max'] ) && is_numeric( $attrs_raw['budget_max'] ) && (float) $attrs_raw['budget_max'] > 0 )
-                ? (float) $attrs_raw['budget_max']
-                : ( $need_profile['budget_max'] ?? null ),
+            'brand'      => sanitize_text_field( (string) ( ! empty( $need_specs['brand'] ) ? $need_specs['brand'] : ( $attrs_raw['brand'] ?? '' ) ) ),
+            'color'      => sanitize_text_field( (string) ( ! empty( $need_specs['color'] ) ? $need_specs['color'] : ( $attrs_raw['color'] ?? '' ) ) ),
+            'size'       => sanitize_text_field( (string) ( ! empty( $need_specs['size'] ) ? $need_specs['size'] : ( $attrs_raw['size'] ?? '' ) ) ),
+            'gender'     => sanitize_text_field( (string) ( ! empty( $need_specs['gender'] ) ? $need_specs['gender'] : ( $attrs_raw['gender'] ?? '' ) ) ),
+            'budget_max' => ( null !== ( $need_profile['budget_max'] ?? null ) && (float) $need_profile['budget_max'] > 0 )
+                ? (float) $need_profile['budget_max']
+                : ( ( isset( $attrs_raw['budget_max'] ) && is_numeric( $attrs_raw['budget_max'] ) && (float) $attrs_raw['budget_max'] > 0 ) ? (float) $attrs_raw['budget_max'] : null ),
         ];
 
         $safe_reply = self::sanitize_safe_reply( (string) ( $parsed['safe_reply'] ?? '' ) );
@@ -451,7 +457,14 @@ PROMPT;
                 'tool'               => self::TOOL_SMART_SEARCH,
                 'search_query'       => (string) ( $active_ctx['product_type'] ?? $known_ctx['type'] ?? $keywords ),
                 'category_hint'      => sanitize_text_field( (string) ( $active_ctx['category_name'] ?? $active_ctx['product_type'] ?? $known_ctx['type'] ?? '' ) ),
-                'attributes'         => [ 'budget_max' => $active_ctx['filters']['budget_max'] ?? $budget_max ],
+                'attributes'         => array_filter( [
+                    'budget_max' => $active_ctx['filters']['budget_max'] ?? $budget_max,
+                    'gender'     => $need['specs']['gender'] ?? '',
+                    'style'      => $need['specs']['style'] ?? '',
+                    'color'      => $need['specs']['color'] ?? '',
+                    'size'       => $need['specs']['size'] ?? '',
+                    'brand'      => $need['specs']['brand'] ?? '',
+                ], static function ( $value ) { return null !== $value && '' !== (string) $value; } ),
                 'need_profile'       => $need,
                 'requires_approval'  => false,
                 'confidence'         => 0.9,
@@ -819,7 +832,7 @@ PROMPT;
             return null;
         }
         // Explicitly support "من 100 الى 300" / "بين 100 و 300"
-        if ( preg_match( '/(?:من|بين)\s*(\d+(?:\.\d+)?)\s*(?:الى|حتي|حتى|و|\-)\s*(\d+(?:\.\d+)?)/u', $norm, $rm ) ) {
+        if ( preg_match( '/(?:من|بين)\s*(\d+(?:\.\d+)?)\s*(?:الى|الي|حتي|حتى|و|\-)\s*(\d+(?:\.\d+)?)/u', $norm, $rm ) ) {
             $hi = (float) $rm[2];
             if ( $hi > 0 ) {
                 return $hi;
@@ -847,7 +860,7 @@ PROMPT;
         }
         // Strip budget phrase first so price digits do not pollute product name search
         $clean = preg_replace(
-            '/(?:من|بين)\s*\d+(?:\.\d+)?\s*(?:الى|حتي|حتى|و|\-)\s*\d+(?:\.\d+)?|(?:تحت|اقل من|دون|بحدود|في حدود|ميزانيه|ميزانيتي|لا يتجاوز|ما يتجاوز|لا يزيد عن|ما يزيد عن|حد اقصي|بحد اقصي|حتي|حتى|بسعر لا يتجاوز|بسعر)\s*[:\-]?\s*\d+(?:\.\d+)?\s*(?:ريال|ر\.?س|رس|درهم|دولار|جنيه|دينار)?/u',
+            '/(?:من|بين)\s*\d+(?:\.\d+)?\s*(?:الى|الي|حتي|حتى|و|\-)\s*\d+(?:\.\d+)?|(?:تحت|اقل من|دون|بحدود|في حدود|ميزانيه|ميزانيتي|لا يتجاوز|ما يتجاوز|لا يزيد عن|ما يزيد عن|حد اقصي|بحد اقصي|حتي|حتى|بسعر لا يتجاوز|بسعر)\s*[:\-]?\s*\d+(?:\.\d+)?\s*(?:ريال|ر\.?س|رس|درهم|دولار|جنيه|دينار)?/u',
             ' ',
             $norm
         );
@@ -1031,6 +1044,8 @@ PROMPT;
             $s
         );
         $s = function_exists( 'mb_strtolower' ) ? mb_strtolower( $s, 'UTF-8' ) : strtolower( $s );
+        // Preserve numeric thousands separators before punctuation cleanup.
+        $s = (string) preg_replace( '/(?<=\d)[,\x{066C}](?=\d)/u', '', $s );
         $s = preg_replace( '/[؟?!.,،؛:"\'()\[\]{}\/\\\\]+/u', ' ', (string) $s );
         $s = (string) preg_replace( '/(?:(?<=^)|(?<=\s))(تبيعون|تبيعو|معاكم|عندكم)(?=[\x{0621}-\x{064A}]{4,})/u', '$1 ', $s );
         return trim( preg_replace( '/\s+/u', ' ', (string) $s ) );
