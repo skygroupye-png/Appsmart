@@ -2,7 +2,8 @@
 if ( ! defined( 'ABSPATH' ) ) exit;
 
 class SA_Settings {
-    const OPTION = 'sa_config';
+    const OPTION            = 'sa_config';
+    const AI_TEST_TRANSIENT = 'sa_ai_last_test_v1';
 
     private static $pending_writes = [];
 
@@ -10,10 +11,55 @@ class SA_Settings {
         self::maybe_migrate_legacy_settings();
         add_action( 'admin_menu', [ __CLASS__, 'add_menu' ] );
         add_action( 'admin_init', [ __CLASS__, 'register_settings' ] );
+        add_action( 'admin_enqueue_scripts', [ __CLASS__, 'enqueue_admin_assets' ] );
         add_action( 'wp_ajax_sa_test_provider', [ __CLASS__, 'ajax_test_provider' ] );
         add_action( 'updated_option', [ __CLASS__, 'on_option_saved' ] );
         add_action( 'added_option', [ __CLASS__, 'on_option_saved' ] );
         add_filter( 'pre_set_transient_settings_errors', [ __CLASS__, 'verify_settings_errors_transient' ] );
+    }
+
+    public static function enqueue_admin_assets() {
+        $page = isset( $_GET['page'] ) ? sanitize_key( (string) wp_unslash( $_GET['page'] ) ) : '';
+        if ( ! in_array( $page, [ 'smart-advisor', 'sa-whatsapp', 'sa-customer-service', 'smart-advisor-diagnostics' ], true ) ) {
+            return;
+        }
+        $ver = defined( 'MBA_VERSION' ) ? MBA_VERSION : '7.0.1';
+        if ( defined( 'MBA_SANDBOX_URL' ) && function_exists( 'wp_enqueue_style' ) ) {
+            wp_enqueue_style( 'sa-admin-ui', MBA_SANDBOX_URL . 'assets/css/sa-admin.css', [], $ver );
+        }
+        if ( defined( 'MBA_SANDBOX_URL' ) && function_exists( 'wp_enqueue_script' ) ) {
+            wp_enqueue_script( 'sa-admin-ui', MBA_SANDBOX_URL . 'assets/js/sa-admin.js', [], $ver, true );
+        }
+    }
+
+    private static function save_provider_test_result( $provider, $ok, $http_code, $message ) {
+        if ( ! function_exists( 'get_transient' ) || ! function_exists( 'set_transient' ) ) {
+            return;
+        }
+        $all = get_transient( self::AI_TEST_TRANSIENT );
+        if ( ! is_array( $all ) ) {
+            $all = [];
+        }
+        $clean_msg = sanitize_text_field( (string) $message );
+        if ( class_exists( 'SA_Diagnostic_Logger' ) && method_exists( 'SA_Diagnostic_Logger', 'redact_text' ) ) {
+            $clean_msg = SA_Diagnostic_Logger::redact_text( $clean_msg );
+        }
+        $all[ sanitize_key( (string) $provider ) ] = [
+            'ok'        => (bool) $ok,
+            'http_code' => (int) $http_code,
+            'message'   => substr( $clean_msg, 0, 180 ),
+            'tested_at' => time(),
+        ];
+        $ttl = defined( 'DAY_IN_SECONDS' ) ? ( 7 * DAY_IN_SECONDS ) : 604800;
+        set_transient( self::AI_TEST_TRANSIENT, $all, $ttl );
+    }
+
+    public static function get_last_provider_tests() {
+        if ( ! function_exists( 'get_transient' ) ) {
+            return [];
+        }
+        $raw = get_transient( self::AI_TEST_TRANSIENT );
+        return is_array( $raw ) ? $raw : [];
     }
 
     /** نقل إعدادات الإصدارات السابقة دون حذف الخيار القديم. */
@@ -318,11 +364,23 @@ class SA_Settings {
         $c = get_option( self::OPTION, [] );
         if ( ! is_array( $c ) ) $c = [];
 
+        $reply_ok = function( $prov, $code, $msg ) {
+            self::save_provider_test_result( $prov, true, $code, $msg );
+            wp_send_json_success( [ 'message' => $msg, 'http_code' => (int) $code, 'tested_at' => time() ] );
+        };
+        $reply_err = function( $prov, $code, $msg ) {
+            self::save_provider_test_result( $prov, false, $code, $msg );
+            wp_send_json_error( [ 'message' => $msg, 'http_code' => (int) $code, 'tested_at' => time() ] );
+        };
+
         switch ( $provider ) {
 
             case 'gateway':
                 $url = $c['gateway_url'] ?? '';
-                if ( empty( $url ) ) wp_send_json_error( [ 'message' => 'Gateway URL فارغ' ] );
+                if ( empty( $url ) ) {
+                    $reply_err( 'gateway', 400, 'Gateway URL فارغ' );
+                    return;
+                }
 
                 $key = self::get( 'gateway_key', '' );
                 $headers = [ 'Content-Type' => 'application/json' ];
@@ -334,15 +392,18 @@ class SA_Settings {
 
                 $response = wp_remote_get( $test_url, [ 'timeout' => 10, 'headers' => $headers ] );
                 if ( is_wp_error( $response ) ) {
-                    wp_send_json_error( [ 'message' => 'خطأ شبكة: ' . esc_html( $response->get_error_message() ) ] );
+                    $reply_err( 'gateway', 502, 'خطأ شبكة: ' . esc_html( $response->get_error_message() ) );
+                    return;
                 }
 
                 $code = (int) wp_remote_retrieve_response_code( $response );
                 if ( $code >= 200 && $code < 300 ) {
-                    wp_send_json_success( [ 'message' => "يعمل (HTTP {$code})" ] );
+                    $reply_ok( 'gateway', $code, "يعمل (HTTP {$code})" );
+                    return;
                 }
                 if ( $code === 401 || $code === 403 ) {
-                    wp_send_json_error( [ 'message' => "المفتاح مرفوض (HTTP {$code})" ] );
+                    $reply_err( 'gateway', $code, "المفتاح مرفوض (HTTP {$code})" );
+                    return;
                 }
 
                 // /models not supported → try minimal chat (1 token cost)
@@ -357,28 +418,32 @@ class SA_Settings {
                         ] ),
                     ] );
                     if ( is_wp_error( $response ) ) {
-                        wp_send_json_error( [ 'message' => 'خطأ شبكة' ] );
+                        $reply_err( 'gateway', 502, 'خطأ شبكة' );
+                        return;
                     }
                     $code = (int) wp_remote_retrieve_response_code( $response );
                     if ( $code >= 200 && $code < 300 ) {
-                        wp_send_json_success( [ 'message' => "يعمل (HTTP {$code})" ] );
+                        $reply_ok( 'gateway', $code, "يعمل (HTTP {$code})" );
+                        return;
                     }
                 }
 
-                wp_send_json_error( [ 'message' => "HTTP {$code}" ] );
-                break;
+                $reply_err( 'gateway', $code, "HTTP {$code}" );
+                return;
 
             case 'ollama':
                 $url = trim( (string) ( $c['ollama_url'] ?? 'http://172.18.0.8:11434/v1/chat/completions' ) );
                 if ( '' === $url ) {
-                    wp_send_json_error( [ 'message' => 'Ollama URL فارغ (معطّل)' ] );
+                    $reply_err( 'ollama', 400, 'Ollama URL فارغ (معطّل)' );
+                    return;
                 }
                 $base = preg_replace( '#/(?:v1|api)/.*$#', '', $url );
                 $tags_url = rtrim( $base, '/' ) . '/api/tags';
 
                 $response = wp_remote_get( $tags_url, [ 'timeout' => 10 ] );
                 if ( is_wp_error( $response ) ) {
-                    wp_send_json_error( [ 'message' => 'خطأ شبكة: ' . esc_html( $response->get_error_message() ) ] );
+                    $reply_err( 'ollama', 502, 'خطأ شبكة: ' . esc_html( $response->get_error_message() ) );
+                    return;
                 }
                 $code = (int) wp_remote_retrieve_response_code( $response );
                 if ( $code >= 200 && $code < 300 ) {
@@ -387,45 +452,53 @@ class SA_Settings {
                     $summary = ! empty( $models )
                         ? ' — نماذج: ' . implode( ', ', array_slice( $models, 0, 3 ) )
                         : '';
-                    wp_send_json_success( [ 'message' => "يعمل (HTTP {$code}){$summary}" ] );
+                    $reply_ok( 'ollama', $code, "يعمل (HTTP {$code}){$summary}" );
+                    return;
                 }
-                wp_send_json_error( [ 'message' => "HTTP {$code}" ] );
-                break;
+                $reply_err( 'ollama', $code, "HTTP {$code}" );
+                return;
 
             case 'gemini':
                 $key = self::get( 'api_key', '' );
-                if ( empty( $key ) ) wp_send_json_error( [ 'message' => 'Gemini API Key فارغ' ] );
+                if ( empty( $key ) ) {
+                    $reply_err( 'gemini', 400, 'Gemini API Key فارغ' );
+                    return;
+                }
 
                 $response = wp_remote_get(
                     'https://generativelanguage.googleapis.com/v1beta/models',
                     [ 'timeout' => 10, 'headers' => [ 'x-goog-api-key' => $key ] ]
                 );
                 if ( is_wp_error( $response ) ) {
-                    wp_send_json_error( [ 'message' => 'خطأ شبكة: ' . esc_html( $response->get_error_message() ) ] );
+                    $reply_err( 'gemini', 502, 'خطأ شبكة: ' . esc_html( $response->get_error_message() ) );
+                    return;
                 }
                 $code = (int) wp_remote_retrieve_response_code( $response );
                 if ( $code >= 200 && $code < 300 ) {
-                    wp_send_json_success( [ 'message' => "يعمل (HTTP {$code})" ] );
+                    $reply_ok( 'gemini', $code, "يعمل (HTTP {$code})" );
+                    return;
                 }
                 if ( $code === 400 || $code === 401 || $code === 403 ) {
-                    wp_send_json_error( [ 'message' => "المفتاح مرفوض (HTTP {$code})" ] );
+                    $reply_err( 'gemini', $code, "المفتاح مرفوض (HTTP {$code})" );
+                    return;
                 }
-                wp_send_json_error( [ 'message' => "HTTP {$code}" ] );
-                break;
+                $reply_err( 'gemini', $code, "HTTP {$code}" );
+                return;
 
             default:
                 wp_send_json_error( [ 'message' => 'مزود غير معروف' ] );
+                return;
         }
     }
 
     public static function render() {
         if ( ! current_user_can( 'manage_options' ) ) return;
-        $c = get_option( self::OPTION, [] );
+        $c                 = get_option( self::OPTION, [] );
         if ( ! is_array( $c ) ) $c = [];
-        $mode = $c['display_mode'] ?? 'all';
-        $page_ids = $c['display_page_ids'] ?? '';
-        $show_guests = array_key_exists( 'display_to_guests', $c ) ? (bool) $c['display_to_guests'] : true;
-        $show_logged_in = array_key_exists( 'display_to_logged_in', $c ) ? (bool) $c['display_to_logged_in'] : true;
+        $mode              = $c['display_mode'] ?? 'all';
+        $page_ids          = $c['display_page_ids'] ?? '';
+        $show_guests       = array_key_exists( 'display_to_guests', $c ) ? (bool) $c['display_to_guests'] : true;
+        $show_logged_in    = array_key_exists( 'display_to_logged_in', $c ) ? (bool) $c['display_to_logged_in'] : true;
         $gateway_url       = trim( (string) ( $c['gateway_url'] ?? '' ) );
         $ollama_url        = trim( (string) ( $c['ollama_url'] ?? 'http://172.18.0.8:11434/v1/chat/completions' ) );
         $version           = defined( 'MBA_VERSION' ) ? MBA_VERSION : 'dev';
@@ -434,222 +507,390 @@ class SA_Settings {
         $has_const_gemini  = defined( 'SA_GEMINI_API_KEY' ) && SA_GEMINI_API_KEY;
         $has_const_gateway = defined( 'SA_GATEWAY_KEY' ) && SA_GATEWAY_KEY;
         $has_gemini_key    = $has_const_gemini || ! empty( $c['api_key'] );
+        $has_gateway_key   = $has_const_gateway || ! empty( $c['gateway_key'] );
         $provider          = $c['provider'] ?? 'gateway';
+        $test_nonce        = wp_create_nonce( 'sa_test_provider' );
+        $last_tests        = self::get_last_provider_tests();
+
+        $chains = [
+            'gateway' => 'NewAPI Gateway → Ollama/Qwen → Gemini Direct',
+            'ollama'  => 'Ollama/Qwen → Gemini Direct',
+            'gemini'  => 'Gemini Direct فقط',
+        ];
+        $active_chain = $chains[ $provider ] ?? $chains['gateway'];
+
+        $render_test_badge = function( $prov ) use ( $last_tests ) {
+            if ( empty( $last_tests[ $prov ] ) || ! is_array( $last_tests[ $prov ] ) ) {
+                return [ 'class' => 'sa-badge--neutral', 'text' => 'لم يُختبر بعد' ];
+            }
+            $t    = $last_tests[ $prov ];
+            $ok   = ! empty( $t['ok'] );
+            $time = ! empty( $t['tested_at'] ) ? date_i18n( 'Y-m-d H:i', (int) $t['tested_at'] ) : '';
+            $msg  = trim( (string) ( $t['message'] ?? '' ) );
+            $txt  = ( $ok ? '✅ ' : '❌ ' ) . ( '' !== $msg ? $msg : ( $ok ? 'يعمل' : 'فشل' ) ) . ( '' !== $time ? ' (' . $time . ')' : '' );
+            return [ 'class' => $ok ? 'sa-badge--success' : 'sa-badge--danger', 'text' => $txt ];
+        };
+
+        $gw_badge  = $render_test_badge( 'gateway' );
+        $ol_badge  = $render_test_badge( 'ollama' );
+        $gem_badge = $render_test_badge( 'gemini' );
         ?>
-        <div class="wrap" dir="rtl">
-            <h1>⚙️ إعدادات Smart Advisor (v<?php echo esc_html( $version ); ?>)</h1>
+        <div class="wrap sa-admin-wrap" dir="rtl">
+            <div class="sa-page-header">
+                <div class="sa-page-title-row">
+                    <h1 class="sa-page-title">
+                        ⚙️ مركز إعدادات الوكيل الذكي ومزودي الذكاء
+                        <span class="sa-badge sa-badge--primary">v<?php echo esc_html( $version ); ?></span>
+                    </h1>
+                    <p class="sa-page-subtitle">إدارة سلسلة مزودي الذكاء الاصطناعي (NewAPI Gateway ثم Ollama/Qwen ثم Gemini) ومظهر نافذة المحادثة والجمهور المستهدف.</p>
+                </div>
+                <div class="sa-header-links">
+                    <a class="sa-btn sa-btn--sm" href="<?php echo esc_url( admin_url( 'admin.php?page=sa-customer-service' ) ); ?>">🤖 خدمة العملاء والشخصية</a>
+                    <a class="sa-btn sa-btn--sm" href="<?php echo esc_url( admin_url( 'admin.php?page=sa-whatsapp' ) ); ?>">💬 WhatsApp &amp; AutoMate</a>
+                    <a class="sa-btn sa-btn--sm" href="<?php echo esc_url( admin_url( 'admin.php?page=smart-advisor-diagnostics' ) ); ?>">🩺 سجل التشخيص</a>
+                </div>
+            </div>
+
             <?php self::render_save_notices(); ?>
 
+            <!-- Status Overview Dashboard -->
+            <div class="sa-status-grid">
+                <div class="sa-stat-tile is-primary">
+                    <div class="sa-stat-label">سلسلة المزودين النشطة</div>
+                    <div class="sa-stat-val"><?php echo esc_html( strtoupper( $provider ) ); ?> أولاً</div>
+                    <div class="sa-stat-meta" dir="ltr"><?php echo esc_html( $active_chain ); ?></div>
+                </div>
+                <div class="sa-stat-tile <?php echo '' !== $gateway_url ? 'is-success' : 'is-warning'; ?>">
+                    <div class="sa-stat-label">1. NewAPI Gateway</div>
+                    <div class="sa-stat-val"><?php echo '' !== $gateway_url ? 'مُعدّ' : 'غير مُعدّ'; ?></div>
+                    <div class="sa-stat-meta">المفتاح: <?php echo $has_gateway_key ? 'محفوظ' : 'غير محفوظ'; ?> | <?php echo esc_html( $gw_badge['text'] ); ?></div>
+                </div>
+                <div class="sa-stat-tile <?php echo '' !== $ollama_url ? 'is-success' : 'is-warning'; ?>">
+                    <div class="sa-stat-label">2. Ollama / Qwen</div>
+                    <div class="sa-stat-val"><?php echo '' !== $ollama_url ? esc_html( (string) ( $c['ollama_model'] ?? 'qwen2.5:1.5b' ) ) : 'معطّل'; ?></div>
+                    <div class="sa-stat-meta"><?php echo esc_html( $ol_badge['text'] ); ?></div>
+                </div>
+                <div class="sa-stat-tile <?php echo $has_gemini_key ? 'is-success' : 'is-warning'; ?>">
+                    <div class="sa-stat-label">3. Gemini Direct</div>
+                    <div class="sa-stat-val"><?php echo $has_gemini_key ? 'مفتاح محفوظ' : 'غير مُعدّ'; ?></div>
+                    <div class="sa-stat-meta"><?php echo esc_html( $gem_badge['text'] ); ?></div>
+                </div>
+            </div>
+
             <?php if ( $is_local_gateway ) : ?>
-                <div class="notice notice-warning is-dismissible">
-                    <p>⚠️ <strong>تنبيه:</strong> Gateway URL يشير إلى عنوان IP محلي (<code><?php echo esc_html( $gateway_url ); ?></code>). إذا كان المتجر على بيئة أخرى أو خلف Proxy/CDN، قد لا يعمل هذا الرابط.</p>
+                <div class="sa-alert sa-alert--warning">
+                    <strong>⚠️ تنبيه عنوان Gateway محلي:</strong>
+                    <span>Gateway URL يشير إلى عنوان IP محلي (<code dir="ltr"><?php echo esc_html( $gateway_url ); ?></code>). إذا كان المتجر على بيئة أخرى أو خلف Proxy/CDN، قد لا يعمل هذا الرابط.</span>
                 </div>
             <?php endif; ?>
 
             <?php if ( $is_local_ollama && in_array( $provider, [ 'gateway', 'ollama' ], true ) ) : ?>
-                <div class="notice notice-warning is-dismissible">
-                    <p>⚠️ <strong>تنبيه Ollama:</strong> الرابط <code><?php echo esc_html( $ollama_url ); ?></code> يشير إلى عنوان شبكة Docker/محلي. إذا لم تكن حاوية Ollama تعمل على هذا العنوان تحديداً، فستظهر أخطاء <code>network_error</code> في السجل. حدّث العنوان أو اتركه فارغاً لتعطيل Ollama.</p>
+                <div class="sa-alert sa-alert--warning">
+                    <strong>⚠️ تنبيه Ollama على شبكة داخلية:</strong>
+                    <span>الرابط <code dir="ltr"><?php echo esc_html( $ollama_url ); ?></code> يشير إلى عنوان شبكة Docker/محلي. إذا لم تكن حاوية Ollama تعمل على هذا العنوان تحديداً، فستظهر أخطاء <code>network_error</code> في السجل. حدّث العنوان أو اتركه فارغاً لتعطيل Ollama.</span>
                 </div>
             <?php endif; ?>
 
             <?php if ( ! $has_gemini_key && ( 'gemini' === $provider || ( 'ollama' === $provider && '' === $ollama_url ) ) ) : ?>
-                <div class="notice notice-warning is-dismissible">
-                    <p>⚠️ <strong>تنبيه Gemini:</strong> لا يوجد <code>Gemini API Key</code> مُدخل ولا مزود أساسي نشط. أدخل مفتاح Gemini أو فعّل Gateway / Ollama.</p>
+                <div class="sa-alert sa-alert--warning">
+                    <strong>⚠️ تنبيه Gemini:</strong>
+                    <span>لا يوجد <code>Gemini API Key</code> مُدخل ولا مزود أساسي نشط. أدخل مفتاح Gemini أو فعّل Gateway / Ollama.</span>
                 </div>
             <?php endif; ?>
 
-            <div class="notice notice-info is-dismissible" style="border-right-color:#2271b1">
-                <p><strong>🔄 سلسلة الاحتياطي الفعلية:</strong>
-                    <?php
-                    $provider = $c['provider'] ?? 'gateway';
-                    $chains = [
-                        'gateway' => 'Gateway → Ollama → Gemini Direct',
-                        'ollama'  => 'Ollama → Gemini Direct',
-                        'gemini'  => 'Gemini Direct فقط',
-                    ];
-                    echo esc_html( $chains[ $provider ] ?? 'Gateway → Ollama → Gemini Direct' );
-                    ?>
-                </p>
-            </div>
-
             <form method="post" action="options.php">
                 <?php settings_fields( 'sa_group' ); ?>
-                <h2 class="title">🤖 محرك الذكاء الاصطناعي</h2>
-                <table class="form-table">
-                    <tr>
-                        <th>مزود الذكاء الاصطناعي (الأساسي)</th>
-                        <td>
-                            <select name="<?php echo esc_attr( self::OPTION ); ?>[provider]">
-                                <option value="gateway" <?php selected( $c['provider'] ?? 'gateway', 'gateway' ); ?>>Gateway</option>
-                                <option value="gemini" <?php selected( $c['provider'] ?? '', 'gemini' ); ?>>Gemini مباشر</option>
-                                <option value="ollama" <?php selected( $c['provider'] ?? '', 'ollama' ); ?>>Ollama</option>
+
+                <!-- Primary Provider Selection -->
+                <div class="sa-card">
+                    <div class="sa-card-head">
+                        <div class="sa-card-title-group">
+                            <h2 class="sa-card-title">🔄 أولوية سلسلة الاحتياطي (Fallback Chain)</h2>
+                            <p class="sa-card-desc">يبدأ الوكيل من المزود الأساسي المختار، وينتقل تلقائياً للخطوة التالية في السلسلة عند حدوث خطأ شبكة أو انقطاع.</p>
+                        </div>
+                        <span class="sa-badge sa-badge--primary" dir="ltr"><?php echo esc_html( $active_chain ); ?></span>
+                    </div>
+
+                    <div class="sa-field">
+                        <div class="sa-field-top">
+                            <label class="sa-field-label" for="sa_provider_select">مزود الذكاء الاصطناعي (الأساسي)</label>
+                        </div>
+                        <div class="sa-field-control">
+                            <select id="sa_provider_select" class="sa-select-full" name="<?php echo esc_attr( self::OPTION ); ?>[provider]">
+                                <option value="gateway" <?php selected( $c['provider'] ?? 'gateway', 'gateway' ); ?>>1. NewAPI Gateway (ثم Ollama/Qwen ثم Gemini Direct)</option>
+                                <option value="ollama" <?php selected( $c['provider'] ?? '', 'ollama' ); ?>>2. Ollama / Qwen (ثم Gemini Direct)</option>
+                                <option value="gemini" <?php selected( $c['provider'] ?? '', 'gemini' ); ?>>3. Gemini مباشر فقط</option>
                             </select>
-                            <p class="description">يبدأ من هنا، ثم ينتقل تلقائياً للمزود التالي عند الفشل.</p>
-                        </td>
-                    </tr>
+                            <p class="sa-help">ترتيب الاحتياطي ثابت وآمن: يبدأ من الاختيار المحدد ولا يتوقف إلا عند رفض المصادقة (401/403) أو طلب غير صالح (400).</p>
+                        </div>
+                    </div>
+                </div>
 
-                    <tr>
-                        <th><label for="sa_api_key">Gemini API Key</label></th>
-                        <td>
-                            <input id="sa_api_key" type="password" name="<?php echo esc_attr( self::OPTION ); ?>[api_key]" value="" placeholder="<?php echo ! empty( $c['api_key'] ) ? 'محفوظ — اتركه فارغاً' : 'AIza...'; ?>" class="regular-text" dir="ltr" autocomplete="new-password">
-                            <?php if ( ! empty( $c['api_key'] ) ) : ?>
-                                <label style="display:inline-flex;align-items:center;gap:6px;margin-top:6px;color:#d63638;font-size:12px;cursor:pointer;">
-                                    <input type="checkbox" name="<?php echo esc_attr( self::OPTION ); ?>[clear_api_key]" value="1">
-                                    مسح المفتاح الحالي
-                                </label>
-                            <?php endif; ?>
-                            <button type="button" class="button sa-test-btn" data-provider="gemini">اختبار</button>
-                            <span class="sa-test-result" id="sa-test-gemini" style="margin-right:10px;font-weight:bold"></span>
-                            <?php if ( $has_const_gemini ) : ?>
-                                <p class="description">ℹ️ يُستخدم حالياً المفتاح المعرّف برمجياً عبر <code>SA_GEMINI_API_KEY</code>.</p>
-                            <?php endif; ?>
-                        </td>
-                    </tr>
+                <!-- Providers Grid -->
+                <div class="sa-two-col">
+                    <!-- NewAPI Gateway -->
+                    <div class="sa-card">
+                        <div class="sa-card-head">
+                            <div class="sa-card-title-group">
+                                <h2 class="sa-card-title">🌐 1. NewAPI Gateway</h2>
+                                <p class="sa-card-desc">بوابة موحدة متوافقة مع OpenAI لإدارة النماذج والمفاتيح.</p>
+                            </div>
+                            <span class="sa-test-result sa-badge <?php echo esc_attr( $gw_badge['class'] ); ?>" id="sa-test-gateway"><?php echo esc_html( $gw_badge['text'] ); ?></span>
+                        </div>
+                        <div class="sa-form-stack">
+                            <div class="sa-field">
+                                <div class="sa-field-top">
+                                    <label class="sa-field-label" for="sa_url">Gateway URL</label>
+                                    <button type="button" class="sa-btn sa-btn--sm sa-test-btn" data-provider="gateway" data-nonce="<?php echo esc_attr( $test_nonce ); ?>">🧪 اختبار Gateway</button>
+                                </div>
+                                <div class="sa-field-control">
+                                    <input id="sa_url" type="url" name="<?php echo esc_attr( self::OPTION ); ?>[gateway_url]" value="<?php echo esc_attr( $c['gateway_url'] ?? '' ); ?>" class="regular-text" dir="ltr" placeholder="http://host:port/v1/chat/completions">
+                                </div>
+                            </div>
 
-                    <tr>
-                        <th><label for="sa_url">Gateway URL</label></th>
-                        <td>
-                            <input id="sa_url" type="url" name="<?php echo esc_attr( self::OPTION ); ?>[gateway_url]" value="<?php echo esc_attr( $c['gateway_url'] ?? '' ); ?>" class="regular-text" dir="ltr" placeholder="http://host:port/v1/chat/completions">
-                            <button type="button" class="button sa-test-btn" data-provider="gateway">اختبار</button>
-                            <span class="sa-test-result" id="sa-test-gateway" style="margin-right:10px;font-weight:bold"></span>
-                        </td>
-                    </tr>
+                            <div class="sa-field">
+                                <div class="sa-field-top">
+                                    <label class="sa-field-label" for="sa_key">Gateway Token</label>
+                                    <?php if ( $has_const_gateway ) : ?>
+                                        <span class="sa-badge sa-badge--primary">SA_GATEWAY_KEY</span>
+                                    <?php elseif ( ! empty( $c['gateway_key'] ) ) : ?>
+                                        <span class="sa-badge sa-badge--success">محفوظ</span>
+                                    <?php endif; ?>
+                                </div>
+                                <div class="sa-field-control">
+                                    <div class="sa-input-row">
+                                        <input id="sa_key" type="password" name="<?php echo esc_attr( self::OPTION ); ?>[gateway_key]" value="" placeholder="<?php echo ! empty( $c['gateway_key'] ) ? 'محفوظ — اتركه فارغاً للإبقاء عليه' : 'sk-...'; ?>" class="regular-text" dir="ltr" autocomplete="new-password" style="flex:1 1 220px;">
+                                        <button type="button" class="sa-btn sa-btn--sm sa-meta-toggle-secret" data-target="sa_key" aria-pressed="false">إظهار</button>
+                                    </div>
+                                    <?php if ( ! empty( $c['gateway_key'] ) ) : ?>
+                                        <label class="sa-check-item" style="background:var(--sa-danger-soft);border-color:var(--sa-danger-border);color:var(--sa-danger);">
+                                            <input type="checkbox" name="<?php echo esc_attr( self::OPTION ); ?>[clear_gateway_key]" value="1">
+                                            <span>مسح المفتاح الحالي المحفوظ في قاعدة البيانات</span>
+                                        </label>
+                                    <?php endif; ?>
+                                    <?php if ( $has_const_gateway ) : ?>
+                                        <p class="sa-help">ℹ️ يُستخدم حالياً المفتاح المعرّف برمجياً عبر <code>SA_GATEWAY_KEY</code>.</p>
+                                    <?php elseif ( ! empty( $c['gateway_key'] ) ) : ?>
+                                        <p class="sa-help">🔒 المفتاح محفوظ ولا يُعرض مطلقاً لأسباب أمنية. اترك الحقل فارغاً للإبقاء عليه.</p>
+                                    <?php endif; ?>
+                                </div>
+                            </div>
 
-                    <tr>
-                        <th><label for="sa_key">Gateway Token</label></th>
-                        <td>
-                            <input id="sa_key" type="password" name="<?php echo esc_attr( self::OPTION ); ?>[gateway_key]" value="" placeholder="<?php echo ! empty( $c['gateway_key'] ) ? 'محفوظ — اتركه فارغاً' : 'sk-...'; ?>" class="regular-text" dir="ltr" autocomplete="new-password">
-                            <?php if ( ! empty( $c['gateway_key'] ) ) : ?>
-                                <label style="display:inline-flex;align-items:center;gap:6px;margin-top:6px;color:#d63638;font-size:12px;cursor:pointer;">
-                                    <input type="checkbox" name="<?php echo esc_attr( self::OPTION ); ?>[clear_gateway_key]" value="1">
-                                    مسح المفتاح الحالي
-                                </label>
-                            <?php endif; ?>
-                            <?php if ( $has_const_gateway ) : ?>
-                                <p class="description">ℹ️ يُستخدم حالياً المفتاح المعرّف برمجياً عبر <code>SA_GATEWAY_KEY</code>.</p>
-                            <?php elseif ( ! empty( $c['gateway_key'] ) ) : ?>
-                                <p class="description">✅ المفتاح محفوظ. اتركه فارغاً للإبقاء عليه.</p>
-                            <?php endif; ?>
-                        </td>
-                    </tr>
+                            <div class="sa-field">
+                                <div class="sa-field-top">
+                                    <label class="sa-field-label" for="sa_model">Model (Gateway)</label>
+                                </div>
+                                <div class="sa-field-control">
+                                    <input id="sa_model" type="text" name="<?php echo esc_attr( self::OPTION ); ?>[model]" value="<?php echo esc_attr( $c['model'] ?? 'smart-advisor' ); ?>" class="regular-text" dir="ltr" pattern="[a-zA-Z0-9._\-/:@]+" title="حروف إنجليزية وأرقام والرموز . _ - / : @">
+                                    <p class="sa-help">مثال: <code>smart-advisor</code> أو <code>gemini-2.5-flash</code> أو <code>qwen/qwen2.5-7b</code></p>
+                                </div>
+                            </div>
+                        </div>
+                    </div>
 
-                    <tr>
-                        <th><label for="sa_model">Model (Gateway)</label></th>
-                        <td>
-                            <input id="sa_model" type="text" name="<?php echo esc_attr( self::OPTION ); ?>[model]" value="<?php echo esc_attr( $c['model'] ?? 'smart-advisor' ); ?>" class="regular-text" dir="ltr" pattern="[a-zA-Z0-9._\-/:@]+" title="حروف إنجليزية وأرقام والرموز . _ - / : @">
-                            <p class="description">مثال: <code>smart-advisor</code> أو <code>gemini-2.5-flash</code> أو <code>qwen/qwen2.5-7b</code></p>
-                        </td>
-                    </tr>
+                    <!-- Ollama / Qwen + Gemini Direct -->
+                    <div class="sa-form-stack">
+                        <div class="sa-card" style="margin-bottom:0;">
+                            <div class="sa-card-head">
+                                <div class="sa-card-title-group">
+                                    <h2 class="sa-card-title">🦙 2. Ollama / Qwen (محلي أو حاوية)</h2>
+                                    <p class="sa-card-desc">يعمل كمحرك احتياطي أو أساسي لتقليل التكلفة وحفظ الخصوصية.</p>
+                                </div>
+                                <span class="sa-test-result sa-badge <?php echo esc_attr( $ol_badge['class'] ); ?>" id="sa-test-ollama"><?php echo esc_html( $ol_badge['text'] ); ?></span>
+                            </div>
+                            <div class="sa-form-stack">
+                                <div class="sa-field">
+                                    <div class="sa-field-top">
+                                        <label class="sa-field-label" for="sa_ollama_url">Ollama URL</label>
+                                        <button type="button" class="sa-btn sa-btn--sm sa-test-btn" data-provider="ollama" data-nonce="<?php echo esc_attr( $test_nonce ); ?>">🧪 اختبار Ollama</button>
+                                    </div>
+                                    <div class="sa-field-control">
+                                        <input id="sa_ollama_url" type="url" name="<?php echo esc_attr( self::OPTION ); ?>[ollama_url]" value="<?php echo esc_attr( $c['ollama_url'] ?? 'http://172.18.0.8:11434/v1/chat/completions' ); ?>" class="regular-text" dir="ltr" placeholder="http://host:11434/v1/chat/completions">
+                                        <p class="sa-help">اترك الحقل فارغاً لتعطيل Ollama وتجنب محاولات الاتصال وأخطاء <code>network_error</code> في السجل.</p>
+                                    </div>
+                                </div>
 
-                    <tr>
-                        <th><label for="sa_ollama_url">Ollama URL</label></th>
-                        <td>
-                            <input id="sa_ollama_url" type="url" name="<?php echo esc_attr( self::OPTION ); ?>[ollama_url]" value="<?php echo esc_attr( $c['ollama_url'] ?? 'http://172.18.0.8:11434/v1/chat/completions' ); ?>" class="regular-text" dir="ltr" placeholder="http://host:11434/v1/chat/completions">
-                            <button type="button" class="button sa-test-btn" data-provider="ollama">اختبار</button>
-                            <span class="sa-test-result" id="sa-test-ollama" style="margin-right:10px;font-weight:bold"></span>
-                            <p class="description">اترك الحقل فارغاً لتعطيل Ollama وتجنب محاولات الاتصال وأخطاء <code>network_error</code> في السجل.</p>
-                        </td>
-                    </tr>
+                                <div class="sa-field">
+                                    <div class="sa-field-top">
+                                        <label class="sa-field-label" for="sa_ollama_model">Ollama Model</label>
+                                    </div>
+                                    <div class="sa-field-control">
+                                        <input id="sa_ollama_model" type="text" name="<?php echo esc_attr( self::OPTION ); ?>[ollama_model]" value="<?php echo esc_attr( $c['ollama_model'] ?? 'qwen2.5:1.5b' ); ?>" class="regular-text" dir="ltr" placeholder="qwen2.5:1.5b">
+                                        <p class="sa-help">مثال: <code>qwen2.5:1.5b</code> أو <code>llama3.2:3b</code></p>
+                                    </div>
+                                </div>
+                            </div>
+                        </div>
 
-                    <tr>
-                        <th><label for="sa_ollama_model">Ollama Model</label></th>
-                        <td>
-                            <input id="sa_ollama_model" type="text" name="<?php echo esc_attr( self::OPTION ); ?>[ollama_model]" value="<?php echo esc_attr( $c['ollama_model'] ?? 'qwen2.5:1.5b' ); ?>" class="regular-text" dir="ltr" placeholder="qwen2.5:1.5b">
-                            <p class="description">مثال: <code>qwen2.5:1.5b</code> أو <code>llama3.2:3b</code></p>
-                        </td>
-                    </tr>
-                </table>
+                        <div class="sa-card" style="margin-bottom:0;">
+                            <div class="sa-card-head">
+                                <div class="sa-card-title-group">
+                                    <h2 class="sa-card-title">✨ 3. Gemini Direct</h2>
+                                    <p class="sa-card-desc">الاحتياطي السحابي المباشر عبر Google Generative Language API.</p>
+                                </div>
+                                <span class="sa-test-result sa-badge <?php echo esc_attr( $gem_badge['class'] ); ?>" id="sa-test-gemini"><?php echo esc_html( $gem_badge['text'] ); ?></span>
+                            </div>
+                            <div class="sa-field">
+                                <div class="sa-field-top">
+                                    <label class="sa-field-label" for="sa_api_key">Gemini API Key</label>
+                                    <button type="button" class="sa-btn sa-btn--sm sa-test-btn" data-provider="gemini" data-nonce="<?php echo esc_attr( $test_nonce ); ?>">🧪 اختبار Gemini</button>
+                                </div>
+                                <div class="sa-field-control">
+                                    <div class="sa-input-row">
+                                        <input id="sa_api_key" type="password" name="<?php echo esc_attr( self::OPTION ); ?>[api_key]" value="" placeholder="<?php echo ! empty( $c['api_key'] ) ? 'محفوظ — اتركه فارغاً' : 'AIza...'; ?>" class="regular-text" dir="ltr" autocomplete="new-password" style="flex:1 1 220px;">
+                                        <button type="button" class="sa-btn sa-btn--sm sa-meta-toggle-secret" data-target="sa_api_key" aria-pressed="false">إظهار</button>
+                                    </div>
+                                    <?php if ( ! empty( $c['api_key'] ) ) : ?>
+                                        <label class="sa-check-item" style="background:var(--sa-danger-soft);border-color:var(--sa-danger-border);color:var(--sa-danger);">
+                                            <input type="checkbox" name="<?php echo esc_attr( self::OPTION ); ?>[clear_api_key]" value="1">
+                                            <span>مسح المفتاح الحالي المحفوظ</span>
+                                        </label>
+                                    <?php endif; ?>
+                                    <?php if ( $has_const_gemini ) : ?>
+                                        <p class="sa-help">ℹ️ يُستخدم حالياً المفتاح المعرّف برمجياً عبر <code>SA_GEMINI_API_KEY</code>.</p>
+                                    <?php elseif ( ! empty( $c['api_key'] ) ) : ?>
+                                        <p class="sa-help">🔒 المفتاح محفوظ ولا يُعرض. اترك الحقل فارغاً للإبقاء عليه.</p>
+                                    <?php endif; ?>
+                                </div>
+                            </div>
+                        </div>
+                    </div>
+                </div>
 
-                <h2 class="title">🎨 التصميم</h2>
-                <table class="form-table">
-                    <tr><th><label for="sa_color">لون الزر</label></th><td><input id="sa_color" type="color" name="<?php echo esc_attr( self::OPTION ); ?>[icon_color]" value="<?php echo esc_attr( $c['icon_color'] ?? '#e91e63' ); ?>"></td></tr>
-                    <tr>
-                        <th><label for="sa_symbol">نص زر المحادثة</label></th>
-                        <td>
-                            <input id="sa_symbol" type="text" name="<?php echo esc_attr( self::OPTION ); ?>[icon_symbol]" value="<?php echo esc_attr( self::sanitize_icon_symbol( $c['icon_symbol'] ?? 'دردشة' ) ); ?>" maxlength="12" style="width:160px" placeholder="دردشة">
-                            <p class="description">اكتب نصاً قصيراً يظهر على زر المحادثة (بدلاً من الإيموجي لضمان التوافق مع قواعد البيانات). مقترحات سريعة:
-                                <?php foreach ( [ 'دردشة', 'اسألنا', 'مساعد', 'AI', 'تواصل' ] as $preset ) : ?>
-                                    <button type="button" class="button button-small sa-symbol-preset" data-val="<?php echo esc_attr( $preset ); ?>"><?php echo esc_html( $preset ); ?></button>
-                                <?php endforeach; ?>
-                            </p>
-                        </td>
-                    </tr>
-                    <tr><th><label for="sa_pos">الموضع الافتراضي</label></th><td><select id="sa_pos" name="<?php echo esc_attr( self::OPTION ); ?>[position]"><option value="bottom-right" <?php selected( $c['position'] ?? 'bottom-right', 'bottom-right' ); ?>>أسفل اليمين</option><option value="bottom-left" <?php selected( $c['position'] ?? '', 'bottom-left' ); ?>>أسفل اليسار</option></select></td></tr>
-                </table>
+                <!-- Read-Only Runtime Reference Accordion -->
+                <details class="sa-accordion" style="margin-top:16px;">
+                    <summary>
+                        <span>ℹ️ ثوابت التشغيل الفعلية للمحرك وقاطع الدائرة (للقراءة فقط)</span>
+                        <span class="sa-badge sa-badge--neutral">مرجع برمجي بدون تعديل</span>
+                    </summary>
+                    <div class="sa-accordion-body">
+                        <p class="sa-help" style="margin-bottom:10px;">القيم التالية مضبوطة برمجياً داخل <code>Core_Gemini</code> ولا تُضاف لها إعدادات جديدة لضمان ثبات البروتوكول:</p>
+                        <div class="sa-test-kv-grid">
+                            <div class="sa-kv-box">
+                                <div class="sa-kv-k">Temperature (Gateway / Ollama)</div>
+                                <div class="sa-kv-v" dir="ltr">0.7</div>
+                            </div>
+                            <div class="sa-kv-box">
+                                <div class="sa-kv-k">حد التوليد في Ollama (max_tokens / num_predict)</div>
+                                <div class="sa-kv-v" dir="ltr">200 (num_ctx: 16384 في /api/chat)</div>
+                            </div>
+                            <div class="sa-kv-box">
+                                <div class="sa-kv-k">قاطع الدائرة التلقائي (Circuit Breaker)</div>
+                                <div class="sa-kv-v">يتخطى المزود 60 ثانية بعد فشلين متتاليين</div>
+                            </div>
+                        </div>
+                    </div>
+                </details>
 
-                <h2 class="title">👥 الجمهور المسموح له باستخدام الدردشة</h2>
-                <table class="form-table">
-                    <tr>
-                        <th scope="row">الزوار غير المسجلين</th>
-                        <td>
-                            <input type="hidden" name="<?php echo esc_attr( self::OPTION ); ?>[display_to_guests]" value="0">
-                            <label><input type="checkbox" name="<?php echo esc_attr( self::OPTION ); ?>[display_to_guests]" value="1" <?php checked( $show_guests ); ?>> إظهار أيقونة الدردشة للزوار</label>
-                            <p class="description">عند إلغاء التحديد تختفي الأيقونة عن الزوار فقط.</p>
-                        </td>
-                    </tr>
-                    <tr>
-                        <th scope="row">الأعضاء المسجلون</th>
-                        <td>
-                            <input type="hidden" name="<?php echo esc_attr( self::OPTION ); ?>[display_to_logged_in]" value="0">
-                            <label><input type="checkbox" name="<?php echo esc_attr( self::OPTION ); ?>[display_to_logged_in]" value="1" <?php checked( $show_logged_in ); ?>> إظهار أيقونة الدردشة للأعضاء</label>
-                            <p class="description">عند إلغاء التحديد تختفي الأيقونة عن الأعضاء المسجلين فقط.</p>
-                        </td>
-                    </tr>
-                </table>
+                <!-- Widget Design & Audience/Visibility -->
+                <div class="sa-two-col">
+                    <div class="sa-card">
+                        <div class="sa-card-head">
+                            <div class="sa-card-title-group">
+                                <h2 class="sa-card-title">🎨 تصميم زر المحادثة في المتجر</h2>
+                                <p class="sa-card-desc">يتحكم في أيقونة الدردشة العائمة داخل صفحات WooCommerce.</p>
+                            </div>
+                        </div>
+                        <div class="sa-form-stack">
+                            <div class="sa-field">
+                                <div class="sa-field-top">
+                                    <label class="sa-field-label" for="sa_color">لون الزر</label>
+                                    <code dir="ltr"><?php echo esc_html( $c['icon_color'] ?? '#e91e63' ); ?></code>
+                                </div>
+                                <div class="sa-field-control">
+                                    <input id="sa_color" type="color" name="<?php echo esc_attr( self::OPTION ); ?>[icon_color]" value="<?php echo esc_attr( $c['icon_color'] ?? '#e91e63' ); ?>" style="width:72px;height:44px;padding:4px;">
+                                </div>
+                            </div>
 
-                <h2 class="title">📄 أماكن الظهور</h2>
-                <table class="form-table">
-                    <tr><th><label for="sa_mode">نطاق الظهور</label></th><td><select id="sa_mode" name="<?php echo esc_attr( self::OPTION ); ?>[display_mode]"><option value="all" <?php selected( $mode, 'all' ); ?>>كل الصفحات</option><option value="home" <?php selected( $mode, 'home' ); ?>>الرئيسية فقط</option><option value="shop" <?php selected( $mode, 'shop' ); ?>>المتجر والتصنيفات والمنتجات</option><option value="product" <?php selected( $mode, 'product' ); ?>>المنتجات فقط</option><option value="pages" <?php selected( $mode, 'pages' ); ?>>صفحات محددة</option><option value="except_pages" <?php selected( $mode, 'except_pages' ); ?>>كل الصفحات ما عدا المحددة</option></select></td></tr>
-                    <tr><th><label for="sa_page_ids">معرّفات الصفحات</label></th><td><input id="sa_page_ids" type="text" name="<?php echo esc_attr( self::OPTION ); ?>[display_page_ids]" value="<?php echo esc_attr( $page_ids ); ?>" class="regular-text" dir="ltr" placeholder="12, 34, 56"><p class="description">أرقام الصفحات مفصولة بفواصل.</p></td></tr>
-                </table>
-                <?php submit_button( '💾 حفظ الإعدادات' ); ?>
+                            <div class="sa-field">
+                                <div class="sa-field-top">
+                                    <label class="sa-field-label" for="sa_symbol">نص زر المحادثة</label>
+                                </div>
+                                <div class="sa-field-control">
+                                    <input id="sa_symbol" type="text" name="<?php echo esc_attr( self::OPTION ); ?>[icon_symbol]" value="<?php echo esc_attr( self::sanitize_icon_symbol( $c['icon_symbol'] ?? 'دردشة' ) ); ?>" maxlength="12" style="max-width:200px;" placeholder="دردشة">
+                                    <div class="sa-btn-row">
+                                        <?php foreach ( [ 'دردشة', 'اسألنا', 'مساعد', 'AI', 'تواصل' ] as $preset ) : ?>
+                                            <button type="button" class="sa-btn sa-btn--sm sa-symbol-preset" data-val="<?php echo esc_attr( $preset ); ?>"><?php echo esc_html( $preset ); ?></button>
+                                        <?php endforeach; ?>
+                                    </div>
+                                    <p class="sa-help">اكتب نصاً قصيراً (بدلاً من الإيموجي لضمان التوافق مع قواعد البيانات غير الداعمة لـ utf8mb4).</p>
+                                </div>
+                            </div>
+
+                            <div class="sa-field">
+                                <div class="sa-field-top">
+                                    <label class="sa-field-label" for="sa_pos">الموضع الافتراضي</label>
+                                </div>
+                                <div class="sa-field-control">
+                                    <select id="sa_pos" class="sa-select-full" name="<?php echo esc_attr( self::OPTION ); ?>[position]">
+                                        <option value="bottom-right" <?php selected( $c['position'] ?? 'bottom-right', 'bottom-right' ); ?>>أسفل اليمين</option>
+                                        <option value="bottom-left" <?php selected( $c['position'] ?? '', 'bottom-left' ); ?>>أسفل اليسار</option>
+                                    </select>
+                                </div>
+                            </div>
+                        </div>
+                    </div>
+
+                    <div class="sa-card">
+                        <div class="sa-card-head">
+                            <div class="sa-card-title-group">
+                                <h2 class="sa-card-title">👥 الجمهور وأماكن الظهور</h2>
+                                <p class="sa-card-desc">تحكم في من يرى أيقونة الدردشة وفي أي صفحات تظهر.</p>
+                            </div>
+                        </div>
+                        <div class="sa-form-stack">
+                            <div class="sa-field">
+                                <span class="sa-field-label">الجمهور المسموح له</span>
+                                <div class="sa-form-stack" style="gap:8px;margin-top:4px;">
+                                    <input type="hidden" name="<?php echo esc_attr( self::OPTION ); ?>[display_to_guests]" value="0">
+                                    <label class="sa-check-item">
+                                        <input type="checkbox" name="<?php echo esc_attr( self::OPTION ); ?>[display_to_guests]" value="1" <?php checked( $show_guests ); ?>>
+                                        <span><strong>الزوار غير المسجلين</strong><br><small class="sa-help">عند إلغاء التحديد تختفي الأيقونة عن الزوار فقط.</small></span>
+                                    </label>
+
+                                    <input type="hidden" name="<?php echo esc_attr( self::OPTION ); ?>[display_to_logged_in]" value="0">
+                                    <label class="sa-check-item">
+                                        <input type="checkbox" name="<?php echo esc_attr( self::OPTION ); ?>[display_to_logged_in]" value="1" <?php checked( $show_logged_in ); ?>>
+                                        <span><strong>الأعضاء المسجلون</strong><br><small class="sa-help">عند إلغاء التحديد تختفي الأيقونة عن الأعضاء المسجلين فقط.</small></span>
+                                    </label>
+                                </div>
+                            </div>
+
+                            <div class="sa-field">
+                                <div class="sa-field-top">
+                                    <label class="sa-field-label" for="sa_mode">نطاق الظهور</label>
+                                </div>
+                                <div class="sa-field-control">
+                                    <select id="sa_mode" class="sa-select-full" name="<?php echo esc_attr( self::OPTION ); ?>[display_mode]">
+                                        <option value="all" <?php selected( $mode, 'all' ); ?>>كل الصفحات</option>
+                                        <option value="home" <?php selected( $mode, 'home' ); ?>>الرئيسية فقط</option>
+                                        <option value="shop" <?php selected( $mode, 'shop' ); ?>>المتجر والتصنيفات والمنتجات</option>
+                                        <option value="product" <?php selected( $mode, 'product' ); ?>>المنتجات فقط</option>
+                                        <option value="pages" <?php selected( $mode, 'pages' ); ?>>صفحات محددة</option>
+                                        <option value="except_pages" <?php selected( $mode, 'except_pages' ); ?>>كل الصفحات ما عدا المحددة</option>
+                                    </select>
+                                </div>
+                            </div>
+
+                            <div class="sa-field">
+                                <div class="sa-field-top">
+                                    <label class="sa-field-label" for="sa_page_ids">معرّفات الصفحات (Page IDs)</label>
+                                </div>
+                                <div class="sa-field-control">
+                                    <input id="sa_page_ids" type="text" name="<?php echo esc_attr( self::OPTION ); ?>[display_page_ids]" value="<?php echo esc_attr( $page_ids ); ?>" class="regular-text" dir="ltr" placeholder="12, 34, 56">
+                                    <p class="sa-help">أرقام الصفحات مفصولة بفواصل (يُستخدم مع «صفحات محددة» أو «ما عدا المحددة»).</p>
+                                </div>
+                            </div>
+                        </div>
+                    </div>
+                </div>
+
+                <div class="sa-save-bar">
+                    <span class="sa-help">يتم التحقق من كتابة الإعدادات فعلياً في قاعدة البيانات عند الحفظ وتصفية قواطع الدائرة تلقائياً.</span>
+                    <?php submit_button( '💾 حفظ الإعدادات' ); ?>
+                </div>
             </form>
         </div>
-        <script>
-        (function(){
-            'use strict';
-            var nonce = <?php echo wp_json_encode( wp_create_nonce( 'sa_test_provider' ) ); ?>;
-            document.querySelectorAll('.sa-test-btn').forEach(function(btn){
-                btn.addEventListener('click', async function(){
-                    var provider = btn.getAttribute('data-provider');
-                    var result = document.getElementById('sa-test-' + provider);
-                    if (!result) return;
-                    result.textContent = '⏳ جارٍ الاختبار...';
-                    result.style.color = '#646970';
-                    btn.disabled = true;
-                    try {
-                        var res = await fetch(ajaxurl, {
-                            method: 'POST',
-                            headers: {'Content-Type': 'application/x-www-form-urlencoded; charset=UTF-8'},
-                            body: new URLSearchParams({ action: 'sa_test_provider', provider: provider, nonce: nonce })
-                        });
-                        var data = await res.json();
-                        if (data.success) {
-                            result.textContent = '✅ ' + data.data.message;
-                            result.style.color = '#00a32a';
-                        } else {
-                            result.textContent = '❌ ' + (data.data && data.data.message ? data.data.message : 'خطأ');
-                            result.style.color = '#d63638';
-                        }
-                    } catch (e) {
-                        result.textContent = '❌ ' + e.message;
-                        result.style.color = '#d63638';
-                    } finally {
-                        btn.disabled = false;
-                    }
-                });
-            });
-            var symInput = document.getElementById('sa_symbol');
-            document.querySelectorAll('.sa-symbol-preset').forEach(function(b){
-                b.addEventListener('click', function(){
-                    if (symInput) {
-                        symInput.value = b.getAttribute('data-val') || 'دردشة';
-                        symInput.focus();
-                    }
-                });
-            });
-        })();
-        </script>
         <?php
     }
 }

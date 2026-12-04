@@ -104,64 +104,286 @@ class SA_Customer_Service_Settings {
         $field_name = '' !== $group
             ? 'sa_cs[' . $group . '][' . $name . ']'
             : 'sa_cs[' . $name . ']';
-        printf( '<label style="display:inline-flex;gap:8px;align-items:center;margin:5px 18px 5px 0"><input type="checkbox" name="%1$s" value="1" %2$s> %3$s</label>', esc_attr( $field_name ), checked( $checked, 1, false ), esc_html( $label ) );
+        printf(
+            '<label class="sa-check-item"><input type="checkbox" name="%1$s" value="1" %2$s><span>%3$s</span></label>',
+            esc_attr( $field_name ),
+            checked( $checked, 1, false ),
+            esc_html( $label )
+        );
     }
 
     public static function render() {
         if ( ! current_user_can( 'manage_options' ) ) return;
-        $c = self::get_config();
+        $c             = self::get_config();
+        $enabled       = ! empty( $c['enabled'] );
+        $skill_labels  = [
+            'product_advice'         => 'استشارات المنتجات',
+            'product_search'         => 'البحث الذكي عن المنتجات',
+            'comparison'             => 'مقارنة المنتجات',
+            'cart_guidance'          => 'المساعدة في السلة',
+            'project_advice'         => 'استشارات المشاريع',
+            'order_status'           => 'الاستفسار عن حالة الطلب',
+            'after_sales'            => 'خدمة ما بعد البيع',
+            'complementary_products' => 'اكتشاف المنتجات المكملة',
+            'project_followup'       => 'متابعة احتياجات العميل والمشاريع',
+            'offers_discounts'       => 'العروض والخصومات',
+        ];
+        $active_skills = 0;
+        foreach ( array_keys( $skill_labels ) as $sk ) {
+            if ( ! empty( $c['skills'][ $sk ] ) ) {
+                $active_skills++;
+            }
+        }
+        $wa_cfg      = class_exists( 'SA_WhatsApp_Settings' ) ? SA_WhatsApp_Settings::get_config() : [];
+        $mem_enabled = ! empty( $wa_cfg['memory_sync_enabled'] );
+        $mem_days    = absint( $wa_cfg['memory_retention_days'] ?? 30 );
+        $cs_nonce    = wp_create_nonce( 'sa_test_customer_service' );
+        $lang_map    = [ 'auto' => 'تلقائي حسب العميل', 'ar' => 'العربية', 'en' => 'الإنجليزية' ];
         ?>
-        <div class="wrap" dir="rtl">
-          <h1>🤖 مركز التحكم في خدمة العملاء بالذكاء الاصطناعي</h1>
-          <p>إعدادات مستقلة لشخصية المساعد، ومعلومات المتجر، والمهارات، والصلاحيات. لا تغيّر هذه الصفحة إعدادات المشاريع أو محرك التوصيات.</p>
-          <?php if ( isset( $_GET['save_error'] ) ) : ?>
-            <div class="notice notice-error is-dismissible"><p><strong>تعذر حفظ إعدادات خدمة العملاء في قاعدة البيانات.</strong> تحقق من اتصال قاعدة البيانات أو طبقة التخزين المؤقت.</p></div>
-          <?php elseif ( isset( $_GET['updated'] ) ) : ?>
-            <div class="notice notice-success is-dismissible"><p>تم حفظ إعدادات خدمة العملاء والتحقق من تخزينها بنجاح.</p></div>
-          <?php endif; ?>
-          <form method="post" action="<?php echo esc_url( admin_url( 'admin-post.php' ) ); ?>">
-            <input type="hidden" name="action" value="sa_save_customer_service"><?php wp_nonce_field( 'sa_save_customer_service' ); ?>
-            <h2>1. شخصية المساعد</h2><table class="form-table"><tbody>
-              <tr><th>تفعيل تعليمات خدمة العملاء</th><td><?php self::checkbox( 'enabled', 'تفعيل إعدادات شخصية المساعد وقواعد خدمة العملاء', $c['enabled'] ); ?></td></tr>
-              <tr><th><label for="sa-cs-name">اسم المساعد</label></th><td><input class="regular-text" id="sa-cs-name" name="sa_cs[assistant_name]" value="<?php echo esc_attr( $c['assistant_name'] ); ?>"></td></tr>
-              <tr><th>أسلوب الرد</th><td><select name="sa_cs[tone]"><option value="friendly_professional" <?php selected( $c['tone'], 'friendly_professional' ); ?>>ودّي واحترافي</option><option value="formal" <?php selected( $c['tone'], 'formal' ); ?>>رسمي</option><option value="casual" <?php selected( $c['tone'], 'casual' ); ?>>ودّي وبسيط</option><option value="concise" <?php selected( $c['tone'], 'concise' ); ?>>مختصر ومباشر</option></select></td></tr>
-              <tr><th>طول الرد</th><td><select name="sa_cs[verbosity]"><option value="short" <?php selected( $c['verbosity'], 'short' ); ?>>قصير</option><option value="balanced" <?php selected( $c['verbosity'], 'balanced' ); ?>>متوازن</option><option value="detailed" <?php selected( $c['verbosity'], 'detailed' ); ?>>تفصيلي</option></select></td></tr>
-              <tr><th>اللغة</th><td><select name="sa_cs[language]"><option value="auto" <?php selected( $c['language'], 'auto' ); ?>>اكتشاف لغة العميل تلقائياً</option><option value="ar" <?php selected( $c['language'], 'ar' ); ?>>العربية</option><option value="en" <?php selected( $c['language'], 'en' ); ?>>الإنجليزية</option></select></td></tr>
-              <tr><th>رسالة الترحيب</th><td><textarea class="large-text" rows="2" name="sa_cs[welcome_message]"><?php echo esc_textarea( $c['welcome_message'] ); ?></textarea></td></tr>
-            </tbody></table>
-            <h2>2. مصادر معرفة المساعد وسياسات المتجر</h2><p>يُستخدم النص الذي تدخله هنا كمرجع مساعد. بيانات المنتجات والأسعار والمخزون يجب أن تبقى من WooCommerce مباشرة.</p><table class="form-table"><tbody>
-              <tr><th>معلومات المتجر</th><td><textarea class="large-text" rows="4" name="sa_cs[store_context]" placeholder="نبذة المتجر، أوقات العمل، وسائل التواصل..."><?php echo esc_textarea( $c['store_context'] ); ?></textarea></td></tr>
-              <tr><th>📍 عنوان المتجر</th><td><textarea class="large-text" rows="2" name="sa_cs[store_address]" placeholder="مثال: شارع حدة، أمام مستشفى الثورة، صنعاء"><?php echo esc_textarea( $c['store_address'] ); ?></textarea></td></tr>
-              <tr><th>🗺️ رابط الموقع على الخريطة</th><td><input class="large-text" type="url" name="sa_cs[store_map_url]" placeholder="https://maps.google.com/?q=..." value="<?php echo esc_attr( $c['store_map_url'] ); ?>"></td></tr>
-              <tr><th>📞 رقم التواصل</th><td><input class="regular-text" type="tel" name="sa_cs[store_phone]" placeholder="+967 777 123 456" value="<?php echo esc_attr( $c['store_phone'] ); ?>" dir="ltr"></td></tr>
-              <tr><th>🕒 ساعات العمل</th><td><input class="regular-text" type="text" name="sa_cs[store_hours]" placeholder="السبت-الخميس: 9ص-9م" value="<?php echo esc_attr( $c['store_hours'] ); ?>"></td></tr>
-              <tr><th>سياسة الشحن والتوصيل</th><td><textarea class="large-text" rows="4" name="sa_cs[shipping_policy]"><?php echo esc_textarea( $c['shipping_policy'] ); ?></textarea></td></tr>
-              <tr><th>سياسة الاستبدال والاسترجاع</th><td><textarea class="large-text" rows="4" name="sa_cs[returns_policy]"><?php echo esc_textarea( $c['returns_policy'] ); ?></textarea></td></tr>
-            </tbody></table>
-            <h2>3. مهارات المساعد</h2><p>هذه الخيارات تحدد المهارات المسموح للمساعد بتقديمها؛ المهارات التي تحتاج تكاملاً إضافياً لا تُفعّل وظيفياً بمجرد تحديدها.</p><div class="card" style="max-width:900px;padding:12px 20px">
-              <?php
-              $skill_labels = [ 'product_advice' => 'استشارات المنتجات', 'product_search' => 'البحث الذكي عن المنتجات', 'comparison' => 'مقارنة المنتجات', 'cart_guidance' => 'المساعدة في السلة', 'project_advice' => 'استشارات المشاريع', 'order_status' => 'الاستفسار عن حالة الطلب', 'after_sales' => 'خدمة ما بعد البيع', 'complementary_products' => 'اكتشاف المنتجات المكملة', 'project_followup' => 'متابعة احتياجات العميل والمشاريع', 'offers_discounts' => 'العروض والخصومات' ];
-              foreach ( $skill_labels as $key => $label ) self::checkbox( $key, $label, $c['skills'][ $key ] ?? 0, 'skills' );
-              ?>
-              <p class="description">المهارات الجديدة لها وظائف REST فعلية: المنتجات المكملة عبر البيع المتقاطع/الترقية والتصنيفات المشتركة، متابعة الاحتياجات غير المكتملة للمشاريع المملوكة للعميل، والعروض المنشورة بأسعار التخفيض في WooCommerce. تتطلب واجهة العميل استدعاء نقاط API المخصصة، ولا يكفي تفعيل المربع وحده لإظهارها تلقائياً داخل المحادثة.</p>
+        <div class="wrap sa-admin-wrap" dir="rtl">
+            <div class="sa-page-header">
+                <div class="sa-page-title-row">
+                    <h1 class="sa-page-title">
+                        🤖 مركز التحكم في خدمة العملاء والوكيل الذكي
+                        <span class="sa-badge <?php echo $enabled ? 'sa-badge--success' : 'sa-badge--warning'; ?>">
+                            <?php echo $enabled ? 'مفعّل' : 'معطّل'; ?>
+                        </span>
+                    </h1>
+                    <p class="sa-page-subtitle">إعدادات مستقلة لشخصية المساعد، ومعلومات المتجر، والمهارات، والصلاحيات. لا تغيّر هذه الصفحة إعدادات المشاريع أو محرك التوصيات.</p>
+                </div>
+                <div class="sa-header-links">
+                    <a class="sa-btn sa-btn--sm" href="<?php echo esc_url( admin_url( 'admin.php?page=smart-advisor' ) ); ?>">⚙️ مزودو الذكاء (Gateway / Ollama / Gemini)</a>
+                    <a class="sa-btn sa-btn--sm" href="<?php echo esc_url( admin_url( 'admin.php?page=sa-whatsapp&tab=settings' ) ); ?>">🧠 الذاكرة وإعدادات WhatsApp</a>
+                </div>
             </div>
-            <h2>4. الصلاحيات</h2><div class="card" style="max-width:900px;padding:12px 20px">
-              <?php
-              $permission_labels = [ 'add_to_cart' => 'السماح بتوجيه العميل لإضافة المنتجات للسلة', 'order_lookup' => 'السماح بالوصول إلى بيانات الطلب بعد التحقق من العميل', 'modify_order' => 'السماح بتعديل الطلبات', 'issue_coupon' => 'السماح بإنشاء أو إصدار كوبونات' ];
-              foreach ( $permission_labels as $key => $label ) self::checkbox( $key, $label, $c['permissions'][ $key ] ?? 0, 'permissions' );
-              ?>
-              <p class="description">العمليات الحساسة مثل تعديل الطلب وإصدار كوبون تظل غير متاحة حتى بناء تكامل آمن ومراجعة صلاحياته.</p>
+
+            <?php if ( isset( $_GET['save_error'] ) ) : ?>
+                <div class="notice notice-error is-dismissible"><p><strong>تعذر حفظ إعدادات خدمة العملاء في قاعدة البيانات.</strong> تحقق من اتصال قاعدة البيانات أو طبقة التخزين المؤقت.</p></div>
+            <?php elseif ( isset( $_GET['updated'] ) ) : ?>
+                <div class="notice notice-success is-dismissible"><p>✅ تم حفظ إعدادات خدمة العملاء والتحقق من تخزينها بنجاح.</p></div>
+            <?php endif; ?>
+
+            <!-- Summary Status Tiles -->
+            <div class="sa-status-grid">
+                <div class="sa-stat-tile <?php echo $enabled ? 'is-success' : 'is-warning'; ?>">
+                    <div class="sa-stat-label">تعليمات خدمة العملاء</div>
+                    <div class="sa-stat-val"><?php echo $enabled ? 'نشطة' : 'متوقفة'; ?></div>
+                    <div class="sa-stat-meta">الاسم: <?php echo esc_html( (string) $c['assistant_name'] ); ?></div>
+                </div>
+                <div class="sa-stat-tile is-primary">
+                    <div class="sa-stat-label">اللغة والأسلوب</div>
+                    <div class="sa-stat-val"><?php echo esc_html( $lang_map[ $c['language'] ] ?? 'تلقائي' ); ?></div>
+                    <div class="sa-stat-meta">الأسلوب: <?php echo esc_html( (string) $c['tone'] ); ?> | الطول: <?php echo esc_html( (string) $c['verbosity'] ); ?></div>
+                </div>
+                <div class="sa-stat-tile is-purple">
+                    <div class="sa-stat-label">المهارات المفعّلة</div>
+                    <div class="sa-stat-val sa-stat-val--lg"><?php echo (int) $active_skills; ?> / <?php echo count( $skill_labels ); ?></div>
+                    <div class="sa-stat-meta">تحديد المهارة يضبط التوجيه ويحظر التجاوز</div>
+                </div>
+                <div class="sa-stat-tile <?php echo $mem_enabled ? 'is-success' : 'is-warning'; ?>">
+                    <div class="sa-stat-label">ذاكرة المحادثات (WhatsApp/Web)</div>
+                    <div class="sa-stat-val"><?php echo $mem_enabled ? 'مفعّلة' : 'غير مفعّلة'; ?></div>
+                    <div class="sa-stat-meta">الاحتفاظ: <?php echo (int) $mem_days; ?> يوماً (من إعدادات WhatsApp)</div>
+                </div>
             </div>
-            <h2>5. التحويل إلى موظف</h2><table class="form-table"><tbody>
-              <tr><th>كلمات تدل على طلب المساعدة</th><td><input class="large-text" name="sa_cs[handoff_keywords]" value="<?php echo esc_attr( $c['handoff_keywords'] ); ?>"><p class="description">كلمات مفصولة بفواصل. إعداد الكلمات لا ينشئ نظام تحويل فعلياً قبل ربط قناة الموظفين.</p></td></tr>
-              <tr><th>رسالة التحويل</th><td><textarea class="large-text" rows="2" name="sa_cs[handoff_message]"><?php echo esc_textarea( $c['handoff_message'] ); ?></textarea></td></tr>
-            </tbody></table>
-            <?php submit_button( 'حفظ إعدادات خدمة العملاء' ); ?>
-          </form>
-          <hr><h2>6. اختبار شخصية المساعد</h2><p>اختبر رد النموذج باستخدام الإعدادات المحفوظة دون إرسال رسالة إلى عميل.</p>
-          <textarea id="sa-cs-test-input" class="large-text" rows="2" placeholder="مثال: هل يمكنكم توضيح سياسة التوصيل؟"></textarea><p><button type="button" class="button button-secondary" id="sa-cs-test">اختبار الرد</button> <span id="sa-cs-test-status" aria-live="polite"></span></p><pre id="sa-cs-test-output" style="white-space:pre-wrap;background:#fff;border:1px solid #ccd0d4;padding:14px;max-width:900px;display:none"></pre>
+
+            <form method="post" action="<?php echo esc_url( admin_url( 'admin-post.php' ) ); ?>">
+                <input type="hidden" name="action" value="sa_save_customer_service">
+                <?php wp_nonce_field( 'sa_save_customer_service' ); ?>
+
+                <div class="sa-two-col">
+                    <!-- 1. Persona -->
+                    <div class="sa-card">
+                        <div class="sa-card-head">
+                            <div class="sa-card-title-group">
+                                <h2 class="sa-card-title">1. شخصية المساعد ونبرة الحديث</h2>
+                                <p class="sa-card-desc">هوية المساعد وكيفية صياغته للردود وتفاعله مع العملاء.</p>
+                            </div>
+                        </div>
+                        <div class="sa-form-stack">
+                            <div class="sa-field">
+                                <?php self::checkbox( 'enabled', 'تفعيل إعدادات شخصية المساعد وقواعد خدمة العملاء', $c['enabled'] ); ?>
+                            </div>
+                            <div class="sa-field">
+                                <label class="sa-field-label" for="sa-cs-name">اسم المساعد</label>
+                                <input class="regular-text" id="sa-cs-name" name="sa_cs[assistant_name]" value="<?php echo esc_attr( $c['assistant_name'] ); ?>">
+                            </div>
+                            <div class="sa-field">
+                                <label class="sa-field-label" for="sa-cs-tone">أسلوب الرد</label>
+                                <select id="sa-cs-tone" class="sa-select-full" name="sa_cs[tone]">
+                                    <option value="friendly_professional" <?php selected( $c['tone'], 'friendly_professional' ); ?>>ودّي واحترافي</option>
+                                    <option value="formal" <?php selected( $c['tone'], 'formal' ); ?>>رسمي</option>
+                                    <option value="casual" <?php selected( $c['tone'], 'casual' ); ?>>ودّي وبسيط</option>
+                                    <option value="concise" <?php selected( $c['tone'], 'concise' ); ?>>مختصر ومباشر</option>
+                                </select>
+                            </div>
+                            <div class="sa-field">
+                                <label class="sa-field-label" for="sa-cs-verbosity">طول الرد</label>
+                                <select id="sa-cs-verbosity" class="sa-select-full" name="sa_cs[verbosity]">
+                                    <option value="short" <?php selected( $c['verbosity'], 'short' ); ?>>قصير</option>
+                                    <option value="balanced" <?php selected( $c['verbosity'], 'balanced' ); ?>>متوازن</option>
+                                    <option value="detailed" <?php selected( $c['verbosity'], 'detailed' ); ?>>تفصيلي</option>
+                                </select>
+                            </div>
+                            <div class="sa-field">
+                                <label class="sa-field-label" for="sa-cs-language">اللغة</label>
+                                <select id="sa-cs-language" class="sa-select-full" name="sa_cs[language]">
+                                    <option value="auto" <?php selected( $c['language'], 'auto' ); ?>>اكتشاف لغة العميل تلقائياً</option>
+                                    <option value="ar" <?php selected( $c['language'], 'ar' ); ?>>العربية</option>
+                                    <option value="en" <?php selected( $c['language'], 'en' ); ?>>الإنجليزية</option>
+                                </select>
+                            </div>
+                            <div class="sa-field">
+                                <label class="sa-field-label" for="sa-cs-welcome">رسالة الترحيب</label>
+                                <textarea id="sa-cs-welcome" class="large-text" rows="2" name="sa_cs[welcome_message]"><?php echo esc_textarea( $c['welcome_message'] ); ?></textarea>
+                            </div>
+                        </div>
+                    </div>
+
+                    <!-- 2. Store Knowledge & Policies -->
+                    <div class="sa-card">
+                        <div class="sa-card-head">
+                            <div class="sa-card-title-group">
+                                <h2 class="sa-card-title">2. مصادر معرفة المساعد وسياسات المتجر</h2>
+                                <p class="sa-card-desc">يُستخدم النص الذي تدخله هنا كمرجع مساعد. بيانات المنتجات والأسعار والمخزون تبقى من WooCommerce مباشرة.</p>
+                            </div>
+                        </div>
+                        <div class="sa-form-stack">
+                            <div class="sa-field">
+                                <label class="sa-field-label" for="sa-cs-context">معلومات المتجر</label>
+                                <textarea id="sa-cs-context" class="large-text" rows="3" name="sa_cs[store_context]" placeholder="نبذة المتجر، أوقات العمل، وسائل التواصل..."><?php echo esc_textarea( $c['store_context'] ); ?></textarea>
+                            </div>
+                            <div class="sa-field">
+                                <label class="sa-field-label" for="sa-cs-address">📍 عنوان المتجر</label>
+                                <textarea id="sa-cs-address" class="large-text" rows="2" name="sa_cs[store_address]" placeholder="مثال: شارع حدة، أمام مستشفى الثورة، صنعاء"><?php echo esc_textarea( $c['store_address'] ); ?></textarea>
+                            </div>
+                            <div class="sa-field">
+                                <label class="sa-field-label" for="sa-cs-map">🗺️ رابط الموقع على الخريطة</label>
+                                <input id="sa-cs-map" class="large-text" type="url" dir="ltr" name="sa_cs[store_map_url]" placeholder="https://maps.google.com/?q=..." value="<?php echo esc_attr( $c['store_map_url'] ); ?>">
+                            </div>
+                            <div class="sa-two-col" style="gap:10px;">
+                                <div class="sa-field">
+                                    <label class="sa-field-label" for="sa-cs-phone">📞 رقم التواصل</label>
+                                    <input id="sa-cs-phone" class="regular-text" type="tel" name="sa_cs[store_phone]" placeholder="+967 777 123 456" value="<?php echo esc_attr( $c['store_phone'] ); ?>" dir="ltr">
+                                </div>
+                                <div class="sa-field">
+                                    <label class="sa-field-label" for="sa-cs-hours">🕒 ساعات العمل</label>
+                                    <input id="sa-cs-hours" class="regular-text" type="text" name="sa_cs[store_hours]" placeholder="السبت-الخميس: 9ص-9م" value="<?php echo esc_attr( $c['store_hours'] ); ?>">
+                                </div>
+                            </div>
+                            <div class="sa-field">
+                                <label class="sa-field-label" for="sa-cs-shipping">سياسة الشحن والتوصيل</label>
+                                <textarea id="sa-cs-shipping" class="large-text" rows="3" name="sa_cs[shipping_policy]"><?php echo esc_textarea( $c['shipping_policy'] ); ?></textarea>
+                            </div>
+                            <div class="sa-field">
+                                <label class="sa-field-label" for="sa-cs-returns">سياسة الاستبدال والاسترجاع</label>
+                                <textarea id="sa-cs-returns" class="large-text" rows="3" name="sa_cs[returns_policy]"><?php echo esc_textarea( $c['returns_policy'] ); ?></textarea>
+                            </div>
+                        </div>
+                    </div>
+                </div>
+
+                <!-- 3. Skills -->
+                <div class="sa-card">
+                    <div class="sa-card-head">
+                        <div class="sa-card-title-group">
+                            <h2 class="sa-card-title">3. مهارات المساعد</h2>
+                            <p class="sa-card-desc">تحدد المهارات المسموح للمساعد بتقديمها؛ المهارات التي تحتاج تكاملاً إضافياً لا تُفعّل وظيفياً بمجرد تحديدها.</p>
+                        </div>
+                        <span class="sa-badge sa-badge--purple"><?php echo (int) $active_skills; ?> مفعّلة</span>
+                    </div>
+                    <div class="sa-check-grid">
+                        <?php
+                        foreach ( $skill_labels as $key => $label ) {
+                            self::checkbox( $key, $label, $c['skills'][ $key ] ?? 0, 'skills' );
+                        }
+                        ?>
+                    </div>
+                    <p class="sa-help" style="margin-top:10px;">المهارات الجديدة لها وظائف REST فعلية: المنتجات المكملة عبر البيع المتقاطع/الترقية والتصنيفات المشتركة، متابعة الاحتياجات غير المكتملة للمشاريع المملوكة للعميل، والعروض المنشورة بأسعار التخفيض في WooCommerce.</p>
+                </div>
+
+                <div class="sa-two-col">
+                    <!-- 4. Permissions -->
+                    <div class="sa-card">
+                        <div class="sa-card-head">
+                            <div class="sa-card-title-group">
+                                <h2 class="sa-card-title">4. الصلاحيات التنفيذية</h2>
+                                <p class="sa-card-desc">ضوابط الأمان الصارمة لما يُسمح للوكيل بتوجيهه أو تنفيذه.</p>
+                            </div>
+                        </div>
+                        <div class="sa-form-stack">
+                            <?php
+                            $permission_labels = [
+                                'add_to_cart'  => 'السماح بتوجيه العميل لإضافة المنتجات للسلة',
+                                'order_lookup' => 'السماح بالوصول إلى بيانات الطلب بعد التحقق من العميل',
+                                'modify_order' => 'السماح بتعديل الطلبات',
+                                'issue_coupon' => 'السماح بإنشاء أو إصدار كوبونات',
+                            ];
+                            foreach ( $permission_labels as $key => $label ) {
+                                self::checkbox( $key, $label, $c['permissions'][ $key ] ?? 0, 'permissions' );
+                            }
+                            ?>
+                            <p class="sa-help">العمليات الحساسة مثل تعديل الطلب وإصدار كوبون تظل غير متاحة حتى بناء تكامل آمن ومراجعة صلاحياته.</p>
+                        </div>
+                    </div>
+
+                    <!-- 5. Human Handoff -->
+                    <div class="sa-card">
+                        <div class="sa-card-head">
+                            <div class="sa-card-title-group">
+                                <h2 class="sa-card-title">5. التحويل إلى موظف (Human Handoff)</h2>
+                                <p class="sa-card-desc">الكلمات المفتاحية ورسالة التحويل عند طلب العميل تدخلاً بشرياً.</p>
+                            </div>
+                        </div>
+                        <div class="sa-form-stack">
+                            <div class="sa-field">
+                                <label class="sa-field-label" for="sa-cs-handoff-kw">كلمات تدل على طلب المساعدة</label>
+                                <input id="sa-cs-handoff-kw" class="large-text" name="sa_cs[handoff_keywords]" value="<?php echo esc_attr( $c['handoff_keywords'] ); ?>">
+                                <p class="sa-help">كلمات مفصولة بفواصل. إعداد الكلمات لا ينشئ نظام تحويل فعلياً قبل ربط قناة الموظفين.</p>
+                            </div>
+                            <div class="sa-field">
+                                <label class="sa-field-label" for="sa-cs-handoff-msg">رسالة التحويل</label>
+                                <textarea id="sa-cs-handoff-msg" class="large-text" rows="3" name="sa_cs[handoff_message]"><?php echo esc_textarea( $c['handoff_message'] ); ?></textarea>
+                            </div>
+                        </div>
+                    </div>
+                </div>
+
+                <div class="sa-save-bar">
+                    <span class="sa-help">يتم حفظ جميع الحقول والتحقق من تخزينها وتحديث ذاكرة التوجيه المؤقتة مباشرة.</span>
+                    <?php submit_button( '💾 حفظ إعدادات خدمة العملاء' ); ?>
+                </div>
+            </form>
+
+            <!-- 6. Non-Destructive Live Persona Test -->
+            <div class="sa-card" style="margin-top:16px;">
+                <div class="sa-card-head">
+                    <div class="sa-card-title-group">
+                        <h2 class="sa-card-title">6. 🧪 اختبار شخصية المساعد والردود (معاينة داخلية آمنة)</h2>
+                        <p class="sa-card-desc">اختبر رد النموذج باستخدام الإعدادات المحفوظة دون إرسال أي رسالة لعميل أو تسجيل محادثة خارجية.</p>
+                    </div>
+                    <span class="sa-badge sa-badge--success">بدون إرسال فعلي</span>
+                </div>
+
+                <div class="sa-form-stack">
+                    <div class="sa-btn-row">
+                        <button type="button" class="sa-btn sa-btn--sm sa-cs-quick-q" data-q="هل يمكنكم توضيح سياسة الشحن والتوصيل؟">🚚 سياسة الشحن</button>
+                        <button type="button" class="sa-btn sa-btn--sm sa-cs-quick-q" data-q="ما هي شروط الاستبدال والاسترجاع؟">🔁 الاسترجاع</button>
+                        <button type="button" class="sa-btn sa-btn--sm sa-cs-quick-q" data-q="أين موقع المتجر وما ساعات العمل؟">📍 الموقع والدوام</button>
+                        <button type="button" class="sa-btn sa-btn--sm sa-cs-quick-q" data-q="أريد التحدث مع موظف خدمة العملاء لدي مشكلة في الطلب">👤 تحويل لموظف</button>
+                    </div>
+
+                    <textarea id="sa-cs-test-input" class="large-text" rows="2" placeholder="مثال: هل يمكنكم توضيح سياسة التوصيل؟"></textarea>
+
+                    <div class="sa-btn-row">
+                        <button type="button" class="sa-btn sa-btn--primary" id="sa-cs-test" data-nonce="<?php echo esc_attr( $cs_nonce ); ?>">🚀 اختبار الرد</button>
+                        <span id="sa-cs-test-status" class="sa-help" aria-live="polite"></span>
+                    </div>
+
+                    <pre id="sa-cs-test-output" class="sa-modal-pre" style="display:none;max-height:360px;background:#fff;"></pre>
+                </div>
+            </div>
         </div>
-        <script>(function(){var b=document.getElementById('sa-cs-test');if(!b)return;b.addEventListener('click',async function(){var q=document.getElementById('sa-cs-test-input').value.trim(),s=document.getElementById('sa-cs-test-status'),o=document.getElementById('sa-cs-test-output');if(!q){s.textContent='اكتب سؤالاً للاختبار أولاً.';return;}b.disabled=true;s.textContent='جارٍ الاختبار...';o.style.display='none';try{var r=await fetch(ajaxurl,{method:'POST',headers:{'Content-Type':'application/x-www-form-urlencoded; charset=UTF-8'},body:new URLSearchParams({action:'sa_test_customer_service',nonce:'<?php echo esc_js( wp_create_nonce( 'sa_test_customer_service' ) ); ?>',message:q})});var d=await r.json();if(!d.success)throw new Error(d.data&&d.data.message?d.data.message:'تعذر الاختبار');o.textContent=d.data.reply||'';o.style.display='block';s.textContent='اكتمل الاختبار.';}catch(e){s.textContent=e.message;}finally{b.disabled=false;}});})();</script>
         <?php
     }
 

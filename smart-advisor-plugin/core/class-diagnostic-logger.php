@@ -290,80 +290,122 @@ class SA_Diagnostic_Logger {
         }
 
         ?>
-        <div class="wrap" dir="rtl" style="font-family: Tahoma, Arial, sans-serif;">
-            <h1>سجل التشخيص والأخطاء — Smart Advisor &amp; AutoMate AI</h1>
-            <p>يعرض هذا السجل آخر <?php echo (int) self::MAX_EVENTS; ?> حدثاً للتشخيص والتتبع مع تنقيح تلقائي لكافة المفاتيح وأرقام الهواتف ومحتوى الرسائل.</p>
-
-            <div style="display:flex; gap:12px; flex-wrap:wrap; margin:16px 0;">
-                <a class="button <?php echo '' === $outcome_filter ? 'button-primary' : ''; ?>" href="?page=smart-advisor-diagnostics">الكل (<?php echo (int) $counts['ALL']; ?>)</a>
-                <a class="button <?php echo 'failure' === $outcome_filter ? 'button-primary' : ''; ?>" href="?page=smart-advisor-diagnostics&outcome=failure">فاشلة (<?php echo (int) $counts['FAILURE']; ?>)</a>
-                <a class="button <?php echo 'unknown' === $outcome_filter ? 'button-primary' : ''; ?>" href="?page=smart-advisor-diagnostics&outcome=unknown">غير معروفة (<?php echo (int) $counts['UNKNOWN']; ?>)</a>
-                <a class="button <?php echo 'success' === $outcome_filter ? 'button-primary' : ''; ?>" href="?page=smart-advisor-diagnostics&outcome=success">ناجحة (<?php echo (int) $counts['SUCCESS']; ?>)</a>
-
-                <form method="post" style="margin-inline-start:auto;">
-                    <?php wp_nonce_field( 'sa_diag_clear_action', 'sa_diag_clear_nonce' ); ?>
-                    <button type="submit" class="button button-link-delete" onclick="return confirm('هل تريد مسح سجل التشخيص؟');">مسح السجل</button>
-                </form>
+        <div class="wrap sa-admin-wrap" dir="rtl">
+            <div class="sa-page-header">
+                <div class="sa-page-title-row">
+                    <h1 class="sa-page-title">🩺 سجل التشخيص والأخطاء — Smart Advisor &amp; AutoMate AI</h1>
+                    <p class="sa-page-subtitle">يعرض آخر <?php echo (int) self::MAX_EVENTS; ?> حدثاً للتشخيص والتتبع مع تنقيح تلقائي لكافة المفاتيح وأرقام الهواتف ومحتوى الرسائل.</p>
+                </div>
+                <div class="sa-header-links">
+                    <a class="sa-btn sa-btn--sm" href="<?php echo esc_url( admin_url( 'admin.php?page=sa-whatsapp&tab=outbox_agent' ) ); ?>">📬 الصادر والوارد</a>
+                    <a class="sa-btn sa-btn--sm" href="<?php echo esc_url( admin_url( 'admin.php?page=smart-advisor' ) ); ?>">⚙️ مزودو الذكاء</a>
+                </div>
             </div>
 
-            <table class="widefat striped" style="text-align:right;">
-                <thead>
-                    <tr>
-                        <th>التاريخ</th>
-                        <th>Trace ID</th>
-                        <th>العملية / المسار</th>
-                        <th>HTTP</th>
-                        <th>المرحلة</th>
-                        <th>المصادقة</th>
-                        <th>المحرك</th>
-                        <th>النتيجة</th>
-                        <th>التفاصيل والشذوذات</th>
-                    </tr>
-                </thead>
-                <tbody>
-                <?php if ( empty( $filtered ) ) : ?>
-                    <tr><td colspan="9" style="text-align:center; padding:20px;">لا توجد أحداث تشخيصية مسجلة حالياً.</td></tr>
-                <?php else : ?>
-                    <?php foreach ( $filtered as $ev ) :
-                        $out = strtoupper( (string) ( $ev['outcome'] ?? 'UNKNOWN' ) );
-                        $badge_color = ( 'FAILURE' === $out ) ? '#b91c1c' : ( ( 'UNKNOWN' === $out ) ? '#b45309' : '#047857' );
-                        $ts = ! empty( $ev['timestamp'] ) ? gmdate( 'Y-m-d H:i:s', (int) $ev['timestamp'] ) : '-';
-                        $anomalies = ! empty( $ev['anomalies'] ) ? implode( ', ', (array) $ev['anomalies'] ) : '';
-                    ?>
-                        <tr>
-                            <td><code><?php echo esc_html( $ts ); ?></code></td>
-                            <td><code><?php echo esc_html( (string) ( $ev['trace_id'] ?? '' ) ); ?></code></td>
-                            <td>
-                                <strong><?php echo esc_html( (string) ( $ev['operation'] ?? '' ) ); ?></strong><br>
-                                <small dir="ltr"><?php echo esc_html( (string) ( $ev['method'] ?? '' ) . ' ' . (string) ( $ev['path'] ?? '' ) ); ?></small>
-                            </td>
-                            <td><?php echo (int) ( $ev['http_status'] ?? 0 ); ?></td>
-                            <td><code><?php echo esc_html( (string) ( $ev['stage'] ?? '' ) ); ?></code></td>
-                            <td><code><?php echo esc_html( (string) ( $ev['auth_state'] ?? '' ) ); ?></code></td>
-                            <td>
-                                <?php echo esc_html( (string) ( $ev['engine'] ?? '-' ) ); ?>
-                                <?php if ( ! empty( $ev['fallback_triggered'] ) ) : ?>
-                                    <br><small style="color:#b45309;">تحويل احتياطي</small>
-                                <?php endif; ?>
-                            </td>
-                            <td><strong style="color:<?php echo esc_attr( $badge_color ); ?>;"><?php echo esc_html( $out ); ?></strong></td>
-                            <td>
-                                <?php if ( ! empty( $ev['error_code'] ) ) : ?>
-                                    <code>[<?php echo esc_html( (string) $ev['error_code'] ); ?>]</code>
-                                <?php endif; ?>
-                                <?php echo esc_html( (string) ( $ev['short_description'] ?? '' ) ); ?>
-                                <?php if ( '' !== $anomalies ) : ?>
-                                    <br><small style="color:#b91c1c;">شذوذات: <?php echo esc_html( $anomalies ); ?></small>
-                                <?php endif; ?>
-                            </td>
-                        </tr>
-                    <?php endforeach; ?>
-                <?php endif; ?>
-                </tbody>
-            </table>
+            <div class="sa-status-grid">
+                <div class="sa-stat-tile is-primary">
+                    <div class="sa-stat-label">إجمالي الأحداث</div>
+                    <div class="sa-stat-val sa-stat-val--lg"><?php echo (int) $counts['ALL']; ?></div>
+                </div>
+                <div class="sa-stat-tile is-success">
+                    <div class="sa-stat-label">ناجحة (SUCCESS)</div>
+                    <div class="sa-stat-val sa-stat-val--lg"><?php echo (int) $counts['SUCCESS']; ?></div>
+                </div>
+                <div class="sa-stat-tile is-danger">
+                    <div class="sa-stat-label">فاشلة (FAILURE)</div>
+                    <div class="sa-stat-val sa-stat-val--lg"><?php echo (int) $counts['FAILURE']; ?></div>
+                </div>
+                <div class="sa-stat-tile is-warning">
+                    <div class="sa-stat-label">غير معروفة (UNKNOWN)</div>
+                    <div class="sa-stat-val sa-stat-val--lg"><?php echo (int) $counts['UNKNOWN']; ?></div>
+                </div>
+            </div>
 
-            <h2 style="margin-top:24px;">تقرير JSON المنقّح</h2>
-            <textarea readonly dir="ltr" rows="10" style="width:100%; font-family:monospace;"><?php echo esc_textarea( (string) self::export_sanitized_json() ); ?></textarea>
+            <div class="sa-card">
+                <div class="sa-card-head">
+                    <div class="sa-pill-row">
+                        <a class="sa-pill <?php echo '' === $outcome_filter ? 'is-active' : ''; ?>" href="?page=smart-advisor-diagnostics">الكل (<?php echo (int) $counts['ALL']; ?>)</a>
+                        <a class="sa-pill <?php echo 'failure' === $outcome_filter ? 'is-active' : ''; ?>" href="?page=smart-advisor-diagnostics&outcome=failure">فاشلة (<?php echo (int) $counts['FAILURE']; ?>)</a>
+                        <a class="sa-pill <?php echo 'unknown' === $outcome_filter ? 'is-active' : ''; ?>" href="?page=smart-advisor-diagnostics&outcome=unknown">غير معروفة (<?php echo (int) $counts['UNKNOWN']; ?>)</a>
+                        <a class="sa-pill <?php echo 'success' === $outcome_filter ? 'is-active' : ''; ?>" href="?page=smart-advisor-diagnostics&outcome=success">ناجحة (<?php echo (int) $counts['SUCCESS']; ?>)</a>
+                    </div>
+                    <form method="post" style="margin:0;">
+                        <?php wp_nonce_field( 'sa_diag_clear_action', 'sa_diag_clear_nonce' ); ?>
+                        <button type="submit" class="sa-btn sa-btn--sm sa-btn--danger-outline" onclick="return confirm('هل تريد مسح سجل التشخيص؟');">🗑️ مسح السجل</button>
+                    </form>
+                </div>
+
+                <div class="sa-table-wrap">
+                    <table class="sa-table sa-responsive-table">
+                        <thead>
+                            <tr>
+                                <th>التاريخ</th>
+                                <th>Trace ID</th>
+                                <th>العملية / المسار</th>
+                                <th>HTTP</th>
+                                <th>المرحلة</th>
+                                <th>المصادقة</th>
+                                <th>المحرك</th>
+                                <th>النتيجة</th>
+                                <th>التفاصيل والشذوذات</th>
+                            </tr>
+                        </thead>
+                        <tbody>
+                        <?php if ( empty( $filtered ) ) : ?>
+                            <tr><td colspan="9" style="text-align:center; padding:24px;">لا توجد أحداث تشخيصية مسجلة حالياً.</td></tr>
+                        <?php else : ?>
+                            <?php foreach ( $filtered as $ev ) :
+                                $out         = strtoupper( (string) ( $ev['outcome'] ?? 'UNKNOWN' ) );
+                                $badge_class = ( 'FAILURE' === $out ) ? 'sa-badge--danger' : ( ( 'UNKNOWN' === $out ) ? 'sa-badge--warning' : 'sa-badge--success' );
+                                $ts          = ! empty( $ev['timestamp'] ) ? gmdate( 'Y-m-d H:i:s', (int) $ev['timestamp'] ) : '-';
+                                $anomalies   = ! empty( $ev['anomalies'] ) ? implode( ', ', (array) $ev['anomalies'] ) : '';
+                            ?>
+                                <tr>
+                                    <td data-label="التاريخ"><code><?php echo esc_html( $ts ); ?></code></td>
+                                    <td data-label="Trace ID"><code><?php echo esc_html( (string) ( $ev['trace_id'] ?? '' ) ); ?></code></td>
+                                    <td data-label="العملية / المسار">
+                                        <strong><?php echo esc_html( (string) ( $ev['operation'] ?? '' ) ); ?></strong><br>
+                                        <small dir="ltr"><?php echo esc_html( (string) ( $ev['method'] ?? '' ) . ' ' . (string) ( $ev['path'] ?? '' ) ); ?></small>
+                                    </td>
+                                    <td data-label="HTTP"><code><?php echo (int) ( $ev['http_status'] ?? 0 ); ?></code></td>
+                                    <td data-label="المرحلة"><code><?php echo esc_html( (string) ( $ev['stage'] ?? '' ) ); ?></code></td>
+                                    <td data-label="المصادقة"><code><?php echo esc_html( (string) ( $ev['auth_state'] ?? '' ) ); ?></code></td>
+                                    <td data-label="المحرك">
+                                        <?php echo esc_html( (string) ( $ev['engine'] ?? '-' ) ); ?>
+                                        <?php if ( ! empty( $ev['fallback_triggered'] ) ) : ?>
+                                            <br><span class="sa-badge sa-badge--warning">تحويل احتياطي</span>
+                                        <?php endif; ?>
+                                    </td>
+                                    <td data-label="النتيجة"><span class="sa-badge <?php echo esc_attr( $badge_class ); ?>"><?php echo esc_html( $out ); ?></span></td>
+                                    <td data-label="التفاصيل والشذوذات">
+                                        <?php if ( ! empty( $ev['error_code'] ) ) : ?>
+                                            <code>[<?php echo esc_html( (string) $ev['error_code'] ); ?>]</code>
+                                        <?php endif; ?>
+                                        <?php echo esc_html( (string) ( $ev['short_description'] ?? '' ) ); ?>
+                                        <?php if ( '' !== $anomalies ) : ?>
+                                            <br><small style="color:var(--sa-danger);">شذوذات: <?php echo esc_html( $anomalies ); ?></small>
+                                        <?php endif; ?>
+                                    </td>
+                                </tr>
+                            <?php endforeach; ?>
+                        <?php endif; ?>
+                        </tbody>
+                    </table>
+                </div>
+            </div>
+
+            <details class="sa-accordion">
+                <summary>
+                    <span>📦 تقرير JSON المنقّح (للتصدير والمشاركة الآمنة)</span>
+                    <span class="sa-badge sa-badge--success">منقّح تلقائياً</span>
+                </summary>
+                <div class="sa-accordion-body">
+                    <div class="sa-btn-row" style="margin-bottom:10px;">
+                        <button type="button" class="sa-btn sa-btn--sm sa-copy-btn" data-copy-target="sa_diag_json_export">📋 نسخ التقرير</button>
+                    </div>
+                    <textarea id="sa_diag_json_export" readonly dir="ltr" rows="10" style="width:100%; font-family:monospace;"><?php echo esc_textarea( (string) self::export_sanitized_json() ); ?></textarea>
+                </div>
+            </details>
         </div>
         <?php
     }

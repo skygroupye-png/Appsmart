@@ -1020,21 +1020,57 @@ class SA_WhatsApp_Outbox {
         ), ARRAY_A );
     }
 
-    public static function list_recent( $limit = 50, $status = '' ) {
+    public static function list_recent( $limit = 50, $status = '', $search = '', $date_from = '', $date_to = '' ) {
         global $wpdb;
-        $table = $wpdb->prefix . self::TABLE_OUTBOX;
-        $limit = max( 1, min( 200, absint( $limit ) ) );
+        $table  = $wpdb->prefix . self::TABLE_OUTBOX;
+        $limit  = max( 1, min( 200, absint( $limit ) ) );
         $status = strtoupper( trim( (string) $status ) );
+        $where  = [];
+        $params = [];
+
         if ( '' !== $status && self::is_valid_status( $status ) ) {
+            $where[]  = 'status = %s';
+            $params[] = $status;
+        }
+        $search = trim( sanitize_text_field( (string) $search ) );
+        if ( '' !== $search ) {
+            $like = '%' . ( method_exists( $wpdb, 'esc_like' ) ? $wpdb->esc_like( $search ) : addcslashes( $search, '_%\\' ) ) . '%';
+            $where[]  = '(CAST(id AS CHAR) LIKE %s OR inbound_message_id LIKE %s OR outbound_wamid LIKE %s OR message_type LIKE %s OR status LIKE %s OR last_error LIKE %s)';
+            $params[] = $like;
+            $params[] = $like;
+            $params[] = $like;
+            $params[] = $like;
+            $params[] = $like;
+            $params[] = $like;
+        }
+        if ( preg_match( '/^\d{4}-\d{2}-\d{2}$/', (string) $date_from ) ) {
+            $where[]  = 'created_at >= %s';
+            $params[] = $date_from . ' 00:00:00';
+        }
+        if ( preg_match( '/^\d{4}-\d{2}-\d{2}$/', (string) $date_to ) ) {
+            $where[]  = 'created_at <= %s';
+            $params[] = $date_to . ' 23:59:59';
+        }
+
+        if ( empty( $where ) ) {
+            return (array) $wpdb->get_results( $wpdb->prepare(
+                "SELECT * FROM {$table} ORDER BY id DESC LIMIT %d",
+                $limit
+            ), ARRAY_A );
+        }
+        if ( 1 === count( $where ) && '' !== $status && self::is_valid_status( $status ) && '' === $search && '' === $date_from && '' === $date_to ) {
             return (array) $wpdb->get_results( $wpdb->prepare(
                 "SELECT * FROM {$table} WHERE status = %s ORDER BY id DESC LIMIT %d",
                 $status,
                 $limit
             ), ARRAY_A );
         }
+
+        $where_sql = 'WHERE ' . implode( ' AND ', $where );
+        $params[]  = $limit;
         return (array) $wpdb->get_results( $wpdb->prepare(
-            "SELECT * FROM {$table} ORDER BY id DESC LIMIT %d",
-            $limit
+            "SELECT * FROM {$table} {$where_sql} ORDER BY id DESC LIMIT %d",
+            $params
         ), ARRAY_A );
     }
 
@@ -1047,6 +1083,33 @@ class SA_WhatsApp_Outbox {
             $out[ (string) $r['status'] ] = (int) $r['cnt'];
         }
         return $out;
+    }
+
+    /**
+     * Read-only latest send and latest failure summary for status dashboard cards.
+     */
+    public static function get_latest_send_telemetry() {
+        global $wpdb;
+        if ( ! isset( $wpdb ) || ! is_object( $wpdb ) || ! method_exists( $wpdb, 'get_row' ) ) {
+            return [ 'latest_send' => null, 'latest_error' => null ];
+        }
+        $table = $wpdb->prefix . self::TABLE_OUTBOX;
+        $latest_send = $wpdb->get_row( $wpdb->prepare(
+            "SELECT id, status, graph_http_status, sent_at, delivered_at, updated_at FROM {$table} WHERE status IN (%s, %s, %s) ORDER BY id DESC LIMIT 1",
+            self::STATUS_SENT,
+            self::STATUS_DELIVERED,
+            self::STATUS_READ
+        ), ARRAY_A );
+        $latest_error = $wpdb->get_row( $wpdb->prepare(
+            "SELECT id, status, graph_http_status, last_error, updated_at FROM {$table} WHERE status IN (%s, %s, %s) AND last_error IS NOT NULL AND last_error <> '' ORDER BY id DESC LIMIT 1",
+            self::STATUS_FAILED,
+            self::STATUS_PARTIAL_FAILED,
+            self::STATUS_UNCERTAIN
+        ), ARRAY_A );
+        return [
+            'latest_send'  => is_array( $latest_send ) ? $latest_send : null,
+            'latest_error' => is_array( $latest_error ) ? $latest_error : null,
+        ];
     }
 
     public static function get_by_id( $id ) {

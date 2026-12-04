@@ -216,6 +216,37 @@ class SA_Meta_WhatsApp_Webhook {
         return true;
     }
 
+    const WH_DIAG_TRANSIENT = 'sa_meta_wh_diag_v1';
+
+    private static function record_webhook_telemetry( $slot, $ok, $http_status, $summary = '', array $extra = [] ) {
+        if ( ! function_exists( 'get_transient' ) || ! function_exists( 'set_transient' ) ) {
+            return;
+        }
+        $diag = get_transient( self::WH_DIAG_TRANSIENT );
+        if ( ! is_array( $diag ) ) {
+            $diag = [];
+        }
+        $clean_summary = (string) $summary;
+        if ( class_exists( 'SA_WhatsApp_Settings' ) && method_exists( 'SA_WhatsApp_Settings', 'redact_secrets' ) ) {
+            $clean_summary = SA_WhatsApp_Settings::redact_secrets( $clean_summary );
+        }
+        if ( class_exists( 'SA_Diagnostic_Logger' ) && method_exists( 'SA_Diagnostic_Logger', 'redact_text' ) ) {
+            $clean_summary = SA_Diagnostic_Logger::redact_text( $clean_summary );
+        }
+        $entry = array_merge( [
+            'ok'          => (bool) $ok,
+            'http_status' => (int) $http_status,
+            'at'          => time(),
+            'summary'     => substr( sanitize_text_field( $clean_summary ), 0, 180 ),
+        ], $extra );
+        $diag[ sanitize_key( (string) $slot ) ] = $entry;
+        if ( ! $ok ) {
+            $diag['last_error'] = $entry;
+        }
+        $ttl = defined( 'DAY_IN_SECONDS' ) ? ( 30 * DAY_IN_SECONDS ) : 2592000;
+        set_transient( self::WH_DIAG_TRANSIENT, $diag, $ttl );
+    }
+
     public static function verify( $request ) {
         $expected  = self::resolve_credential( 'verify_token', 'SA_META_WA_VERIFY_TOKEN' );
         $mode      = (string) $request->get_param( 'hub_mode' );
@@ -237,7 +268,36 @@ class SA_Meta_WhatsApp_Webhook {
         }
 
         if ( '' === $expected || 'subscribe' !== $mode || '' === $challenge || ! hash_equals( $expected, $token ) ) {
+            $reason = '' === $expected ? 'Verify Token غير مضبوط' : ( 'subscribe' !== $mode ? 'hub.mode غير صالح' : 'فشل مطابقة Verify Token' );
+            self::record_webhook_telemetry( 'get_verify', false, 403, $reason );
+            if ( class_exists( 'SA_Diagnostic_Logger' ) ) {
+                SA_Diagnostic_Logger::log_event( [
+                    'operation'         => 'wp_meta_webhook_verify',
+                    'method'            => 'GET',
+                    'path'              => '/wp-json/smart-advisor/v1/meta-whatsapp/webhook',
+                    'http_status'       => 403,
+                    'auth_state'        => 'VERIFY_TOKEN_FAILED',
+                    'stage'             => 'webhook_get_verify',
+                    'error_code'        => 'verify_failed',
+                    'short_description' => $reason,
+                    'outcome'           => 'FAILURE',
+                ] );
+            }
             return new WP_REST_Response( [ 'ok' => false, 'error' => 'Webhook verification failed.' ], 403 );
+        }
+        self::record_webhook_telemetry( 'get_verify', true, 200, 'تم التحقق من Webhook GET بنجاح' );
+        if ( class_exists( 'SA_Diagnostic_Logger' ) ) {
+            SA_Diagnostic_Logger::log_event( [
+                'operation'         => 'wp_meta_webhook_verify',
+                'method'            => 'GET',
+                'path'              => '/wp-json/smart-advisor/v1/meta-whatsapp/webhook',
+                'http_status'       => 200,
+                'auth_state'        => 'VERIFY_TOKEN_OK',
+                'stage'             => 'webhook_get_verify',
+                'error_code'        => '',
+                'short_description' => 'تم التحقق من Webhook GET بنجاح',
+                'outcome'           => 'SUCCESS',
+            ] );
         }
         return new WP_REST_Response( $challenge, 200, [ 'Content-Type' => 'text/plain; charset=utf-8' ] );
     }
@@ -245,14 +305,31 @@ class SA_Meta_WhatsApp_Webhook {
     public static function receive( $request ) {
         $app_secret = self::resolve_credential( 'app_secret', 'SA_META_WA_APP_SECRET' );
         if ( '' === $app_secret ) {
+            self::record_webhook_telemetry( 'post_sig', false, 503, 'App Secret غير مضبوط في الإعدادات' );
             return new WP_REST_Response( [ 'ok' => false, 'error' => 'Webhook secret is not configured.' ], 503 );
         }
         $raw                = (string) $request->get_body();
         $signature          = (string) $request->get_header( 'X-Hub-Signature-256' );
         $expected_signature = 'sha256=' . hash_hmac( 'sha256', $raw, $app_secret );
         if ( '' === $signature || ! hash_equals( $expected_signature, $signature ) ) {
+            self::record_webhook_telemetry( 'post_sig', false, 403, 'فشل التحقق من توقيع X-Hub-Signature-256' );
+            if ( class_exists( 'SA_Diagnostic_Logger' ) ) {
+                SA_Diagnostic_Logger::log_event( [
+                    'operation'         => 'wp_meta_webhook_signature',
+                    'method'            => 'POST',
+                    'path'              => '/wp-json/smart-advisor/v1/meta-whatsapp/webhook',
+                    'http_status'       => 403,
+                    'auth_state'        => 'HMAC_FAILED',
+                    'stage'             => 'webhook_post_signature',
+                    'error_code'        => 'invalid_signature',
+                    'short_description' => 'رفض طلب POST بسبب عدم تطابق توقيع X-Hub-Signature-256',
+                    'outcome'           => 'FAILURE',
+                ] );
+            }
             return new WP_REST_Response( [ 'ok' => false, 'error' => 'Invalid webhook signature.' ], 403 );
         }
+
+        self::record_webhook_telemetry( 'post_sig', true, 200, 'توقيع X-Hub-Signature-256 سليم' );
 
         $payload = json_decode( $raw, true );
         if ( ! is_array( $payload ) || 'whatsapp_business_account' !== ( $payload['object'] ?? '' ) ) {
@@ -293,11 +370,26 @@ class SA_Meta_WhatsApp_Webhook {
                     }
                     $result = self::process_message( $message, $value, $wa_cfg );
                     if ( is_wp_error( $result ) ) {
+                        self::record_webhook_telemetry( 'last_inbound', false, 500, 'تعذر معالجة رسالة واردة (' . $result->get_error_code() . ')' );
                         return new WP_REST_Response( [ 'ok' => false, 'error' => $result->get_error_code() ], 500 );
                     }
                     $processed++;
                 }
             }
+        }
+
+        if ( $processed > 0 || $statuses_updated > 0 || $echoes_recorded > 0 ) {
+            self::record_webhook_telemetry(
+                'last_inbound',
+                true,
+                200,
+                sprintf( 'رسائل: %d | حالات: %d | صدى الهاتف: %d', $processed, $statuses_updated, $echoes_recorded ),
+                [
+                    'processed'        => $processed,
+                    'statuses_updated' => $statuses_updated,
+                    'echoes_recorded'  => $echoes_recorded,
+                ]
+            );
         }
 
         return new WP_REST_Response( [

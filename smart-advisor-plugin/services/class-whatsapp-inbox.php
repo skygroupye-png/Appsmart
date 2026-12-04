@@ -844,6 +844,66 @@ class SA_WhatsApp_Inbox {
         return is_scalar( $cur ) ? (string) $cur : '';
     }
 
+    /**
+     * Read-only Inbox stats grouped by status for admin observability.
+     */
+    public static function get_stats() {
+        global $wpdb;
+        if ( ! isset( $wpdb ) || ! is_object( $wpdb ) || ! method_exists( $wpdb, 'get_results' ) ) {
+            return [];
+        }
+        $table = $wpdb->prefix . self::TABLE_INBOX;
+        $rows  = (array) $wpdb->get_results( "SELECT status, COUNT(*) AS cnt FROM {$table} GROUP BY status", ARRAY_A );
+        $out   = [];
+        foreach ( $rows as $r ) {
+            $out[ (string) ( $r['status'] ?? '' ) ] = (int) ( $r['cnt'] ?? 0 );
+        }
+        return $out;
+    }
+
+    /**
+     * Read-only listing of recent Inbox entries with optional status/search/date filters.
+     */
+    public static function list_recent( $limit = 40, $status = '', $search = '', $date_from = '', $date_to = '' ) {
+        global $wpdb;
+        if ( ! isset( $wpdb ) || ! is_object( $wpdb ) || ! method_exists( $wpdb, 'get_results' ) ) {
+            return [];
+        }
+        $table  = $wpdb->prefix . self::TABLE_INBOX;
+        $limit  = max( 1, min( 200, absint( $limit ) ) );
+        $where  = [];
+        $params = [];
+
+        $status = strtoupper( trim( (string) $status ) );
+        if ( '' !== $status && in_array( $status, [ self::STATUS_PROCESSING, self::STATUS_COMPLETED, self::STATUS_FAILED, self::STATUS_RETRYABLE ], true ) ) {
+            $where[]  = 'status = %s';
+            $params[] = $status;
+        }
+        $search = trim( sanitize_text_field( (string) $search ) );
+        if ( '' !== $search ) {
+            $like = '%' . ( method_exists( $wpdb, 'esc_like' ) ? $wpdb->esc_like( $search ) : addcslashes( $search, '_%\\' ) ) . '%';
+            $where[]  = '(CAST(id AS CHAR) LIKE %s OR provider LIKE %s OR message_id LIKE %s OR sender_hash LIKE %s OR last_error LIKE %s)';
+            $params[] = $like;
+            $params[] = $like;
+            $params[] = $like;
+            $params[] = $like;
+            $params[] = $like;
+        }
+        if ( preg_match( '/^\d{4}-\d{2}-\d{2}$/', (string) $date_from ) ) {
+            $where[]  = 'created_at >= %s';
+            $params[] = $date_from . ' 00:00:00';
+        }
+        if ( preg_match( '/^\d{4}-\d{2}-\d{2}$/', (string) $date_to ) ) {
+            $where[]  = 'created_at <= %s';
+            $params[] = $date_to . ' 23:59:59';
+        }
+
+        $where_sql = ! empty( $where ) ? ( 'WHERE ' . implode( ' AND ', $where ) ) : '';
+        $params[]  = $limit;
+        $sql       = "SELECT id, provider, message_id, sender_hash, status, http_status, attempt_count, last_error, created_at, updated_at FROM {$table} {$where_sql} ORDER BY id DESC LIMIT %d";
+        return (array) $wpdb->get_results( $wpdb->prepare( $sql, $params ), ARRAY_A );
+    }
+
     private static function first_non_empty_string( $candidates ) {
         foreach ( (array) $candidates as $item ) {
             if ( is_scalar( $item ) ) {
