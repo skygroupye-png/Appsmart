@@ -16,6 +16,13 @@ class SA_WhatsApp_Outbox_Admin {
     const NONCE_FIELD  = 'sa_outbox_nonce';
     const NOTICE_KEY   = 'sa_outbox_notice_';
 
+    private static function t( $ar, $en ) {
+        if ( ! class_exists( 'SA_Admin_I18n' ) && is_readable( __DIR__ . '/class-admin-i18n.php' ) ) {
+            require_once __DIR__ . '/class-admin-i18n.php';
+        }
+        return class_exists( 'SA_Admin_I18n' ) ? SA_Admin_I18n::t( $ar, $en ) : (string) $ar;
+    }
+
     public static function init() {
         add_action( 'admin_init', [ __CLASS__, 'handle_post_redirect' ] );
     }
@@ -109,17 +116,17 @@ class SA_WhatsApp_Outbox_Admin {
         if ( 'set_delivery_mode' === $action ) {
             $mode = sanitize_key( (string) ( $params['target_mode'] ?? 'auto_api' ) );
             if ( ! in_array( $mode, [ 'auto_api', 'draft_only', 'schedule_hybrid' ], true ) ) {
-                return [ 'ok' => false, 'message' => 'وضع تسليم غير صالح.' ];
+                return [ 'ok' => false, 'message' => self::t( 'وضع تسليم غير صالح.', 'Invalid delivery mode.' ) ];
             }
             if ( class_exists( 'SA_WhatsApp_Settings' ) ) {
                 SA_WhatsApp_Settings::update_meta_controls( [ 'meta_delivery_mode' => $mode ] );
             }
             $labels = [
-                'auto_api'        => 'آلي فوري عبر Cloud API',
-                'draft_only'      => 'مسودة مجانية فقط (نسخ من الهاتف)',
-                'schedule_hybrid' => 'هجين مجدول (مسودة نهاراً + آلي ليلاً)',
+                'auto_api'        => self::t( 'آلي فوري عبر Cloud API', 'Instant Auto API (Cloud API)' ),
+                'draft_only'      => self::t( 'مسودة مجانية فقط (نسخ من الهاتف)', 'Draft Only (Free phone copy)' ),
+                'schedule_hybrid' => self::t( 'هجين مجدول (مسودة نهاراً + آلي ليلاً)', 'Scheduled Hybrid (Day Draft + Night Auto API)' ),
             ];
-            return [ 'ok' => true, 'message' => '✅ تم تغيير وضع الرد إلى: ' . ( $labels[ $mode ] ?? $mode ) ];
+            return [ 'ok' => true, 'message' => self::t( '✅ تم تغيير وضع الرد إلى: ', '✅ Delivery mode updated to: ' ) . ( $labels[ $mode ] ?? $mode ) ];
         }
 
         if ( 'toggle_meta_webhook' === $action ) {
@@ -129,22 +136,27 @@ class SA_WhatsApp_Outbox_Admin {
             }
             return [
                 'ok'      => true,
-                'message' => $enable ? '✅ تم تشغيل بوابة Meta WhatsApp المباشرة.' : '⏸️ تم إيقاف بوابة Meta WhatsApp المباشرة.',
+                'message' => $enable
+                    ? self::t( '✅ تم تشغيل بوابة Meta WhatsApp المباشرة.', '✅ Meta WhatsApp Webhook enabled.' )
+                    : self::t( '⏸️ تم إيقاف بوابة Meta WhatsApp المباشرة.', '⏸️ Meta WhatsApp Webhook paused.' ),
             ];
         }
 
         if ( 'run_retry_queue' === $action ) {
             if ( ! class_exists( 'SA_Meta_WhatsApp_Webhook' ) ) {
-                return [ 'ok' => false, 'message' => 'وحدة بوابة Meta غير محملة.' ];
+                return [ 'ok' => false, 'message' => self::t( 'وحدة بوابة Meta غير محملة.', 'Meta gateway module is not loaded.' ) ];
             }
             $res = SA_Meta_WhatsApp_Webhook::dispatch_due_outbox( 20 );
             if ( ! empty( $res['skipped'] ) ) {
-                return [ 'ok' => false, 'message' => '⏸️ تم تخطي المعالجة لأن بوابة Meta متوقفة من الإعدادات.' ];
+                return [ 'ok' => false, 'message' => self::t( '⏸️ تم تخطي المعالجة لأن بوابة Meta متوقفة من الإعدادات.', '⏸️ Queue skipped because Meta Webhook is disabled in settings.' ) ];
             }
             return [
                 'ok'      => true,
                 'message' => sprintf(
-                    '🔄 تمت معالجة الطابور: %d عنصر (%d أُرسل، %d فشل، %d غير مؤكد، %d مؤجل، %d قفل منتهٍ نُقل للمراجعة).',
+                    self::t(
+                        '🔄 تمت معالجة الطابور: %d عنصر (%d أُرسل، %d فشل، %d غير مؤكد، %d مؤجل، %d قفل منتهٍ نُقل للمراجعة).',
+                        '🔄 Queue processed: %d items (%d sent, %d failed, %d UNCERTAIN, %d paused by echo, %d stale locks moved to review).'
+                    ),
                     (int) $res['dispatched'],
                     (int) $res['sent'],
                     (int) $res['failed'],
@@ -157,77 +169,110 @@ class SA_WhatsApp_Outbox_Admin {
 
         if ( 'send_now' === $action ) {
             if ( ! $outbox_id || ! class_exists( 'SA_Meta_WhatsApp_Webhook' ) ) {
-                return [ 'ok' => false, 'message' => 'معرف الرسالة أو خدمة الإرسال غير متوفرة.' ];
+                return [ 'ok' => false, 'message' => self::t( 'معرف الرسالة أو خدمة الإرسال غير متوفرة.', 'Message ID or dispatch service is unavailable.' ) ];
             }
             // Single atomic transition DRAFT_READY -> SENDING (prevents double-send race with clicks or cron)
             $res = SA_Meta_WhatsApp_Webhook::dispatch_outbox_row( $outbox_id, true );
             if ( ! empty( $res['ok'] ) ) {
-                return [ 'ok' => true, 'message' => '🚀 تم إرسال المسودة #' . $outbox_id . ' عبر Meta Cloud API بنجاح.' ];
+                return [
+                    'ok'      => true,
+                    'message' => self::t( '🚀 تم إرسال المسودة #' . $outbox_id . ' عبر Meta Cloud API بنجاح.', '🚀 Draft #' . $outbox_id . ' sent via Meta Cloud API.' ),
+                ];
             }
             if ( ! empty( $res['uncertain'] ) ) {
-                return [ 'ok' => false, 'message' => '⚠️ حالة الإرسال #' . $outbox_id . ' غير مؤكدة (UNCERTAIN) وتحتاج مراجعة إدارية قبل أي محاولة جديدة: ' . self::redact_sensitive_text( (string) ( $res['error'] ?? '' ) ) ];
+                return [
+                    'ok'      => false,
+                    'message' => self::t(
+                        '⚠️ حالة الإرسال #' . $outbox_id . ' غير مؤكدة (UNCERTAIN) وتحتاج مراجعة إدارية قبل أي محاولة جديدة: ',
+                        '⚠️ Dispatch #' . $outbox_id . ' status is UNCERTAIN and requires admin review before any retry: '
+                    ) . self::redact_sensitive_text( (string) ( $res['error'] ?? '' ) ),
+                ];
             }
-            return [ 'ok' => false, 'message' => '❌ تعذر إرسال #' . $outbox_id . ': ' . self::redact_sensitive_text( (string) ( $res['error'] ?? 'خطأ غير معروف' ) ) ];
+            return [
+                'ok'      => false,
+                'message' => self::t( '❌ تعذر إرسال #' . $outbox_id . ': ', '❌ Failed to send #' . $outbox_id . ': ' ) . self::redact_sensitive_text( (string) ( $res['error'] ?? self::t( 'خطأ غير معروف', 'Unknown error' ) ) ),
+            ];
         }
 
         if ( 'retry_now' === $action ) {
             if ( ! $outbox_id || ! class_exists( 'SA_WhatsApp_Outbox' ) || ! class_exists( 'SA_Meta_WhatsApp_Webhook' ) ) {
-                return [ 'ok' => false, 'message' => 'معرف الرسالة أو خدمة Outbox غير متوفرة.' ];
+                return [ 'ok' => false, 'message' => self::t( 'معرف الرسالة أو خدمة Outbox غير متوفرة.', 'Message ID or Outbox service unavailable.' ) ];
             }
             $ok = SA_WhatsApp_Outbox::prepare_for_immediate_retry( $outbox_id );
             if ( ! $ok ) {
-                return [ 'ok' => false, 'message' => 'هذه الرسالة ليست بحالة قابلة لإعادة المحاولة (الحالات غير المؤكدة UNCERTAIN تتطلب مراجعة صريحة).' ];
+                return [
+                    'ok'      => false,
+                    'message' => self::t(
+                        'هذه الرسالة ليست بحالة قابلة لإعادة المحاولة (الحالات غير المؤكدة UNCERTAIN تتطلب مراجعة صريحة).',
+                        'This message is not in a retryable state (UNCERTAIN rows require explicit admin review).'
+                    ),
+                ];
             }
             $res = SA_Meta_WhatsApp_Webhook::dispatch_outbox_row( $outbox_id );
             if ( ! empty( $res['ok'] ) ) {
-                return [ 'ok' => true, 'message' => '✅ نجحت إعادة إرسال #' . $outbox_id . ' عبر Cloud API.' ];
+                return [ 'ok' => true, 'message' => self::t( '✅ نجحت إعادة إرسال #' . $outbox_id . ' عبر Cloud API.', '✅ Retry succeeded for #' . $outbox_id . ' via Cloud API.' ) ];
             }
             if ( ! empty( $res['uncertain'] ) ) {
-                return [ 'ok' => false, 'message' => '⚠️ النتيجة غير مؤكدة لـ #' . $outbox_id . ' (UNCERTAIN): ' . self::redact_sensitive_text( (string) ( $res['error'] ?? '' ) ) ];
+                return [
+                    'ok'      => false,
+                    'message' => self::t( '⚠️ النتيجة غير مؤكدة لـ #' . $outbox_id . ' (UNCERTAIN): ', '⚠️ Uncertain outcome for #' . $outbox_id . ' (UNCERTAIN): ' ) . self::redact_sensitive_text( (string) ( $res['error'] ?? '' ) ),
+                ];
             }
             if ( ! empty( $res['partial'] ) ) {
-                return [ 'ok' => false, 'message' => '⚠️ نجاح جزئي لـ #' . $outbox_id . ' (تم حفظ الرسائل الناجحة ولن يُعاد إرسالها): ' . self::redact_sensitive_text( (string) ( $res['error'] ?? '' ) ) ];
+                return [
+                    'ok'      => false,
+                    'message' => self::t(
+                        '⚠️ نجاح جزئي لـ #' . $outbox_id . ' (تم حفظ الرسائل الناجحة ولن يُعاد إرسالها): ',
+                        '⚠️ Partial success for #' . $outbox_id . ' (completed messages were recorded and will not be resent): '
+                    ) . self::redact_sensitive_text( (string) ( $res['error'] ?? '' ) ),
+                ];
             }
-            return [ 'ok' => false, 'message' => '❌ فشلت إعادة المحاولة لـ #' . $outbox_id . ': ' . self::redact_sensitive_text( (string) ( $res['error'] ?? 'خطأ غير معروف' ) ) ];
+            return [
+                'ok'      => false,
+                'message' => self::t( '❌ فشلت إعادة المحاولة لـ #' . $outbox_id . ': ', '❌ Retry failed for #' . $outbox_id . ': ' ) . self::redact_sensitive_text( (string) ( $res['error'] ?? self::t( 'خطأ غير معروف', 'Unknown error' ) ) ),
+            ];
         }
 
         if ( 'confirm_uncertain_sent' === $action ) {
             if ( ! $outbox_id || ! class_exists( 'SA_WhatsApp_Outbox' ) ) {
-                return [ 'ok' => false, 'message' => 'معرف الرسالة أو خدمة Outbox غير متوفرة.' ];
+                return [ 'ok' => false, 'message' => self::t( 'معرف الرسالة أو خدمة Outbox غير متوفرة.', 'Message ID or Outbox service unavailable.' ) ];
             }
             $manual_wamid = sanitize_text_field( (string) ( $params['manual_wamid'] ?? '' ) );
             $ok = SA_WhatsApp_Outbox::confirm_uncertain_sent( $outbox_id, $manual_wamid );
             return $ok
-                ? [ 'ok' => true, 'message' => '✅ تم اعتماد العنصر #' . $outbox_id . ' كمرسل (SENT) بعد المراجعة الإدارية.' ]
-                : [ 'ok' => false, 'message' => 'تعذر تأكيد هذا العنصر (تأكد أن حالته ما زالت UNCERTAIN).' ];
+                ? [ 'ok' => true, 'message' => self::t( '✅ تم اعتماد العنصر #' . $outbox_id . ' كمرسل (SENT) بعد المراجعة الإدارية.', '✅ Item #' . $outbox_id . ' marked as SENT after admin review.' ) ]
+                : [ 'ok' => false, 'message' => self::t( 'تعذر تأكيد هذا العنصر (تأكد أن حالته ما زالت UNCERTAIN).', 'Unable to confirm this item (verify its status is still UNCERTAIN).' ) ];
         }
 
         if ( 'force_retry_uncertain' === $action ) {
             if ( ! $outbox_id || ! class_exists( 'SA_WhatsApp_Outbox' ) || ! class_exists( 'SA_Meta_WhatsApp_Webhook' ) ) {
-                return [ 'ok' => false, 'message' => 'معرف الرسالة أو خدمة Outbox غير متوفرة.' ];
+                return [ 'ok' => false, 'message' => self::t( 'معرف الرسالة أو خدمة Outbox غير متوفرة.', 'Message ID or Outbox service unavailable.' ) ];
             }
             $ok = SA_WhatsApp_Outbox::force_retry_uncertain( $outbox_id );
             if ( ! $ok ) {
-                return [ 'ok' => false, 'message' => 'تعذر تحويل العنصر #' . $outbox_id . ' لإعادة المحاولة (تأكد أنه بحالة UNCERTAIN).' ];
+                return [ 'ok' => false, 'message' => self::t( 'تعذر تحويل العنصر #' . $outbox_id . ' لإعادة المحاولة (تأكد أنه بحالة UNCERTAIN).', 'Unable to move item #' . $outbox_id . ' to retry (verify status is UNCERTAIN).' ) ];
             }
             $res = SA_Meta_WhatsApp_Webhook::dispatch_outbox_row( $outbox_id );
             if ( ! empty( $res['ok'] ) ) {
-                return [ 'ok' => true, 'message' => '✅ تم إعادة إرسال الحالة غير المؤكدة #' . $outbox_id . ' بنجاح.' ];
+                return [ 'ok' => true, 'message' => self::t( '✅ تم إعادة إرسال الحالة غير المؤكدة #' . $outbox_id . ' بنجاح.', '✅ UNCERTAIN item #' . $outbox_id . ' resent successfully.' ) ];
             }
-            return [ 'ok' => false, 'message' => '⚠️ محاولة إعادة الإرسال اليدوية لـ #' . $outbox_id . ' انتهت بنتيجة: ' . self::redact_sensitive_text( (string) ( $res['error'] ?? 'غير مكتمل' ) ) ];
+            return [
+                'ok'      => false,
+                'message' => self::t( '⚠️ محاولة إعادة الإرسال اليدوية لـ #' . $outbox_id . ' انتهت بنتيجة: ', '⚠️ Manual retry for #' . $outbox_id . ' ended with: ' ) . self::redact_sensitive_text( (string) ( $res['error'] ?? self::t( 'غير مكتمل', 'Incomplete' ) ) ),
+            ];
         }
 
         if ( 'mark_closed' === $action ) {
             if ( ! $outbox_id || ! class_exists( 'SA_WhatsApp_Outbox' ) ) {
-                return [ 'ok' => false, 'message' => 'معرف الرسالة غير صالح.' ];
+                return [ 'ok' => false, 'message' => self::t( 'معرف الرسالة غير صالح.', 'Invalid message ID.' ) ];
             }
             $closed = SA_WhatsApp_Outbox::cancel_row( $outbox_id );
             return $closed
-                ? [ 'ok' => true, 'message' => '✅ تم إغلاق العنصر #' . $outbox_id . ' (لن يُرسل آلياً).' ]
-                : [ 'ok' => false, 'message' => 'تعذر إغلاق هذا العنصر أو تمت معالجته مسبقاً.' ];
+                ? [ 'ok' => true, 'message' => self::t( '✅ تم إغلاق العنصر #' . $outbox_id . ' (لن يُرسل آلياً).', '✅ Item #' . $outbox_id . ' closed (will not auto-send).' ) ]
+                : [ 'ok' => false, 'message' => self::t( 'تعذر إغلاق هذا العنصر أو تمت معالجته مسبقاً.', 'Unable to close item or already processed.' ) ];
         }
 
-        return [ 'ok' => false, 'message' => 'إجراء Outbox غير معروف.' ];
+        return [ 'ok' => false, 'message' => self::t( 'إجراء Outbox غير معروف.', 'Unknown Outbox action.' ) ];
     }
 
     public static function mask_phone( $phone ) {
@@ -337,17 +382,17 @@ class SA_WhatsApp_Outbox_Admin {
         if ( class_exists( 'SA_WhatsApp_Settings' ) && method_exists( 'SA_WhatsApp_Settings', 'get_meta_credentials_status' ) ) {
             $meta_creds_status = SA_WhatsApp_Settings::get_meta_credentials_status();
             $secrets_status    = [
-                'Token'        => $meta_creds_status['access_token'],
-                'Phone ID'     => $meta_creds_status['phone_number_id'],
-                'App Secret'   => $meta_creds_status['app_secret'],
-                'Verify Token' => $meta_creds_status['verify_token'],
+                'Access Token'    => $meta_creds_status['access_token'],
+                'Phone Number ID' => $meta_creds_status['phone_number_id'],
+                'App Secret'      => $meta_creds_status['app_secret'],
+                'Verify Token'    => $meta_creds_status['verify_token'],
             ];
         } else {
             $secrets_status = [
-                'Token'        => [ 'configured' => defined( 'SA_META_WA_ACCESS_TOKEN' ) && '' !== trim( (string) SA_META_WA_ACCESS_TOKEN ), 'source_label' => 'wp-config.php' ],
-                'Phone ID'     => [ 'configured' => defined( 'SA_META_WA_PHONE_NUMBER_ID' ) && '' !== trim( (string) SA_META_WA_PHONE_NUMBER_ID ), 'source_label' => 'wp-config.php' ],
-                'App Secret'   => [ 'configured' => defined( 'SA_META_WA_APP_SECRET' ) && '' !== trim( (string) SA_META_WA_APP_SECRET ), 'source_label' => 'wp-config.php' ],
-                'Verify Token' => [ 'configured' => defined( 'SA_META_WA_VERIFY_TOKEN' ) && '' !== trim( (string) SA_META_WA_VERIFY_TOKEN ), 'source_label' => 'wp-config.php' ],
+                'Access Token'    => [ 'configured' => defined( 'SA_META_WA_ACCESS_TOKEN' ) && '' !== trim( (string) SA_META_WA_ACCESS_TOKEN ), 'source_label' => 'wp-config.php' ],
+                'Phone Number ID' => [ 'configured' => defined( 'SA_META_WA_PHONE_NUMBER_ID' ) && '' !== trim( (string) SA_META_WA_PHONE_NUMBER_ID ), 'source_label' => 'wp-config.php' ],
+                'App Secret'      => [ 'configured' => defined( 'SA_META_WA_APP_SECRET' ) && '' !== trim( (string) SA_META_WA_APP_SECRET ), 'source_label' => 'wp-config.php' ],
+                'Verify Token'    => [ 'configured' => defined( 'SA_META_WA_VERIFY_TOKEN' ) && '' !== trim( (string) SA_META_WA_VERIFY_TOKEN ), 'source_label' => 'wp-config.php' ],
             ];
         }
 
@@ -370,24 +415,28 @@ class SA_WhatsApp_Outbox_Admin {
         <div class="sa-card">
             <div class="sa-card-head">
                 <div class="sa-card-title-group">
-                    <h2 class="sa-card-title">🎛️ التحكم السريع في وضع الرد وبوابة Meta Cloud API</h2>
+                    <h2 class="sa-card-title"><?php echo esc_html( self::t( '🎛️ التحكم السريع في Message Delivery وبوابة Meta Cloud API', '🎛️ Quick Controls: Message Delivery & Meta Cloud API' ) ); ?></h2>
                     <p class="sa-card-desc">
-                        الوضع المجدول: <strong><?php echo esc_html( $configured ); ?></strong> |
-                        الوضع الفعّال الآن:
+                        <?php echo esc_html( self::t( 'الوضع المجدول:', 'Configured mode:' ) ); ?> <code><?php echo esc_html( $configured ); ?></code> |
+                        <?php echo esc_html( self::t( 'الوضع الفعّال الآن:', 'Effective mode now:' ) ); ?>
                         <span class="sa-badge <?php echo 'draft_only' === $effective ? 'sa-badge--warning' : 'sa-badge--success'; ?>">
-                            <?php echo 'draft_only' === $effective ? '📋 مسودة مجانية للنسخ' : '⚡ آلي عبر Cloud API'; ?>
+                            <?php
+                            echo 'draft_only' === $effective
+                                ? esc_html( self::t( '📋 مسودة مجانية للنسخ', '📋 Draft Only (Free Copy)' ) )
+                                : esc_html( self::t( '⚡ آلي عبر Cloud API', '⚡ Auto Cloud API' ) );
+                            ?>
                         </span>
                         <?php if ( 'schedule_hybrid' === $configured ) : ?>
-                            <span>(نافذة النهار: <?php echo esc_html( (string) ( $cfg['hybrid_day_start'] ?? '09:00' ) . ' – ' . ( $cfg['hybrid_day_end'] ?? '21:00' ) ); ?>)</span>
+                            <span>(<?php echo esc_html( self::t( 'نافذة النهار:', 'Day window:' ) ); ?> <?php echo esc_html( (string) ( $cfg['hybrid_day_start'] ?? '09:00' ) . ' – ' . ( $cfg['hybrid_day_end'] ?? '21:00' ) ); ?>)</span>
                         <?php endif; ?>
                     </p>
                 </div>
                 <div class="sa-btn-row">
                     <?php
                     $mode_buttons = [
-                        'auto_api'        => '⚡ آلي فوري (API)',
-                        'draft_only'      => '📋 مسودة مجانية فقط',
-                        'schedule_hybrid' => '🌗 هجين مجدول',
+                        'auto_api'        => self::t( '⚡ آلي فوري (API)', '⚡ Auto Cloud API' ),
+                        'draft_only'      => self::t( '📋 مسودة مجانية فقط', '📋 Draft Only' ),
+                        'schedule_hybrid' => self::t( '🌗 هجين مجدول', '🌗 Scheduled Hybrid' ),
                     ];
                     foreach ( $mode_buttons as $m_key => $m_label ) :
                         $is_cur = ( $configured === $m_key );
@@ -407,7 +456,11 @@ class SA_WhatsApp_Outbox_Admin {
                         <input type="hidden" name="sa_outbox_action" value="toggle_meta_webhook">
                         <input type="hidden" name="target_enabled" value="<?php echo $meta_enabled ? '0' : '1'; ?>">
                         <button type="submit" class="sa-btn sa-btn--sm <?php echo $meta_enabled ? 'sa-btn--success' : 'sa-btn--danger-outline'; ?>">
-                            <?php echo $meta_enabled ? '🟢 بوابة Meta مفعلة (إيقاف)' : '🔴 بوابة Meta متوقفة (تشغيل)'; ?>
+                            <?php
+                            echo $meta_enabled
+                                ? esc_html( self::t( '🟢 بوابة Meta مفعلة (إيقاف)', '🟢 Webhook Status: Enabled (Pause)' ) )
+                                : esc_html( self::t( '🔴 بوابة Meta متوقفة (تشغيل)', '🔴 Webhook Status: Paused (Enable)' ) );
+                            ?>
                         </button>
                     </form>
                 </div>
@@ -431,8 +484,8 @@ class SA_WhatsApp_Outbox_Admin {
                 <?php endif; ?>
                 <?php if ( ! empty( $last_inbound['at'] ) ) : ?>
                     <span class="sa-badge sa-badge--success">
-                        📥 آخر استقبال: <?php echo esc_html( date_i18n( 'm-d H:i', (int) $last_inbound['at'] ) ); ?>
-                        (رسائل: <?php echo (int) ( $last_inbound['processed'] ?? 0 ); ?>، حالات: <?php echo (int) ( $last_inbound['statuses_updated'] ?? 0 ); ?>)
+                        📥 <?php echo esc_html( self::t( 'آخر استقبال:', 'Last Inbound:' ) ); ?> <?php echo esc_html( date_i18n( 'm-d H:i', (int) $last_inbound['at'] ) ); ?>
+                        (<?php echo esc_html( self::t( 'رسائل:', 'messages:' ) ); ?> <?php echo (int) ( $last_inbound['processed'] ?? 0 ); ?> | <?php echo esc_html( self::t( 'حالات:', 'statuses:' ) ); ?> <?php echo (int) ( $last_inbound['statuses_updated'] ?? 0 ); ?>)
                     </span>
                 <?php endif; ?>
             </div>
@@ -449,38 +502,38 @@ class SA_WhatsApp_Outbox_Admin {
             </div>
 
             <div class="sa-code-box">
-                <span id="sa_outbox_wh_url"><?php echo esc_html( $webhook_url ); ?></span>
-                <button type="button" class="sa-btn sa-btn--sm sa-copy-btn" data-copy-target="sa_outbox_wh_url">📋 نسخ رابط Webhook</button>
+                <span id="sa_outbox_wh_url" dir="ltr"><?php echo esc_html( $webhook_url ); ?></span>
+                <button type="button" class="sa-btn sa-btn--sm sa-copy-btn" data-copy-target="sa_outbox_wh_url"><?php echo esc_html( self::t( '📋 نسخ رابط Webhook', '📋 Copy Webhook URL' ) ); ?></button>
             </div>
         </div>
 
         <!-- Outbox & Inbox KPI Summary Tiles -->
         <div class="sa-status-grid">
             <div class="sa-stat-tile is-warning">
-                <div class="sa-stat-label">مسودات جاهزة للنسخ (مجاني)</div>
+                <div class="sa-stat-label"><?php echo esc_html( self::t( 'مسودات جاهزة للنسخ (مجاني)', 'Drafts Ready to Copy (Free)' ) ); ?></div>
                 <div class="sa-stat-val sa-stat-val--lg"><?php echo esc_html( (string) $cnt_drafts ); ?></div>
-                <div class="sa-stat-meta">في الطابور (QUEUED): <?php echo (int) $cnt_queued; ?></div>
+                <div class="sa-stat-meta">QUEUED: <?php echo (int) $cnt_queued; ?></div>
             </div>
             <div class="sa-stat-tile is-success">
-                <div class="sa-stat-label">تم الإرسال / الاستلام / القراءة</div>
+                <div class="sa-stat-label"><?php echo esc_html( self::t( 'تسليم الرسائل (SENT / DELIVERED / READ)', 'Message Delivery (SENT / DELIVERED / READ)' ) ); ?></div>
                 <div class="sa-stat-val sa-stat-val--lg"><?php echo esc_html( (string) $cnt_sent ); ?></div>
-                <div class="sa-stat-meta">ردود الهاتف (Echo): <?php echo (int) $cnt_echo; ?></div>
+                <div class="sa-stat-meta"><?php echo esc_html( self::t( 'ردود الهاتف (Echo):', 'Phone Echo Replies:' ) ); ?> <?php echo (int) $cnt_echo; ?></div>
             </div>
             <div class="sa-stat-tile is-danger">
-                <div class="sa-stat-label">فشل الإرسال / غير مؤكدة</div>
+                <div class="sa-stat-label"><?php echo esc_html( self::t( 'فشل الإرسال / غير مؤكدة', 'Failed / UNCERTAIN Delivery' ) ); ?></div>
                 <div class="sa-stat-val sa-stat-val--lg"><?php echo (int) ( $cnt_failed + $cnt_partial ); ?> / <?php echo (int) $cnt_uncertain; ?></div>
                 <div class="sa-stat-meta">
                     <?php if ( ! empty( $send_telemetry['latest_error']['last_error'] ) ) : ?>
-                        آخر تنبيه: <?php echo esc_html( substr( self::redact_sensitive_text( (string) $send_telemetry['latest_error']['last_error'] ), 0, 55 ) ); ?>
+                        <?php echo esc_html( self::t( 'آخر تنبيه:', 'Latest alert:' ) ); ?> <?php echo esc_html( substr( self::redact_sensitive_text( (string) $send_telemetry['latest_error']['last_error'] ), 0, 55 ) ); ?>
                     <?php else : ?>
                         UNCERTAIN / DELIVERY_UNKNOWN: <?php echo (int) $cnt_uncertain; ?>
                     <?php endif; ?>
                 </div>
             </div>
             <div class="sa-stat-tile is-primary">
-                <div class="sa-stat-label">سجل الوارد (Inbox Idempotency)</div>
+                <div class="sa-stat-label"><?php echo esc_html( self::t( 'سجل الوارد (Inbox Idempotency)', 'Inbox Idempotency Log' ) ); ?></div>
                 <div class="sa-stat-val sa-stat-val--lg"><?php echo (int) $inb_total; ?></div>
-                <div class="sa-stat-meta">مكتمل: <?php echo (int) $inb_completed; ?> | قيد المعالجة: <?php echo (int) $inb_retryable; ?> | فشل: <?php echo (int) $inb_failed; ?></div>
+                <div class="sa-stat-meta">COMPLETED: <?php echo (int) $inb_completed; ?> | RETRYABLE: <?php echo (int) $inb_retryable; ?> | FAILED: <?php echo (int) $inb_failed; ?></div>
             </div>
         </div>
 
@@ -496,21 +549,21 @@ class SA_WhatsApp_Outbox_Admin {
 
                 <div class="sa-filter-inputs">
                     <div>
-                        <label class="sa-field-label" for="sa_wa_q" style="display:block;font-size:12px;margin-bottom:4px;">بحث في الصادر والوارد (ID / wamid / الحالة / الخطأ)</label>
-                        <input id="sa_wa_q" type="search" name="wa_q" value="<?php echo esc_attr( $wa_q ); ?>" class="regular-text" placeholder="ابحث بـ wamid أو #ID أو نوع الرسالة...">
+                        <label class="sa-field-label" for="sa_wa_q" style="display:block;font-size:12px;margin-bottom:4px;"><?php echo esc_html( self::t( 'بحث في الصادر والوارد (ID / wamid / الحالة / الخطأ)', 'Search Outbox & Inbox (ID / wamid / Status / Error)' ) ); ?></label>
+                        <input id="sa_wa_q" type="search" name="wa_q" value="<?php echo esc_attr( $wa_q ); ?>" class="regular-text" placeholder="<?php echo esc_attr( self::t( 'ابحث بـ wamid أو #ID أو نوع الرسالة...', 'Search by wamid, #ID, status, or error...' ) ); ?>">
                     </div>
                     <div>
-                        <label class="sa-field-label" for="sa_wa_from" style="display:block;font-size:12px;margin-bottom:4px;">من تاريخ</label>
+                        <label class="sa-field-label" for="sa_wa_from" style="display:block;font-size:12px;margin-bottom:4px;"><?php echo esc_html( self::t( 'من تاريخ', 'From Date' ) ); ?></label>
                         <input id="sa_wa_from" type="date" name="wa_from" value="<?php echo esc_attr( $wa_from ); ?>" style="width:100%;">
                     </div>
                     <div>
-                        <label class="sa-field-label" for="sa_wa_to" style="display:block;font-size:12px;margin-bottom:4px;">إلى تاريخ</label>
+                        <label class="sa-field-label" for="sa_wa_to" style="display:block;font-size:12px;margin-bottom:4px;"><?php echo esc_html( self::t( 'إلى تاريخ', 'To Date' ) ); ?></label>
                         <input id="sa_wa_to" type="date" name="wa_to" value="<?php echo esc_attr( $wa_to ); ?>" style="width:100%;">
                     </div>
                     <div class="sa-btn-row">
-                        <button type="submit" class="sa-btn sa-btn--primary">🔍 تصفية</button>
+                        <button type="submit" class="sa-btn sa-btn--primary"><?php echo esc_html( self::t( '🔍 تصفية', '🔍 Filter' ) ); ?></button>
                         <?php if ( '' !== $wa_q || '' !== $wa_from || '' !== $wa_to || '' !== $filter_status ) : ?>
-                            <a class="sa-btn" href="<?php echo esc_url( admin_url( 'admin.php?page=sa-whatsapp&tab=outbox_agent' ) ); ?>">إعادة ضبط</a>
+                            <a class="sa-btn" href="<?php echo esc_url( admin_url( 'admin.php?page=sa-whatsapp&tab=outbox_agent' ) ); ?>"><?php echo esc_html( self::t( 'إعادة ضبط', 'Reset' ) ); ?></a>
                         <?php endif; ?>
                     </div>
                 </div>
@@ -519,10 +572,10 @@ class SA_WhatsApp_Outbox_Admin {
                 <div class="sa-pill-row">
                     <?php
                     $view_labels = [
-                        'all'       => 'الكل (الصادر + الوارد + القرارات)',
-                        'outbox'    => '📬 الصادر فقط (Outbox)',
-                        'inbox'     => '📥 الوارد فقط (Inbox)',
-                        'decisions' => '🧠 قرارات الوكيل',
+                        'all'       => self::t( 'الكل (الصادر + الوارد + القرارات)', 'All (Outbox + Inbox + Decisions)' ),
+                        'outbox'    => self::t( '📬 الصادر فقط (Outbox)', '📬 Outbox Only' ),
+                        'inbox'     => self::t( '📥 الوارد فقط (Inbox)', '📥 Inbox Only' ),
+                        'decisions' => self::t( '🧠 قرارات الوكيل', '🧠 AI Agent Decisions' ),
                     ];
                     foreach ( $view_labels as $v_key => $v_lbl ) :
                         $v_args            = $base_args;
@@ -541,14 +594,14 @@ class SA_WhatsApp_Outbox_Admin {
                 <div class="sa-pill-row">
                     <?php
                     $filters = [
-                        ''                    => 'الكل',
-                        'DRAFT_READY'         => 'المسودات الجاهزة (' . $cnt_drafts . ')',
-                        'QUEUED'              => 'قيد الانتظار (' . $cnt_queued . ')',
-                        'UNCERTAIN'           => 'DELIVERY_UNKNOWN / غير مؤكدة (' . $cnt_uncertain . ')',
-                        'PARTIAL_FAILED'      => 'إرسال جزئي (' . $cnt_partial . ')',
-                        'FAILED'              => 'الفاشلة (' . $cnt_failed . ')',
-                        'SENT'                => 'المرسلة',
-                        'SENT_VIA_PHONE_ECHO' => 'ردود الهاتف (Echo)',
+                        ''                    => self::t( 'الكل', 'All' ),
+                        'DRAFT_READY'         => self::t( 'المسودات الجاهزة (DRAFT_READY: ' . $cnt_drafts . ')', 'DRAFT_READY (' . $cnt_drafts . ')' ),
+                        'QUEUED'              => self::t( 'قيد الانتظار (QUEUED: ' . $cnt_queued . ')', 'QUEUED (' . $cnt_queued . ')' ),
+                        'UNCERTAIN'           => 'DELIVERY_UNKNOWN / UNCERTAIN (' . $cnt_uncertain . ')',
+                        'PARTIAL_FAILED'      => 'PARTIAL_FAILED (' . $cnt_partial . ')',
+                        'FAILED'              => 'FAILED (' . $cnt_failed . ')',
+                        'SENT'                => 'SENT',
+                        'SENT_VIA_PHONE_ECHO' => 'SENT_VIA_PHONE_ECHO',
                     ];
                     foreach ( $filters as $f_key => $f_label ) :
                         $f_args = $base_args;
@@ -569,7 +622,7 @@ class SA_WhatsApp_Outbox_Admin {
                 <form method="post" action="<?php echo esc_url( $form_url ); ?>" style="margin:0;">
                     <?php wp_nonce_field( self::NONCE_ACTION, self::NONCE_FIELD ); ?>
                     <input type="hidden" name="sa_outbox_action" value="run_retry_queue">
-                    <button type="submit" class="sa-btn sa-btn--sm">🔄 تشغيل معالجة الطابور (QUEUED/FAILED فقط)</button>
+                    <button type="submit" class="sa-btn sa-btn--sm"><?php echo esc_html( self::t( '🔄 تشغيل معالجة الطابور (QUEUED/FAILED فقط)', '🔄 Process Retry Queue (QUEUED / FAILED only)' ) ); ?></button>
                 </form>
             </div>
         </div>
@@ -579,24 +632,24 @@ class SA_WhatsApp_Outbox_Admin {
         <div class="sa-card">
             <div class="sa-card-head">
                 <div class="sa-card-title-group">
-                    <h2 class="sa-card-title">📬 صندوق الردود الصادرة والمسودات (WhatsApp Outbox)</h2>
-                    <p class="sa-card-desc">إخفاء تلقائي لأرقام العملاء والبيانات الحساسة. الحالات غير المؤكدة (UNCERTAIN / DELIVERY_UNKNOWN) مقفلة تلقائياً ضد أي إعادة إرسال لتجنب التكرار.</p>
+                    <h2 class="sa-card-title"><?php echo esc_html( self::t( '📬 صندوق الردود الصادرة والمسودات (WhatsApp Outbox)', '📬 WhatsApp Outbox & Message Delivery' ) ); ?></h2>
+                    <p class="sa-card-desc"><?php echo esc_html( self::t( 'إخفاء تلقائي لأرقام العملاء والبيانات الحساسة. الحالات غير المؤكدة (UNCERTAIN / DELIVERY_UNKNOWN) مقفلة تلقائياً ضد أي إعادة إرسال لتجنب التكرار.', 'Customer phone numbers and sensitive text are redacted. UNCERTAIN / DELIVERY_UNKNOWN records are locked against auto-retry to prevent duplicate messages.' ) ); ?></p>
                 </div>
-                <span class="sa-badge sa-badge--neutral"><?php echo count( $rows ); ?> سجل</span>
+                <span class="sa-badge sa-badge--neutral"><?php echo count( $rows ); ?> <?php echo esc_html( self::t( 'سجل', 'rows' ) ); ?></span>
             </div>
 
             <?php if ( empty( $rows ) ) : ?>
-                <p class="sa-help">لا توجد رسائل أو مسودات مطابقة لمعايير التصفية الحالية.</p>
+                <p class="sa-help"><?php echo esc_html( self::t( 'لا توجد رسائل أو مسودات مطابقة لمعايير التصفية الحالية.', 'No Outbox records match your current filter criteria.' ) ); ?></p>
             <?php else : ?>
                 <div class="sa-table-wrap">
                     <table class="sa-table sa-responsive-table">
                         <thead>
                             <tr>
                                 <th style="width:70px;">#</th>
-                                <th style="width:155px;">العميل / النافذة</th>
-                                <th style="width:185px;">الحالة والمسار</th>
-                                <th>الرد الجاهز (Output Guard) وبطاقات المنتجات</th>
-                                <th style="width:205px;">الإجراءات الآمنة</th>
+                                <th style="width:155px;"><?php echo esc_html( self::t( 'العميل / النافذة', 'Recipient / 24h Window' ) ); ?></th>
+                                <th style="width:185px;"><?php echo esc_html( self::t( 'الحالة والمسار', 'Status & Delivery Path' ) ); ?></th>
+                                <th><?php echo esc_html( self::t( 'الرد الجاهز (Output Guard) وبطاقات المنتجات', 'Reply Draft (Output Guard) & Product Cards' ) ); ?></th>
+                                <th style="width:205px;"><?php echo esc_html( self::t( 'الإجراءات الآمنة', 'Safe Actions' ) ); ?></th>
                             </tr>
                         </thead>
                         <tbody>
@@ -630,36 +683,36 @@ class SA_WhatsApp_Outbox_Admin {
                                 }
 
                                 $detail_json = wp_json_encode( [
-                                    'title'      => 'تفاصيل الصادر #' . $oid,
+                                    'title'      => self::t( 'تفاصيل الصادر #', 'Outbox Details #' ) . $oid,
                                     'id'         => '#' . $oid . ' (' . (string) ( $row['message_type'] ?? 'text' ) . ')',
-                                    'direction'  => 'صادر (Outbox)',
+                                    'direction'  => self::t( 'صادر (Outbox)', 'Outbound (Outbox)' ),
                                     'status'     => SA_WhatsApp_Outbox::STATUS_UNCERTAIN === $status ? 'UNCERTAIN / DELIVERY_UNKNOWN' : $status,
                                     'phone'      => $masked_ph,
                                     'message_id' => $inb_msg_id ?: '—',
                                     'wamid'      => $wamid ?: '—',
                                     'path'       => $mode . ( ! empty( $row['graph_http_status'] ) ? ' | HTTP ' . (int) $row['graph_http_status'] : '' ),
                                     'created_at' => $created_at ?: '—',
-                                    'error'      => $err_safe ?: 'لا يوجد خطأ',
+                                    'error'      => $err_safe ?: self::t( 'لا يوجد خطأ', 'No error' ),
                                     'body'       => self::redact_sensitive_text( $manual_txt ),
                                 ], JSON_UNESCAPED_UNICODE );
                             ?>
                                 <tr>
-                                    <td data-label="المعرف">
+                                    <td data-label="<?php echo esc_attr( self::t( 'المعرف', 'ID' ) ); ?>">
                                         <strong>#<?php echo esc_html( (string) $oid ); ?></strong><br>
                                         <span class="sa-badge sa-badge--neutral"><?php echo esc_html( (string) ( $row['message_type'] ?? 'text' ) ); ?></span>
                                     </td>
-                                    <td data-label="العميل / النافذة">
+                                    <td data-label="<?php echo esc_attr( self::t( 'العميل / النافذة', 'Recipient / Window' ) ); ?>">
                                         <code dir="ltr"><?php echo esc_html( $masked_ph ); ?></code><br>
                                         <span class="sa-badge <?php echo $in_window ? 'sa-badge--success' : 'sa-badge--warning'; ?>" style="margin-top:4px;">
-                                            <?php echo $in_window ? '🟢 نافذة 24س نشطة' : '⏱️ خارج 24س'; ?>
+                                            <?php echo $in_window ? esc_html( self::t( '🟢 نافذة 24س نشطة', '🟢 24h Window Active' ) ) : esc_html( self::t( '⏱️ خارج 24س', '⏱️ Outside 24h' ) ); ?>
                                         </span>
                                         <div class="sa-help" style="margin-top:4px;"><?php echo esc_html( $created_at ); ?></div>
                                     </td>
-                                    <td data-label="الحالة والمسار">
+                                    <td data-label="<?php echo esc_attr( self::t( 'الحالة والمسار', 'Status & Path' ) ); ?>">
                                         <span class="sa-badge <?php echo esc_attr( $status_badge ); ?>">
                                             <?php echo esc_html( SA_WhatsApp_Outbox::STATUS_UNCERTAIN === $status ? 'DELIVERY_UNKNOWN (UNCERTAIN)' : $status ); ?>
                                         </span>
-                                        <div class="sa-help" style="margin-top:4px;">وضع: <code><?php echo esc_html( $mode ); ?></code></div>
+                                        <div class="sa-help" style="margin-top:4px;"><?php echo esc_html( self::t( 'وضع:', 'Mode:' ) ); ?> <code><?php echo esc_html( $mode ); ?></code></div>
                                         <?php if ( '' !== $wamid ) : ?>
                                             <div class="sa-help" dir="ltr" style="word-break:break-all;">wamid: <code><?php echo esc_html( substr( $wamid, 0, 22 ) ); ?>…</code></div>
                                         <?php endif; ?>
@@ -675,7 +728,7 @@ class SA_WhatsApp_Outbox_Admin {
                                             }
                                         ?>
                                             <div class="sa-help" style="margin-top:4px;color:var(--sa-text);">
-                                                <strong>الرسائل: <?php echo esc_html( $dr_sent . '/' . $dr_total ); ?></strong>
+                                                <strong><?php echo esc_html( self::t( 'الرسائل:', 'Messages:' ) ); ?> <?php echo esc_html( $dr_sent . '/' . $dr_total ); ?></strong>
                                                 <?php foreach ( $delivery_results as $dr_item ) :
                                                     $dr_idx = (int) ( $dr_item['index'] ?? 0 ) + 1;
                                                     $dr_st  = (string) ( $dr_item['status'] ?? '' );
@@ -690,8 +743,8 @@ class SA_WhatsApp_Outbox_Admin {
                                             $um = is_array( $payload['uncertain_meta'] ?? null ) ? $payload['uncertain_meta'] : [];
                                         ?>
                                             <div class="sa-alert sa-alert--warning" style="margin:6px 0 0 0;padding:8px;font-size:11px;">
-                                                <strong>🔒 مقفلة ضد الإعادة التلقائية لمنع التكرار</strong>
-                                                <span>محاولات: <?php echo esc_html( (string) ( $um['attempt_count'] ?? $row['attempt_count'] ?? 1 ) ); ?><?php if ( ! empty( $um['attempted_at'] ) ) : ?> | <?php echo esc_html( (string) $um['attempted_at'] ); ?><?php endif; ?></span>
+                                                <strong><?php echo esc_html( self::t( '🔒 مقفلة ضد الإعادة التلقائية لمنع التكرار', '🔒 Locked against auto-retry to prevent duplicates' ) ); ?></strong>
+                                                <span><?php echo esc_html( self::t( 'محاولات:', 'Attempts:' ) ); ?> <?php echo esc_html( (string) ( $um['attempt_count'] ?? $row['attempt_count'] ?? 1 ) ); ?><?php if ( ! empty( $um['attempted_at'] ) ) : ?> | <?php echo esc_html( (string) $um['attempted_at'] ); ?><?php endif; ?></span>
                                             </div>
                                         <?php endif; ?>
 
@@ -699,12 +752,12 @@ class SA_WhatsApp_Outbox_Admin {
                                             <div style="font-size:11px;color:var(--sa-danger);margin-top:4px;word-break:break-word;"><?php echo esc_html( $err_safe ); ?></div>
                                         <?php endif; ?>
                                     </td>
-                                    <td data-label="نص الرد والمنتجات">
+                                    <td data-label="<?php echo esc_attr( self::t( 'نص الرد والمنتجات', 'Reply & Products' ) ); ?>">
                                         <div style="display:flex;flex-direction:column;gap:8px;">
                                             <textarea id="sa-outbox-copy-<?php echo esc_attr( (string) $oid ); ?>" readonly rows="3" style="width:100%;max-width:460px;font-size:12px;background:var(--sa-bg);"><?php echo esc_textarea( $manual_txt ); ?></textarea>
                                             <div class="sa-btn-row">
-                                                <button type="button" class="sa-btn sa-btn--sm sa-copy-draft-btn" data-target="sa-outbox-copy-<?php echo esc_attr( (string) $oid ); ?>">📋 نسخ للواتساب</button>
-                                                <button type="button" class="sa-btn sa-btn--sm sa-open-detail-btn" data-detail="<?php echo esc_attr( (string) $detail_json ); ?>">🔍 تفاصيل</button>
+                                                <button type="button" class="sa-btn sa-btn--sm sa-copy-draft-btn" data-target="sa-outbox-copy-<?php echo esc_attr( (string) $oid ); ?>"><?php echo esc_html( self::t( '📋 نسخ للواتساب', '📋 Copy Reply' ) ); ?></button>
+                                                <button type="button" class="sa-btn sa-btn--sm sa-open-detail-btn" data-detail="<?php echo esc_attr( (string) $detail_json ); ?>"><?php echo esc_html( self::t( '🔍 تفاصيل', '🔍 Details' ) ); ?></button>
                                             </div>
                                         </div>
                                         <?php if ( ! empty( $products ) ) : ?>
@@ -722,35 +775,41 @@ class SA_WhatsApp_Outbox_Admin {
                                                         <div style="font-size:11px;line-height:1.35;">
                                                             <strong><?php echo esc_html( $p_title ); ?></strong>
                                                             <?php if ( '' !== $p_price ) : ?><div><?php echo esc_html( $p_price ); ?></div><?php endif; ?>
-                                                            <?php if ( '' !== $p_url ) : ?><a href="<?php echo esc_url( $p_url ); ?>" target="_blank" rel="noopener">عرض المنتج</a><?php endif; ?>
+                                                            <?php if ( '' !== $p_url ) : ?><a href="<?php echo esc_url( $p_url ); ?>" target="_blank" rel="noopener"><?php echo esc_html( self::t( 'عرض المنتج', 'View Product' ) ); ?></a><?php endif; ?>
                                                         </div>
                                                     </div>
                                                 <?php endforeach; ?>
                                             </div>
                                         <?php endif; ?>
                                     </td>
-                                    <td data-label="الإجراءات">
+                                    <td data-label="<?php echo esc_attr( self::t( 'الإجراءات', 'Actions' ) ); ?>">
                                         <div class="sa-form-stack" style="gap:6px;">
                                             <?php if ( SA_WhatsApp_Outbox::STATUS_DRAFT_READY === $status ) : ?>
                                                 <form method="post" action="<?php echo esc_url( $form_url ); ?>" style="margin:0;">
                                                     <?php wp_nonce_field( self::NONCE_ACTION, self::NONCE_FIELD ); ?>
                                                     <input type="hidden" name="sa_outbox_action" value="send_now">
                                                     <input type="hidden" name="outbox_id" value="<?php echo esc_attr( (string) $oid ); ?>">
-                                                    <button type="submit" class="sa-btn sa-btn--sm sa-btn--primary" style="width:100%;">🚀 إرسال الآن عبر API</button>
+                                                    <button type="submit" class="sa-btn sa-btn--sm sa-btn--primary" style="width:100%;"><?php echo esc_html( self::t( '🚀 إرسال الآن عبر API', '🚀 Send via Cloud API' ) ); ?></button>
                                                 </form>
                                             <?php elseif ( SA_WhatsApp_Outbox::STATUS_UNCERTAIN === $status ) : ?>
                                                 <form method="post" action="<?php echo esc_url( $form_url ); ?>" style="margin:0;">
                                                     <?php wp_nonce_field( self::NONCE_ACTION, self::NONCE_FIELD ); ?>
                                                     <input type="hidden" name="sa_outbox_action" value="confirm_uncertain_sent">
                                                     <input type="hidden" name="outbox_id" value="<?php echo esc_attr( (string) $oid ); ?>">
-                                                    <button type="submit" class="sa-btn sa-btn--sm sa-btn--success" style="width:100%;">✅ اعتماد كمرسلة (SENT)</button>
+                                                    <button type="submit" class="sa-btn sa-btn--sm sa-btn--success" style="width:100%;"><?php echo esc_html( self::t( '✅ اعتماد كمرسلة (SENT)', '✅ Confirm as SENT' ) ); ?></button>
                                                 </form>
                                             <?php elseif ( in_array( $status, [ SA_WhatsApp_Outbox::STATUS_FAILED, SA_WhatsApp_Outbox::STATUS_PARTIAL_FAILED, SA_WhatsApp_Outbox::STATUS_QUEUED ], true ) ) : ?>
                                                 <form method="post" action="<?php echo esc_url( $form_url ); ?>" style="margin:0;">
                                                     <?php wp_nonce_field( self::NONCE_ACTION, self::NONCE_FIELD ); ?>
                                                     <input type="hidden" name="sa_outbox_action" value="retry_now">
                                                     <input type="hidden" name="outbox_id" value="<?php echo esc_attr( (string) $oid ); ?>">
-                                                    <button type="submit" class="sa-btn sa-btn--sm" style="width:100%;"><?php echo SA_WhatsApp_Outbox::STATUS_PARTIAL_FAILED === $status ? '🔁 استكمال البطاقات المتبقية' : '🔁 إعادة المحاولة الآن'; ?></button>
+                                                    <button type="submit" class="sa-btn sa-btn--sm" style="width:100%;">
+                                                        <?php
+                                                        echo SA_WhatsApp_Outbox::STATUS_PARTIAL_FAILED === $status
+                                                            ? esc_html( self::t( '🔁 استكمال البطاقات المتبقية', '🔁 Resume Remaining Cards' ) )
+                                                            : esc_html( self::t( '🔁 إعادة المحاولة الآن', '🔁 Retry Now' ) );
+                                                        ?>
+                                                    </button>
                                                 </form>
                                             <?php endif; ?>
 
@@ -759,7 +818,7 @@ class SA_WhatsApp_Outbox_Admin {
                                                     <?php wp_nonce_field( self::NONCE_ACTION, self::NONCE_FIELD ); ?>
                                                     <input type="hidden" name="sa_outbox_action" value="mark_closed">
                                                     <input type="hidden" name="outbox_id" value="<?php echo esc_attr( (string) $oid ); ?>">
-                                                    <button type="submit" class="sa-btn sa-btn--sm sa-btn--danger-outline" style="width:100%;">🛑 إغلاق / تم الرد يدوياً</button>
+                                                    <button type="submit" class="sa-btn sa-btn--sm sa-btn--danger-outline" style="width:100%;"><?php echo esc_html( self::t( '🛑 إغلاق / تم الرد يدوياً', '🛑 Close / Replied Manually' ) ); ?></button>
                                                 </form>
                                             <?php endif; ?>
                                         </div>
@@ -778,27 +837,27 @@ class SA_WhatsApp_Outbox_Admin {
         <div class="sa-card">
             <div class="sa-card-head">
                 <div class="sa-card-title-group">
-                    <h2 class="sa-card-title">📥 سجل الرسائل الواردة (WhatsApp Inbox &amp; Idempotency)</h2>
-                    <p class="sa-card-desc">يعرض بيانات المعالجة ومنع التكرار لكل رسالة واردة (معرّف الرسالة، القناة، تجزئة المرسل المشفرة، وحالة التنفيذ) دون تخزين أو عرض نص المحادثات الحساسة.</p>
+                    <h2 class="sa-card-title"><?php echo esc_html( self::t( '📥 سجل الرسائل الواردة (WhatsApp Inbox & Idempotency)', '📥 WhatsApp Inbox & Idempotency Log' ) ); ?></h2>
+                    <p class="sa-card-desc"><?php echo esc_html( self::t( 'يعرض بيانات المعالجة ومنع التكرار لكل رسالة واردة (معرّف الرسالة، القناة، تجزئة المرسل المشفرة، وحالة التنفيذ) دون تخزين أو عرض نص المحادثات الحساسة.', 'Shows processing and deduplication metadata per inbound message (Message ID, channel, hashed sender, and status) without storing or exposing raw sensitive message text.' ) ); ?></p>
                 </div>
-                <span class="sa-badge sa-badge--neutral"><?php echo count( $inbox_rows ); ?> سجل</span>
+                <span class="sa-badge sa-badge--neutral"><?php echo count( $inbox_rows ); ?> <?php echo esc_html( self::t( 'سجل', 'rows' ) ); ?></span>
             </div>
 
             <?php if ( empty( $inbox_rows ) ) : ?>
-                <p class="sa-help">لا توجد رسائل واردة مسجلة مطابقة للتصفية الحالية.</p>
+                <p class="sa-help"><?php echo esc_html( self::t( 'لا توجد رسائل واردة مسجلة مطابقة للتصفية الحالية.', 'No Inbox records match your current filter criteria.' ) ); ?></p>
             <?php else : ?>
                 <div class="sa-table-wrap">
                     <table class="sa-table sa-responsive-table">
                         <thead>
                             <tr>
                                 <th>#</th>
-                                <th>المزود / القناة</th>
-                                <th>معرّف الرسالة (Message ID)</th>
-                                <th>تجزئة المرسل (Hash)</th>
-                                <th>الحالة / HTTP</th>
-                                <th>المحاولات والتفاصيل</th>
-                                <th>التاريخ</th>
-                                <th>عرض</th>
+                                <th><?php echo esc_html( self::t( 'المزود / القناة', 'Channel / Provider' ) ); ?></th>
+                                <th><?php echo esc_html( self::t( 'معرّف الرسالة (Message ID)', 'Message ID' ) ); ?></th>
+                                <th><?php echo esc_html( self::t( 'تجزئة المرسل (Hash)', 'Sender Hash' ) ); ?></th>
+                                <th><?php echo esc_html( self::t( 'الحالة / HTTP', 'Status / HTTP' ) ); ?></th>
+                                <th><?php echo esc_html( self::t( 'المحاولات والتفاصيل', 'Attempts & Error' ) ); ?></th>
+                                <th><?php echo esc_html( self::t( 'التاريخ', 'Created At' ) ); ?></th>
+                                <th><?php echo esc_html( self::t( 'عرض', 'Inspect' ) ); ?></th>
                             </tr>
                         </thead>
                         <tbody>
@@ -823,37 +882,37 @@ class SA_WhatsApp_Outbox_Admin {
                                 }
 
                                 $inb_detail_json = wp_json_encode( [
-                                    'title'      => 'تفاصيل الوارد #' . $iid,
+                                    'title'      => self::t( 'تفاصيل الوارد #', 'Inbox Details #' ) . $iid,
                                     'id'         => '#' . $iid,
-                                    'direction'  => 'وارد (Inbox)',
+                                    'direction'  => self::t( 'وارد (Inbox)', 'Inbound (Inbox)' ),
                                     'status'     => $istatus . ' (HTTP ' . $http_st . ')',
                                     'phone'      => '' !== $shash ? 'hash:' . substr( $shash, 0, 12 ) . '…' : '—',
                                     'message_id' => $msg_id ?: '—',
                                     'wamid'      => '—',
-                                    'path'       => $prov . ' | محاولات: ' . $attempts,
+                                    'path'       => $prov . ' | ' . self::t( 'محاولات: ', 'attempts: ' ) . $attempts,
                                     'created_at' => $icreated ?: '—',
-                                    'error'      => $inb_err ?: 'لا يوجد خطأ',
-                                    'body'       => 'سجل منع التكرار للوارد — لا يتم عرض محتوى المحادثات الحساسة للحفاظ على الخصوصية.',
+                                    'error'      => $inb_err ?: self::t( 'لا يوجد خطأ', 'No error' ),
+                                    'body'       => self::t( 'سجل منع التكرار للوارد — لا يتم عرض محتوى المحادثات الحساسة للحفاظ على الخصوصية.', 'Inbound idempotency record — sensitive conversation text is not exposed for privacy.' ),
                                 ], JSON_UNESCAPED_UNICODE );
                             ?>
                                 <tr>
                                     <td data-label="#"><strong>#<?php echo (int) $iid; ?></strong></td>
-                                    <td data-label="المزود"><code><?php echo esc_html( $prov ); ?></code></td>
-                                    <td data-label="معرّف الرسالة"><code dir="ltr"><?php echo esc_html( '' !== $msg_id ? substr( $msg_id, 0, 26 ) . ( strlen( $msg_id ) > 26 ? '…' : '' ) : '—' ); ?></code></td>
-                                    <td data-label="تجزئة المرسل"><code dir="ltr"><?php echo esc_html( '' !== $shash ? substr( $shash, 0, 12 ) . '…' : '—' ); ?></code></td>
-                                    <td data-label="الحالة">
+                                    <td data-label="<?php echo esc_attr( self::t( 'المزود', 'Channel' ) ); ?>"><code><?php echo esc_html( $prov ); ?></code></td>
+                                    <td data-label="<?php echo esc_attr( self::t( 'معرّف الرسالة', 'Message ID' ) ); ?>"><code dir="ltr"><?php echo esc_html( '' !== $msg_id ? substr( $msg_id, 0, 26 ) . ( strlen( $msg_id ) > 26 ? '…' : '' ) : '—' ); ?></code></td>
+                                    <td data-label="<?php echo esc_attr( self::t( 'تجزئة المرسل', 'Sender Hash' ) ); ?>"><code dir="ltr"><?php echo esc_html( '' !== $shash ? substr( $shash, 0, 12 ) . '…' : '—' ); ?></code></td>
+                                    <td data-label="<?php echo esc_attr( self::t( 'الحالة', 'Status' ) ); ?>">
                                         <span class="sa-badge <?php echo esc_attr( $inb_badge ); ?>"><?php echo esc_html( $istatus ); ?></span>
                                         <span class="sa-help" dir="ltr">HTTP <?php echo (int) $http_st; ?></span>
                                     </td>
-                                    <td data-label="المحاولات والخطأ">
-                                        <span>محاولات: <strong><?php echo (int) $attempts; ?></strong></span>
+                                    <td data-label="<?php echo esc_attr( self::t( 'المحاولات والخطأ', 'Attempts' ) ); ?>">
+                                        <span><?php echo esc_html( self::t( 'محاولات:', 'Attempts:' ) ); ?> <strong><?php echo (int) $attempts; ?></strong></span>
                                         <?php if ( '' !== $inb_err ) : ?>
                                             <div style="font-size:11px;color:var(--sa-danger);"><?php echo esc_html( $inb_err ); ?></div>
                                         <?php endif; ?>
                                     </td>
-                                    <td data-label="التاريخ"><span class="sa-help"><?php echo esc_html( $icreated ); ?></span></td>
-                                    <td data-label="عرض">
-                                        <button type="button" class="sa-btn sa-btn--sm sa-open-detail-btn" data-detail="<?php echo esc_attr( (string) $inb_detail_json ); ?>">🔍 تفاصيل</button>
+                                    <td data-label="<?php echo esc_attr( self::t( 'التاريخ', 'Created At' ) ); ?>"><span class="sa-help"><?php echo esc_html( $icreated ); ?></span></td>
+                                    <td data-label="<?php echo esc_attr( self::t( 'عرض', 'Inspect' ) ); ?>">
+                                        <button type="button" class="sa-btn sa-btn--sm sa-open-detail-btn" data-detail="<?php echo esc_attr( (string) $inb_detail_json ); ?>"><?php echo esc_html( self::t( '🔍 تفاصيل', '🔍 Details' ) ); ?></button>
                                     </td>
                                 </tr>
                             <?php endforeach; ?>
@@ -869,44 +928,44 @@ class SA_WhatsApp_Outbox_Admin {
         <div class="sa-card">
             <div class="sa-card-head">
                 <div class="sa-card-title-group">
-                    <h2 class="sa-card-title">🧠 سجل قرارات نواة الوكيل الهجين (آخر 30 قراراً)</h2>
-                    <p class="sa-card-desc">تُخفى الأرقام والبريد تلقائياً عند العرض، وتُحذف السجلات القديمة تلقائياً بعد <?php echo esc_html( (string) $retention_days ); ?> يوماً.</p>
+                    <h2 class="sa-card-title"><?php echo esc_html( self::t( '🧠 سجل قرارات نواة الوكيل الهجين (آخر 30 قراراً)', '🧠 AI Agent Status & Hybrid Decisions (Last 30)' ) ); ?></h2>
+                    <p class="sa-card-desc"><?php echo esc_html( sprintf( self::t( 'تُخفى الأرقام والبريد تلقائياً عند العرض، وتُحذف السجلات القديمة تلقائياً بعد %d يوماً.', 'Phone numbers and emails are automatically redacted; older records expire automatically after %d days.' ), $retention_days ) ); ?></p>
                 </div>
-                <span class="sa-badge sa-badge--neutral"><?php echo count( $decisions ); ?> قرار</span>
+                <span class="sa-badge sa-badge--neutral"><?php echo count( $decisions ); ?> <?php echo esc_html( self::t( 'قرار', 'decisions' ) ); ?></span>
             </div>
             <?php if ( empty( $decisions ) ) : ?>
-                <p class="sa-help">لم تُسجل قرارات للوكيل الهجين بعد.</p>
+                <p class="sa-help"><?php echo esc_html( self::t( 'لم تُسجل قرارات للوكيل الهجين بعد.', 'No AI agent decisions recorded yet.' ) ); ?></p>
             <?php else : ?>
                 <div class="sa-table-wrap">
                     <table class="sa-table sa-responsive-table">
                         <thead>
                             <tr>
                                 <th>Trace</th>
-                                <th>النية (Intent)</th>
-                                <th>الأداة (Tool)</th>
-                                <th>المحرك</th>
-                                <th>موافقة العميل</th>
-                                <th>النتيجة / الزمن</th>
-                                <th>مقتطف الطلب (مُنقّح)</th>
-                                <th>الوقت</th>
+                                <th><?php echo esc_html( self::t( 'النية (Intent)', 'Intent' ) ); ?></th>
+                                <th><?php echo esc_html( self::t( 'الأداة (Tool)', 'Tool' ) ); ?></th>
+                                <th><?php echo esc_html( self::t( 'المحرك', 'Engine' ) ); ?></th>
+                                <th><?php echo esc_html( self::t( 'موافقة العميل', 'Approval' ) ); ?></th>
+                                <th><?php echo esc_html( self::t( 'النتيجة / الزمن', 'Outcome / Latency' ) ); ?></th>
+                                <th><?php echo esc_html( self::t( 'مقتطف الطلب (مُنقّح)', 'Request Excerpt (Redacted)' ) ); ?></th>
+                                <th><?php echo esc_html( self::t( 'الوقت', 'Timestamp' ) ); ?></th>
                             </tr>
                         </thead>
                         <tbody>
                             <?php foreach ( $decisions as $d ) : ?>
                                 <tr>
                                     <td data-label="Trace"><code style="font-size:11px;"><?php echo esc_html( substr( (string) ( $d['trace_id'] ?? '' ), 0, 14 ) ); ?></code></td>
-                                    <td data-label="النية"><code><?php echo esc_html( (string) ( $d['intent'] ?? '' ) ); ?></code></td>
-                                    <td data-label="الأداة"><code><?php echo esc_html( (string) ( $d['selected_tool'] ?? '' ) ); ?></code></td>
-                                    <td data-label="المحرك">
+                                    <td data-label="<?php echo esc_attr( self::t( 'النية', 'Intent' ) ); ?>"><code><?php echo esc_html( (string) ( $d['intent'] ?? '' ) ); ?></code></td>
+                                    <td data-label="<?php echo esc_attr( self::t( 'الأداة', 'Tool' ) ); ?>"><code><?php echo esc_html( (string) ( $d['selected_tool'] ?? '' ) ); ?></code></td>
+                                    <td data-label="<?php echo esc_attr( self::t( 'المحرك', 'Engine' ) ); ?>">
                                         <?php echo esc_html( (string) ( $d['engine_used'] ?? '' ) ); ?>
                                         <?php if ( ! empty( $d['fallback_triggered'] ) ) : ?>
-                                            <span class="sa-badge sa-badge--warning">احتياطي</span>
+                                            <span class="sa-badge sa-badge--warning"><?php echo esc_html( self::t( 'احتياطي', 'Fallback' ) ); ?></span>
                                         <?php endif; ?>
                                     </td>
-                                    <td data-label="موافقة العميل"><?php echo ! empty( $d['approval_required'] ) ? '🔐 نعم' : '—'; ?></td>
-                                    <td data-label="النتيجة / الزمن"><?php echo esc_html( (string) ( $d['outcome'] ?? '' ) ); ?> (<?php echo esc_html( (string) ( $d['latency_ms'] ?? 0 ) ); ?>ms)</td>
-                                    <td data-label="مقتطف الطلب" style="max-width:260px;"><?php echo esc_html( self::redact_sensitive_text( (string) ( $d['request_excerpt'] ?? '' ) ) ); ?></td>
-                                    <td data-label="الوقت"><span class="sa-help"><?php echo esc_html( (string) ( $d['created_at'] ?? '' ) ); ?></span></td>
+                                    <td data-label="<?php echo esc_attr( self::t( 'موافقة العميل', 'Approval' ) ); ?>"><?php echo ! empty( $d['approval_required'] ) ? esc_html( self::t( '🔐 نعم', '🔐 Required' ) ) : '—'; ?></td>
+                                    <td data-label="<?php echo esc_attr( self::t( 'النتيجة / الزمن', 'Outcome / Latency' ) ); ?>"><?php echo esc_html( (string) ( $d['outcome'] ?? '' ) ); ?> (<?php echo esc_html( (string) ( $d['latency_ms'] ?? 0 ) ); ?>ms)</td>
+                                    <td data-label="<?php echo esc_attr( self::t( 'مقتطف الطلب', 'Excerpt' ) ); ?>" style="max-width:260px;"><?php echo esc_html( self::redact_sensitive_text( (string) ( $d['request_excerpt'] ?? '' ) ) ); ?></td>
+                                    <td data-label="<?php echo esc_attr( self::t( 'الوقت', 'Timestamp' ) ); ?>"><span class="sa-help"><?php echo esc_html( (string) ( $d['created_at'] ?? '' ) ); ?></span></td>
                                 </tr>
                             <?php endforeach; ?>
                         </tbody>
@@ -920,26 +979,26 @@ class SA_WhatsApp_Outbox_Admin {
         <div id="sa-detail-modal" class="sa-modal-backdrop" aria-hidden="true" role="dialog" aria-modal="true" aria-labelledby="sa-md-title">
             <div class="sa-modal-panel">
                 <div class="sa-modal-head">
-                    <h3 id="sa-md-title" style="margin:0;font-size:16px;">تفاصيل الرسالة</h3>
-                    <button type="button" class="sa-btn sa-btn--sm sa-modal-close" aria-label="إغلاق">✕ إغلاق</button>
+                    <h3 id="sa-md-title" style="margin:0;font-size:16px;"><?php echo esc_html( self::t( 'تفاصيل الرسالة', 'Message Details' ) ); ?></h3>
+                    <button type="button" class="sa-btn sa-btn--sm sa-modal-close" aria-label="<?php echo esc_attr( self::t( 'إغلاق', 'Close' ) ); ?>"><?php echo esc_html( self::t( '✕ إغلاق', '✕ Close' ) ); ?></button>
                 </div>
                 <div class="sa-modal-body">
                     <div class="sa-test-kv-grid" style="margin-top:0;">
-                        <div class="sa-kv-box"><div class="sa-kv-k">المعرّف</div><div class="sa-kv-v" id="sa-md-id">—</div></div>
-                        <div class="sa-kv-box"><div class="sa-kv-k">الاتجاه</div><div class="sa-kv-v" id="sa-md-direction">—</div></div>
-                        <div class="sa-kv-box"><div class="sa-kv-k">الحالة</div><div class="sa-kv-v" id="sa-md-status">—</div></div>
-                        <div class="sa-kv-box"><div class="sa-kv-k">العميل (مخفي)</div><div class="sa-kv-v" id="sa-md-phone" dir="ltr">—</div></div>
+                        <div class="sa-kv-box"><div class="sa-kv-k"><?php echo esc_html( self::t( 'المعرّف', 'ID' ) ); ?></div><div class="sa-kv-v" id="sa-md-id">—</div></div>
+                        <div class="sa-kv-box"><div class="sa-kv-k"><?php echo esc_html( self::t( 'الاتجاه', 'Direction' ) ); ?></div><div class="sa-kv-v" id="sa-md-direction">—</div></div>
+                        <div class="sa-kv-box"><div class="sa-kv-k"><?php echo esc_html( self::t( 'الحالة', 'Status' ) ); ?></div><div class="sa-kv-v" id="sa-md-status">—</div></div>
+                        <div class="sa-kv-box"><div class="sa-kv-k"><?php echo esc_html( self::t( 'العميل (مخفي)', 'Recipient (Masked)' ) ); ?></div><div class="sa-kv-v" id="sa-md-phone" dir="ltr">—</div></div>
                         <div class="sa-kv-box"><div class="sa-kv-k">Message ID</div><div class="sa-kv-v" id="sa-md-msg-id" dir="ltr">—</div></div>
                         <div class="sa-kv-box"><div class="sa-kv-k">Outbound WAMID</div><div class="sa-kv-v" id="sa-md-wamid" dir="ltr">—</div></div>
-                        <div class="sa-kv-box"><div class="sa-kv-k">المسار / HTTP</div><div class="sa-kv-v" id="sa-md-path" dir="ltr">—</div></div>
-                        <div class="sa-kv-box"><div class="sa-kv-k">التاريخ</div><div class="sa-kv-v" id="sa-md-time" dir="ltr">—</div></div>
+                        <div class="sa-kv-box"><div class="sa-kv-k"><?php echo esc_html( self::t( 'المسار / HTTP', 'Path / HTTP' ) ); ?></div><div class="sa-kv-v" id="sa-md-path" dir="ltr">—</div></div>
+                        <div class="sa-kv-box"><div class="sa-kv-k"><?php echo esc_html( self::t( 'التاريخ', 'Created At' ) ); ?></div><div class="sa-kv-v" id="sa-md-time" dir="ltr">—</div></div>
                     </div>
                     <div class="sa-kv-box">
-                        <div class="sa-kv-k">ملخص الخطأ (منقّح)</div>
+                        <div class="sa-kv-k"><?php echo esc_html( self::t( 'ملخص الخطأ (منقّح)', 'Error Summary (Redacted)' ) ); ?></div>
                         <div class="sa-kv-v" id="sa-md-error">—</div>
                     </div>
                     <div>
-                        <div class="sa-kv-k" style="margin-bottom:4px;">النص / التفاصيل المنقّحة</div>
+                        <div class="sa-kv-k" style="margin-bottom:4px;"><?php echo esc_html( self::t( 'النص / التفاصيل المنقّحة', 'Redacted Body / Details' ) ); ?></div>
                         <pre id="sa-md-body" class="sa-modal-pre">—</pre>
                     </div>
                 </div>

@@ -7,6 +7,13 @@ class SA_WhatsApp_Settings {
     const VERIFY_TOKEN_MIGRATION_OPTION = 'sa_meta_verify_token_migrated_v1';
     const DEFAULT_META_GRAPH_VERSION = 'v23.0';
 
+    private static function t( $ar, $en ) {
+        if ( ! class_exists( 'SA_Admin_I18n' ) && is_readable( __DIR__ . '/class-admin-i18n.php' ) ) {
+            require_once __DIR__ . '/class-admin-i18n.php';
+        }
+        return class_exists( 'SA_Admin_I18n' ) ? SA_Admin_I18n::t( $ar, $en ) : (string) $ar;
+    }
+
     public static function init() {
         add_action( 'admin_menu', [ __CLASS__, 'menu' ], 45 );
         add_action( 'admin_init', [ __CLASS__, 'register' ] );
@@ -89,7 +96,8 @@ class SA_WhatsApp_Settings {
     }
 
     public static function menu() {
-        add_submenu_page( 'smart-advisor', 'إعدادات الواتساب', 'إعدادات الواتساب', 'manage_options', 'sa-whatsapp', [ __CLASS__, 'render' ] );
+        $label = self::t( 'إعدادات الواتساب', 'WhatsApp Settings' );
+        add_submenu_page( 'smart-advisor', $label, $label, 'manage_options', 'sa-whatsapp', [ __CLASS__, 'render' ] );
     }
 
     public static function register() {
@@ -433,7 +441,7 @@ class SA_WhatsApp_Settings {
                     'value'         => $pid,
                     'configured'    => true,
                     'source'        => 'database',
-                    'source_label'  => 'قاعدة البيانات',
+                    'source_label'  => self::t( 'قاعدة البيانات', 'Database' ),
                     'db_saved'      => true,
                     'decrypt_error' => false,
                 ];
@@ -442,7 +450,7 @@ class SA_WhatsApp_Settings {
                 'value'         => '',
                 'configured'    => false,
                 'source'        => 'none',
-                'source_label'  => 'غير مضبوط',
+                'source_label'  => self::t( 'غير مضبوط', 'Not Configured' ),
                 'db_saved'      => false,
                 'decrypt_error' => false,
             ];
@@ -455,7 +463,7 @@ class SA_WhatsApp_Settings {
                     'value'         => $ver,
                     'configured'    => true,
                     'source'        => 'database',
-                    'source_label'  => 'قاعدة البيانات',
+                    'source_label'  => self::t( 'قاعدة البيانات', 'Database' ),
                     'db_saved'      => true,
                     'decrypt_error' => false,
                 ];
@@ -464,7 +472,7 @@ class SA_WhatsApp_Settings {
                 'value'         => self::DEFAULT_META_GRAPH_VERSION,
                 'configured'    => true,
                 'source'        => 'default',
-                'source_label'  => 'الافتراضي (' . self::DEFAULT_META_GRAPH_VERSION . ')',
+                'source_label'  => self::t( 'الافتراضي (' . self::DEFAULT_META_GRAPH_VERSION . ')', 'Default (' . self::DEFAULT_META_GRAPH_VERSION . ')' ),
                 'db_saved'      => false,
                 'decrypt_error' => false,
             ];
@@ -477,7 +485,7 @@ class SA_WhatsApp_Settings {
                     'value'         => $plain,
                     'configured'    => true,
                     'source'        => 'database',
-                    'source_label'  => 'قاعدة البيانات',
+                    'source_label'  => self::t( 'قاعدة البيانات', 'Database' ),
                     'db_saved'      => true,
                     'decrypt_error' => false,
                 ];
@@ -486,7 +494,7 @@ class SA_WhatsApp_Settings {
                 'value'         => '',
                 'configured'    => false,
                 'source'        => 'database',
-                'source_label'  => 'قاعدة البيانات (تعذر فك التشفير)',
+                'source_label'  => self::t( 'قاعدة البيانات (تعذر فك التشفير)', 'Database (Decryption Failed)' ),
                 'db_saved'      => true,
                 'decrypt_error' => true,
             ];
@@ -504,7 +512,7 @@ class SA_WhatsApp_Settings {
                 'value'         => trim( (string) constant( 'SA_META_WA_VERIFY_TOKEN' ) ),
                 'configured'    => true,
                 'source'        => 'wp-config-fallback',
-                'source_label'  => 'wp-config.php (مؤقتاً حتى نجاح النقل)',
+                'source_label'  => self::t( 'wp-config.php (مؤقتاً حتى نجاح النقل)', 'wp-config.php (Temporary Fallback)' ),
                 'db_saved'      => false,
                 'decrypt_error' => false,
             ];
@@ -514,7 +522,7 @@ class SA_WhatsApp_Settings {
             'value'         => '',
             'configured'    => false,
             'source'        => 'none',
-            'source_label'  => 'غير مضبوط',
+            'source_label'  => self::t( 'غير مضبوط', 'Not Configured' ),
             'db_saved'      => false,
             'decrypt_error' => false,
         ];
@@ -607,7 +615,7 @@ class SA_WhatsApp_Settings {
         $can_manage = ! function_exists( 'current_user_can' ) || current_user_can( 'manage_options' );
         if ( $has_meta_input && ! $can_manage ) {
             if ( function_exists( 'add_settings_error' ) ) {
-                add_settings_error( self::OPTION, 'sa_meta_cap_denied', 'صلاحيات غير كافية لتعديل إعدادات Meta WhatsApp Cloud API.', 'error' );
+                add_settings_error( self::OPTION, 'sa_meta_cap_denied', self::t( 'صلاحيات غير كافية لتعديل إعدادات Meta WhatsApp Cloud API.', 'Insufficient permissions to modify Meta WhatsApp Cloud API settings.' ), 'error' );
             }
             $out['meta_phone_number_id'] = (string) ( $base['meta_phone_number_id'] ?? '' );
             $out['meta_graph_version']   = (string) ( $base['meta_graph_version'] ?? self::DEFAULT_META_GRAPH_VERSION );
@@ -621,7 +629,7 @@ class SA_WhatsApp_Settings {
                     $out['meta_phone_number_id'] = $raw_pid;
                 } else {
                     if ( function_exists( 'add_settings_error' ) ) {
-                        add_settings_error( self::OPTION, 'invalid_meta_phone_id', 'رقم تعريف الهاتف (Phone Number ID) غير صالح؛ يجب أن يتكون من 5 إلى 32 رقماً إنجليزياً فقط.', 'error' );
+                        add_settings_error( self::OPTION, 'invalid_meta_phone_id', self::t( 'رقم تعريف الهاتف (Phone Number ID) غير صالح؛ يجب أن يتكون من 5 إلى 32 رقماً إنجليزياً فقط.', 'Invalid Phone Number ID; it must contain 5 to 32 digits only.' ), 'error' );
                     }
                     $out['meta_phone_number_id'] = (string) ( $base['meta_phone_number_id'] ?? '' );
                 }
@@ -638,7 +646,7 @@ class SA_WhatsApp_Settings {
                     $out['meta_graph_version'] = $raw_ver;
                 } else {
                     if ( function_exists( 'add_settings_error' ) ) {
-                        add_settings_error( self::OPTION, 'invalid_meta_graph_version', 'إصدار Graph API غير صالح. استخدم الصيغة القياسية مثل v23.0.', 'error' );
+                        add_settings_error( self::OPTION, 'invalid_meta_graph_version', self::t( 'إصدار Graph API غير صالح. استخدم الصيغة القياسية مثل v23.0.', 'Invalid Graph API Version. Use standard format such as v23.0.' ), 'error' );
                     }
                     $out['meta_graph_version'] = (string) ( $base['meta_graph_version'] ?? self::DEFAULT_META_GRAPH_VERSION );
                 }
@@ -692,7 +700,8 @@ class SA_WhatsApp_Settings {
                         }
                         if ( strlen( $raw_secret ) < $spec['min_len'] || strlen( $raw_secret ) > 2048 ) {
                             if ( function_exists( 'add_settings_error' ) ) {
-                                add_settings_error( self::OPTION, 'invalid_' . $s_key, sprintf( 'قيمة %s غير صالحة (الطول المطلوب %d إلى 2048 حرفاً).', $spec['label'], $spec['min_len'] ), 'error' );
+                                $err_tpl = self::t( 'قيمة %s غير صالحة (الطول المطلوب %d إلى 2048 حرفاً).', 'Invalid %s value (must be %d to 2048 characters).' );
+                                add_settings_error( self::OPTION, 'invalid_' . $s_key, sprintf( $err_tpl, $spec['label'], $spec['min_len'] ), 'error' );
                             }
                             continue;
                         }
@@ -887,7 +896,10 @@ class SA_WhatsApp_Settings {
                 'ok'            => false,
                 'http_status'   => 500,
                 'graph_version' => $graph_version,
-                'message'       => 'تعذر فك تشفير Access Token المحفوظ في قاعدة البيانات (ربما تغيرت مفاتيح WordPress). يرجى إعادة إدخاله.',
+                'message'       => self::t(
+                    'تعذر فك تشفير Access Token المحفوظ في قاعدة البيانات (ربما تغيرت مفاتيح WordPress). يرجى إعادة إدخاله.',
+                    'Unable to decrypt stored Access Token from database (WordPress salts may have changed). Please re-enter it.'
+                ),
                 'sources'       => $sources,
             ] );
         }
@@ -896,7 +908,7 @@ class SA_WhatsApp_Settings {
                 'ok'            => false,
                 'http_status'   => 400,
                 'graph_version' => $graph_version,
-                'message'       => 'رقم تعريف الهاتف (Phone Number ID) غير مضبوط.',
+                'message'       => self::t( 'رقم تعريف الهاتف (Phone Number ID) غير مضبوط.', 'Phone Number ID is not configured.' ),
                 'sources'       => $sources,
             ] );
         }
@@ -905,7 +917,7 @@ class SA_WhatsApp_Settings {
                 'ok'            => false,
                 'http_status'   => 400,
                 'graph_version' => $graph_version,
-                'message'       => 'Access Token غير مضبوط.',
+                'message'       => self::t( 'Access Token غير مضبوط.', 'Access Token is not configured.' ),
                 'sources'       => $sources,
             ] );
         }
@@ -915,7 +927,7 @@ class SA_WhatsApp_Settings {
                 'ok'            => false,
                 'http_status'   => 500,
                 'graph_version' => $graph_version,
-                'message'       => 'دالة الاتصال HTTP غير متوفرة.',
+                'message'       => self::t( 'دالة الاتصال HTTP غير متوفرة.', 'WordPress HTTP API is unavailable.' ),
                 'sources'       => $sources,
             ] );
         }
@@ -933,7 +945,7 @@ class SA_WhatsApp_Settings {
                 'ok'            => false,
                 'http_status'   => 502,
                 'graph_version' => $graph_version,
-                'message'       => 'خطأ شبكة: ' . self::redact_secrets( $response->get_error_message() ),
+                'message'       => self::t( 'خطأ شبكة: ', 'Network error: ' ) . self::redact_secrets( $response->get_error_message() ),
                 'sources'       => $sources,
             ] );
         }
@@ -948,19 +960,22 @@ class SA_WhatsApp_Settings {
             $quality       = sanitize_text_field( (string) ( $decoded['quality_rating'] ?? '' ) );
             $sec_note      = $sec['configured']
                 ? "App Secret: {$sec['source_label']}"
-                : 'تنبيه: App Secret غير مضبوط بعد (مطلوب للتحقق من توقيع Webhook الوارد)';
+                : self::t(
+                    'تنبيه: App Secret غير مضبوط بعد (مطلوب للتحقق من توقيع Webhook الوارد)',
+                    'Warning: App Secret is not configured yet (required for inbound Webhook HMAC signature verification)'
+                );
 
-            $parts = [ "متصل بنجاح (HTTP {$status}، {$graph_version})" ];
+            $parts = [ self::t( "متصل بنجاح (HTTP {$status}، {$graph_version})", "Connected successfully (HTTP {$status}, {$graph_version})" ) ];
             if ( '' !== $verified_name ) {
-                $parts[] = "الاسم الموثق: {$verified_name}";
+                $parts[] = self::t( "الاسم الموثق: {$verified_name}", "Verified Name: {$verified_name}" );
             }
             if ( '' !== $display_phone ) {
-                $parts[] = "الرقم الظاهر: {$display_phone}";
+                $parts[] = self::t( "الرقم الظاهر: {$display_phone}", "Display Phone Number: {$display_phone}" );
             }
             if ( '' !== $quality ) {
-                $parts[] = "الجودة: {$quality}";
+                $parts[] = self::t( "الجودة: {$quality}", "Quality Rating: {$quality}" );
             }
-            $parts[] = "مصدر Token: {$tok['source_label']}";
+            $parts[] = self::t( "مصدر Token: {$tok['source_label']}", "Token Source: {$tok['source_label']}" );
             $parts[] = $sec_note;
 
             return $finish( [
@@ -976,23 +991,23 @@ class SA_WhatsApp_Settings {
         }
 
         $g_code = $decoded['error']['code'] ?? $status;
-        $g_msg  = $decoded['error']['message'] ?? 'فشل التحقق من Meta Graph API.';
+        $g_msg  = $decoded['error']['message'] ?? self::t( 'فشل التحقق من Meta Graph API.', 'Meta Graph API verification failed.' );
         return $finish( [
             'ok'            => false,
             'http_status'   => $status ?: 502,
             'graph_version' => $graph_version,
-            'message'       => self::redact_secrets( trim( "HTTP {$status} (رمز {$g_code}): {$g_msg}" ) ),
+            'message'       => self::redact_secrets( trim( self::t( "HTTP {$status} (رمز {$g_code}): {$g_msg}", "HTTP {$status} (code {$g_code}): {$g_msg}" ) ) ),
             'sources'       => $sources,
         ] );
     }
 
     /**
-     * AJAX handler for «اختبار اتصال Meta» button (read-only Graph GET, never sends messages or exposes secrets).
+     * AJAX handler for Meta Connection test button (read-only Graph GET, never sends messages or exposes secrets).
      */
     public static function ajax_test_meta_connection() {
         check_ajax_referer( 'sa_test_meta_connection', 'nonce' );
         if ( ! current_user_can( 'manage_options' ) ) {
-            wp_send_json_error( [ 'message' => 'صلاحيات غير كافية.' ], 403 );
+            wp_send_json_error( [ 'message' => self::t( 'صلاحيات غير كافية.', 'Insufficient permissions.' ) ], 403 );
         }
         $res = self::test_meta_connection();
         $payload = [
@@ -1088,7 +1103,7 @@ class SA_WhatsApp_Settings {
         }
         check_admin_referer( 'sa_automate_admin_action', 'sa_automate_nonce' );
         if ( ! class_exists( 'SA_AutoMate_Integration' ) ) {
-            return [ 'ok' => false, 'message' => 'وحدة تكامل AutoMate AI غير محملة.' ];
+            return [ 'ok' => false, 'message' => self::t( 'وحدة تكامل AutoMate AI غير محملة.', 'AutoMate AI integration module is not loaded.' ) ];
         }
 
         $action = sanitize_key( (string) wp_unslash( $_POST['sa_automate_action'] ) );
@@ -1119,7 +1134,7 @@ class SA_WhatsApp_Settings {
         if ( 'reset_telemetry' === $action ) {
             return SA_AutoMate_Integration::admin_reset_telemetry();
         }
-        return [ 'ok' => false, 'message' => 'إجراء غير معروف.' ];
+        return [ 'ok' => false, 'message' => self::t( 'إجراء غير معروف.', 'Unknown action.' ) ];
     }
 
     public static function render() {
@@ -1142,24 +1157,27 @@ class SA_WhatsApp_Settings {
 
         $new_key_msg = get_user_meta( get_current_user_id(), 'sa_wa_new_key_reveal', true );
         if ( $new_key_msg ) delete_user_meta( get_current_user_id(), 'sa_wa_new_key_reveal' );
+        $dir = class_exists( 'SA_Admin_I18n' ) ? SA_Admin_I18n::dir() : 'rtl';
+        $t   = [ __CLASS__, 't' ];
         ?>
-        <div class="wrap sa-admin-wrap" dir="rtl">
+        <div class="wrap sa-admin-wrap" dir="<?php echo esc_attr( $dir ); ?>">
             <div class="sa-page-header">
                 <div class="sa-page-title-row">
-                    <h1 class="sa-page-title">📱 مركز إدارة WhatsApp Cloud API والوكيل الذكي</h1>
-                    <p class="sa-page-subtitle">إعداد آمن لربط Meta المباشر، وWebhook، وقنوات الرد التلقائي والمسودات دون تغيير البنية التشغيلية.</p>
+                    <h1 class="sa-page-title">📱 <?php echo esc_html( $t( 'مركز إدارة WhatsApp Cloud API والوكيل الذكي', 'WhatsApp Cloud API & AI Agent Control Center' ) ); ?></h1>
+                    <p class="sa-page-subtitle"><?php echo esc_html( $t( 'إعداد آمن لربط Meta المباشر، وWebhook، وقنوات الرد التلقائي والمسودات دون تغيير البنية التشغيلية.', 'Secure setup for Meta WhatsApp Cloud API, Webhook verification, and hybrid automated/draft reply delivery.' ) ); ?></p>
                 </div>
                 <div class="sa-header-links">
-                    <a href="<?php echo esc_url( admin_url( 'admin.php?page=smart-advisor' ) ); ?>" class="sa-btn sa-btn--sm">🤖 محرك الذكاء</a>
-                    <a href="<?php echo esc_url( admin_url( 'admin.php?page=sa-customer-service' ) ); ?>" class="sa-btn sa-btn--sm">💬 شخصية الوكيل</a>
-                    <a href="<?php echo esc_url( admin_url( 'admin.php?page=smart-advisor-diagnostics' ) ); ?>" class="sa-btn sa-btn--sm">🩺 سجل التشخيص</a>
+                    <?php if ( class_exists( 'SA_Admin_I18n' ) ) { SA_Admin_I18n::render_switcher( 'sa-whatsapp' ); } ?>
+                    <a href="<?php echo esc_url( admin_url( 'admin.php?page=smart-advisor' ) ); ?>" class="sa-btn sa-btn--sm">🤖 <?php echo esc_html( $t( 'محرك الذكاء', 'AI Engine' ) ); ?></a>
+                    <a href="<?php echo esc_url( admin_url( 'admin.php?page=sa-customer-service' ) ); ?>" class="sa-btn sa-btn--sm">💬 <?php echo esc_html( $t( 'شخصية الوكيل', 'AI Agent Persona' ) ); ?></a>
+                    <a href="<?php echo esc_url( admin_url( 'admin.php?page=smart-advisor-diagnostics' ) ); ?>" class="sa-btn sa-btn--sm">🩺 <?php echo esc_html( $t( 'سجل التشخيص', 'Diagnostics' ) ); ?></a>
                 </div>
             </div>
 
-            <nav class="sa-tabs" aria-label="تبويبات الواتساب والوكيل">
-                <a href="<?php echo esc_url( admin_url( 'admin.php?page=sa-whatsapp&tab=settings' ) ); ?>" class="sa-tab <?php echo 'settings' === $active_tab ? 'is-active' : ''; ?>">⚙️ إعدادات Cloud API والربط</a>
-                <a href="<?php echo esc_url( admin_url( 'admin.php?page=sa-whatsapp&tab=outbox_agent' ) ); ?>" class="sa-tab <?php echo 'outbox_agent' === $active_tab ? 'is-active' : ''; ?>">📬 مركز الردود والوارد (Outbox &amp; Inbox)</a>
-                <a href="<?php echo esc_url( admin_url( 'admin.php?page=sa-whatsapp&tab=automate_dashboard' ) ); ?>" class="sa-tab <?php echo 'automate_dashboard' === $active_tab ? 'is-active' : ''; ?>">📊 لوحة AutoMate AI</a>
+            <nav class="sa-tabs" aria-label="<?php echo esc_attr( $t( 'تبويبات الواتساب والوكيل', 'WhatsApp & Agent Tabs' ) ); ?>">
+                <a href="<?php echo esc_url( admin_url( 'admin.php?page=sa-whatsapp&tab=settings' ) ); ?>" class="sa-tab <?php echo 'settings' === $active_tab ? 'is-active' : ''; ?>">⚙️ <?php echo esc_html( $t( 'إعدادات Cloud API والربط', 'Cloud API & Connection' ) ); ?></a>
+                <a href="<?php echo esc_url( admin_url( 'admin.php?page=sa-whatsapp&tab=outbox_agent' ) ); ?>" class="sa-tab <?php echo 'outbox_agent' === $active_tab ? 'is-active' : ''; ?>">📬 <?php echo esc_html( $t( 'مركز الردود والوارد (Outbox & Inbox)', 'Message Delivery (Outbox & Inbox)' ) ); ?></a>
+                <a href="<?php echo esc_url( admin_url( 'admin.php?page=sa-whatsapp&tab=automate_dashboard' ) ); ?>" class="sa-tab <?php echo 'automate_dashboard' === $active_tab ? 'is-active' : ''; ?>">📊 <?php echo esc_html( $t( 'لوحة AutoMate AI', 'AutoMate AI Dashboard' ) ); ?></a>
             </nav>
 
             <?php if ( 'outbox_agent' === $active_tab ) : ?>
@@ -1167,7 +1185,7 @@ class SA_WhatsApp_Settings {
                 if ( class_exists( 'SA_WhatsApp_Outbox_Admin' ) ) {
                     SA_WhatsApp_Outbox_Admin::render_tab( $outbox_notice );
                 } else {
-                    echo '<div class="sa-alert sa-alert--danger">تعذر تحميل وحدة Outbox &amp; Agent.</div>';
+                    echo '<div class="sa-alert sa-alert--danger">' . esc_html( $t( 'تعذر تحميل وحدة Outbox & Agent.', 'Unable to load Outbox & Agent module.' ) ) . '</div>';
                 }
                 ?>
             <?php elseif ( 'automate_dashboard' === $active_tab ) : ?>
@@ -1175,17 +1193,17 @@ class SA_WhatsApp_Settings {
             <?php else : ?>
             <?php
             if ( class_exists( 'SA_Settings' ) ) {
-                SA_Settings::render_save_notices( '✅ تم حفظ إعدادات الواتساب والتحقق من تخزينها بنجاح.' );
+                SA_Settings::render_save_notices( $t( '✅ تم حفظ إعدادات الواتساب والتحقق من تخزينها بنجاح.', '✅ WhatsApp settings saved and verified in database.' ) );
             } elseif ( function_exists( 'settings_errors' ) ) {
                 settings_errors();
             }
             ?>
             <?php if ( $new_key_msg ) : ?>
                 <div class="sa-alert sa-alert--success">
-                    <strong>تم توليد مفتاح REST API الجديد بنجاح!</strong> انسخه الآن (لن يظهر مرة أخرى بعد تحديث الصفحة):
+                    <strong><?php echo esc_html( $t( 'تم توليد مفتاح REST API الجديد بنجاح! انسخه الآن (لن يظهر مرة أخرى بعد تحديث الصفحة):', 'New REST API Key generated! Copy it now (it will not be shown again after reload):' ) ); ?></strong>
                     <div class="sa-code-box">
                         <code id="sa-new-wa-key-val"><?php echo esc_html( $new_key_msg ); ?></code>
-                        <button type="button" class="sa-btn sa-btn--sm sa-copy-btn" data-copy-target="sa-new-wa-key-val">📋 نسخ المفتاح</button>
+                        <button type="button" class="sa-btn sa-btn--sm sa-copy-btn" data-copy-target="sa-new-wa-key-val">📋 <?php echo esc_html( $t( 'نسخ المفتاح', 'Copy Key' ) ); ?></button>
                     </div>
                 </div>
             <?php endif; ?>
@@ -1216,32 +1234,34 @@ class SA_WhatsApp_Settings {
             $sec_ready       = $sec_stat['configured'] && empty( $sec_stat['decrypt_error'] );
             $vt_ready        = $vt_stat['configured'] && empty( $vt_stat['decrypt_error'] );
 
-            $fmt_ts = static function( $ts ) {
-                $t = absint( $ts );
-                if ( ! $t ) {
-                    return 'لم يُسجل بعد';
+            $fmt_ts = static function( $ts ) use ( $t ) {
+                $val = absint( $ts );
+                if ( ! $val ) {
+                    return $t( 'لم يُسجل بعد', 'Not recorded yet' );
                 }
-                return function_exists( 'date_i18n' ) ? date_i18n( 'Y-m-d H:i', $t ) : gmdate( 'Y-m-d H:i', $t );
+                return function_exists( 'date_i18n' ) ? date_i18n( 'Y-m-d H:i', $val ) : gmdate( 'Y-m-d H:i', $val );
             };
 
-            // Determine truthful Meta connection card state (never fake "connected")
+            // Truthful Meta Connection tile (never fabricate "connected")
             if ( ! $creds_ready ) {
                 $meta_tile_cls   = 'is-warning';
-                $meta_tile_state = 'بيانات ناقصة';
-                $meta_tile_desc  = 'أكمل Phone Number ID وAccess Token ثم اختبر الاتصال.';
+                $meta_tile_state = $t( 'بيانات ناقصة', 'Incomplete Credentials' );
+                $meta_tile_desc  = $t( 'أكمل Phone Number ID وAccess Token ثم اختبر الاتصال.', 'Provide Phone Number ID and Access Token, then run Meta Connection test.' );
             } elseif ( is_array( $last_meta_test ) && ! empty( $last_meta_test['ok'] ) ) {
                 $meta_tile_cls   = 'is-success';
-                $meta_tile_state = 'متصل وموثق (HTTP ' . (int) ( $last_meta_test['http_status'] ?? 200 ) . ')';
+                $http_s          = (int) ( $last_meta_test['http_status'] ?? 200 );
+                $meta_tile_state = $t( "متصل وموثق (HTTP {$http_s})", "Connected & Verified (HTTP {$http_s})" );
                 $meta_tile_desc  = ( ! empty( $last_meta_test['verified_name'] ) ? $last_meta_test['verified_name'] . ' — ' : '' )
-                    . ( ! empty( $last_meta_test['display_phone_number'] ) ? $last_meta_test['display_phone_number'] : 'تم التحقق' );
+                    . ( ! empty( $last_meta_test['display_phone_number'] ) ? $last_meta_test['display_phone_number'] : $t( 'تم التحقق', 'Verified' ) );
             } elseif ( is_array( $last_meta_test ) && empty( $last_meta_test['ok'] ) ) {
                 $meta_tile_cls   = 'is-danger';
-                $meta_tile_state = 'فشل آخر اختبار (HTTP ' . (int) ( $last_meta_test['http_status'] ?? 0 ) . ')';
-                $meta_tile_desc  = (string) ( $last_meta_test['message'] ?? 'راجع البيانات وأعد الاختبار.' );
+                $http_s          = (int) ( $last_meta_test['http_status'] ?? 0 );
+                $meta_tile_state = $t( "فشل آخر اختبار (HTTP {$http_s})", "Last Test Failed (HTTP {$http_s})" );
+                $meta_tile_desc  = (string) ( $last_meta_test['message'] ?? $t( 'راجع البيانات وأعد الاختبار.', 'Check credentials and re-test.' ) );
             } else {
                 $meta_tile_cls   = 'is-primary';
-                $meta_tile_state = 'جاهز للفحص — لم يُختبر بعد';
-                $meta_tile_desc  = 'اضغط «اختبار اتصال Meta» بالأسفل للتحقق الفعلي.';
+                $meta_tile_state = $t( 'جاهز للفحص — لم يُختبر بعد', 'Ready — Not Tested Yet' );
+                $meta_tile_desc  = $t( 'اضغط «اختبار اتصال Meta» بالأسفل للتحقق الفعلي.', 'Click "Test Meta Connection" below to verify live credentials.' );
             }
 
             $get_v   = $wh_diag['get_verify'] ?? null;
@@ -1251,12 +1271,11 @@ class SA_WhatsApp_Settings {
             $ob_send = $outbox_tel['latest_send'] ?? null;
             $ob_err  = $outbox_tel['latest_error'] ?? null;
 
-            // Compute guided wizard completion states strictly from saved values
-            $ai_cfg         = get_option( 'sa_config', [] );
-            $ai_tests       = class_exists( 'SA_Settings' ) ? SA_Settings::get_last_provider_tests() : [];
-            $cs_cfg         = class_exists( 'SA_Customer_Service_Settings' ) ? SA_Customer_Service_Settings::get_config() : [];
-            $ai_configured  = ! empty( $ai_cfg['gateway_url'] ) || ! empty( $ai_cfg['ollama_url'] ) || ! empty( $ai_cfg['api_key'] ) || ( defined( 'SA_GEMINI_API_KEY' ) && SA_GEMINI_API_KEY );
-            $ai_tested_ok   = false;
+            $ai_cfg        = get_option( 'sa_config', [] );
+            $ai_tests      = class_exists( 'SA_Settings' ) ? SA_Settings::get_last_provider_tests() : [];
+            $cs_cfg        = class_exists( 'SA_Customer_Service_Settings' ) ? SA_Customer_Service_Settings::get_config() : [];
+            $ai_configured = ! empty( $ai_cfg['gateway_url'] ) || ! empty( $ai_cfg['ollama_url'] ) || ! empty( $ai_cfg['api_key'] ) || ( defined( 'SA_GEMINI_API_KEY' ) && SA_GEMINI_API_KEY );
+            $ai_tested_ok  = false;
             foreach ( (array) $ai_tests as $t_res ) {
                 if ( ! empty( $t_res['ok'] ) ) {
                     $ai_tested_ok = true;
@@ -1265,105 +1284,105 @@ class SA_WhatsApp_Settings {
             }
             $has_traffic = ! empty( $inb_ev ) || ! empty( $ob_send );
 
-            $badge_html = function( array $st ) {
+            $badge_html = function( array $st ) use ( $t ) {
                 if ( ! empty( $st['decrypt_error'] ) ) {
-                    return '<span class="sa-badge sa-badge--danger">⚠️ قاعدة البيانات (تعذر فك التشفير)</span>';
+                    return '<span class="sa-badge sa-badge--danger">⚠️ ' . esc_html( $t( 'قاعدة البيانات (تعذر فك التشفير)', 'Database (Decryption Failed)' ) ) . '</span>';
                 }
                 if ( 'wp-config' === $st['source'] ) {
-                    return '<span class="sa-badge sa-badge--success">🔒 المصدر: wp-config.php</span>';
+                    return '<span class="sa-badge sa-badge--success">🔒 ' . esc_html( $t( 'المصدر: wp-config.php', 'Source: wp-config.php' ) ) . '</span>';
                 }
                 if ( 'wp-config-fallback' === $st['source'] ) {
-                    return '<span class="sa-badge sa-badge--warning">⚠️ مصدر مؤقت: wp-config.php — تعذر إتمام النقل</span>';
+                    return '<span class="sa-badge sa-badge--warning">⚠️ ' . esc_html( $t( 'مصدر مؤقت: wp-config.php — تعذر إتمام النقل', 'Temporary: wp-config.php — migration pending' ) ) . '</span>';
                 }
                 if ( 'database' === $st['source'] ) {
-                    return '<span class="sa-badge sa-badge--primary">🗄️ المصدر: قاعدة البيانات</span>';
+                    return '<span class="sa-badge sa-badge--primary">🗄️ ' . esc_html( $t( 'المصدر: قاعدة البيانات', 'Source: Database' ) ) . '</span>';
                 }
                 if ( 'default' === $st['source'] ) {
-                    return '<span class="sa-badge sa-badge--neutral">⚙️ المصدر: الافتراضي (' . esc_html( self::DEFAULT_META_GRAPH_VERSION ) . ')</span>';
+                    return '<span class="sa-badge sa-badge--neutral">⚙️ ' . esc_html( $t( 'المصدر: الافتراضي (' . self::DEFAULT_META_GRAPH_VERSION . ')', 'Source: Default (' . self::DEFAULT_META_GRAPH_VERSION . ')' ) ) . '</span>';
                 }
-                return '<span class="sa-badge sa-badge--warning">❌ غير مضبوط</span>';
+                return '<span class="sa-badge sa-badge--warning">❌ ' . esc_html( $t( 'غير مضبوط', 'Not Configured' ) ) . '</span>';
             };
             ?>
 
             <!-- 1. Connection Status Dashboard -->
-            <section class="sa-card" aria-label="لوحة حالة الاتصال">
+            <section class="sa-card" aria-label="<?php echo esc_attr( $t( 'لوحة حالة الاتصال', 'Meta Connection & Webhook Status' ) ); ?>">
                 <div class="sa-card-head">
                     <div class="sa-card-title-group">
-                        <h2 class="sa-card-title">📡 لوحة حالة الاتصال والتشغيل الفعلي</h2>
-                        <p class="sa-card-desc">تعرض هذه اللوحة الحالات المُتحقق منها فعلياً من الإعدادات، نتائج الفحص، وسجلات Webhook وOutbox.</p>
+                        <h2 class="sa-card-title">📡 <?php echo esc_html( $t( 'لوحة حالة الاتصال والتشغيل الفعلي', 'Meta Connection & Operational Status' ) ); ?></h2>
+                        <p class="sa-card-desc"><?php echo esc_html( $t( 'تعرض هذه اللوحة الحالات المُتحقق منها فعلياً من الإعدادات، نتائج الفحص، وسجلات Webhook وOutbox.', 'Displays verified connection state, live Graph API diagnostics, Webhook verification telemetry, and Outbox delivery status.' ) ); ?></p>
                     </div>
                     <div class="sa-btn-row">
-                        <button type="button" id="sa-wizard-show-btn" class="sa-btn sa-btn--sm" style="display:none;">🧭 إظهار معالج الإعداد</button>
-                        <a href="#sa-meta-test-section" class="sa-btn sa-btn--sm sa-btn--primary">⚡ الانتقال لاختبار Meta</a>
+                        <button type="button" id="sa-wizard-show-btn" class="sa-btn sa-btn--sm" style="display:none;">🧭 <?php echo esc_html( $t( 'إظهار معالج الإعداد', 'Show Setup Guide' ) ); ?></button>
+                        <a href="#sa-meta-test-section" class="sa-btn sa-btn--sm sa-btn--primary">⚡ <?php echo esc_html( $t( 'الانتقال لاختبار Meta', 'Jump to Meta Test' ) ); ?></a>
                     </div>
                 </div>
 
                 <div class="sa-status-grid">
                     <div class="sa-stat-tile <?php echo esc_attr( $meta_tile_cls ); ?>">
-                        <span class="sa-stat-label">اتصال Meta Cloud API</span>
+                        <span class="sa-stat-label"><?php echo esc_html( $t( 'اتصال Meta Cloud API', 'Meta Connection' ) ); ?></span>
                         <span class="sa-stat-val"><?php echo esc_html( $meta_tile_state ); ?></span>
                         <span class="sa-stat-meta"><?php echo esc_html( $meta_tile_desc ); ?></span>
                     </div>
 
                     <div class="sa-stat-tile <?php echo ( $wa_enabled && $wh_enabled && $sec_ready && $vt_ready ) ? 'is-success' : 'is-warning'; ?>">
-                        <span class="sa-stat-label">بوابة Webhook المباشرة</span>
-                        <span class="sa-stat-val"><?php echo ( $wa_enabled && $wh_enabled ) ? '🟢 البوابة مفعّلة' : '⏸️ البوابة متوقفة'; ?></span>
+                        <span class="sa-stat-label"><?php echo esc_html( $t( 'بوابة Webhook المباشرة', 'Webhook Status' ) ); ?></span>
+                        <span class="sa-stat-val"><?php echo ( $wa_enabled && $wh_enabled ) ? esc_html( $t( '🟢 البوابة مفعّلة', '🟢 Gateway Active' ) ) : esc_html( $t( '⏸️ البوابة متوقفة', '⏸️ Gateway Paused' ) ); ?></span>
                         <span class="sa-stat-meta">
-                            Verify Token: <?php echo $vt_ready ? 'مضبوط' : 'ناقص'; ?> |
-                            App Secret: <?php echo $sec_ready ? 'مضبوط' : 'ناقص'; ?>
+                            Verify Token: <?php echo esc_html( $vt_ready ? $t( 'مضبوط', 'Configured' ) : $t( 'ناقص', 'Missing' ) ); ?> |
+                            App Secret: <?php echo esc_html( $sec_ready ? $t( 'مضبوط', 'Configured' ) : $t( 'ناقص', 'Missing' ) ); ?>
                         </span>
                     </div>
 
                     <div class="sa-stat-tile <?php echo is_array( $get_v ) ? ( ! empty( $get_v['ok'] ) ? 'is-success' : 'is-danger' ) : 'is-neutral'; ?>">
-                        <span class="sa-stat-label">تحقق Webhook GET (Verify)</span>
+                        <span class="sa-stat-label"><?php echo esc_html( $t( 'تحقق Webhook GET (Verify)', 'Webhook GET Verify' ) ); ?></span>
                         <span class="sa-stat-val">
-                            <?php echo is_array( $get_v ) ? ( ! empty( $get_v['ok'] ) ? '✅ ناجح (200)' : '❌ مرفوض (' . (int) $get_v['http_status'] . ')' ) : '⏳ لم يُختبر من Meta'; ?>
+                            <?php echo is_array( $get_v ) ? ( ! empty( $get_v['ok'] ) ? esc_html( $t( '✅ ناجح (200)', '✅ Verified (200)' ) ) : esc_html( $t( '❌ مرفوض (' . (int) $get_v['http_status'] . ')', '❌ Rejected (' . (int) $get_v['http_status'] . ')' ) ) ) : esc_html( $t( '⏳ لم يُختبر من Meta', '⏳ Awaiting Meta Verify' ) ); ?>
                         </span>
-                        <span class="sa-stat-meta"><?php echo is_array( $get_v ) ? esc_html( $fmt_ts( $get_v['at'] ?? 0 ) . ' — ' . ( $get_v['summary'] ?? '' ) ) : 'ينتظر طلب Verify من Meta Developers.'; ?></span>
+                        <span class="sa-stat-meta"><?php echo is_array( $get_v ) ? esc_html( $fmt_ts( $get_v['at'] ?? 0 ) . ' — ' . ( $get_v['summary'] ?? '' ) ) : esc_html( $t( 'ينتظر طلب Verify من Meta Developers.', 'Waiting for GET challenge from Meta Developers.' ) ); ?></span>
                     </div>
 
                     <div class="sa-stat-tile <?php echo is_array( $post_s ) ? ( ! empty( $post_s['ok'] ) ? 'is-success' : 'is-danger' ) : 'is-neutral'; ?>">
-                        <span class="sa-stat-label">استقبال وتوقيع POST (HMAC)</span>
+                        <span class="sa-stat-label"><?php echo esc_html( $t( 'استقبال وتوقيع POST (HMAC)', 'Webhook POST Signature (HMAC)' ) ); ?></span>
                         <span class="sa-stat-val">
-                            <?php echo is_array( $post_s ) ? ( ! empty( $post_s['ok'] ) ? '🔐 توقيع سليم (200)' : '⚠️ رفض (' . (int) $post_s['http_status'] . ')' ) : '⏳ لا توجد أحداث POST'; ?>
+                            <?php echo is_array( $post_s ) ? ( ! empty( $post_s['ok'] ) ? esc_html( $t( '🔐 توقيع سليم (200)', '🔐 Valid Signature (200)' ) ) : esc_html( $t( '⚠️ رفض (' . (int) $post_s['http_status'] . ')', '⚠️ Rejected (' . (int) $post_s['http_status'] . ')' ) ) ) : esc_html( $t( '⏳ لا توجد أحداث POST', '⏳ No POST Events Yet' ) ); ?>
                         </span>
                         <span class="sa-stat-meta">
                             <?php
                             if ( is_array( $inb_ev ) ) {
-                                echo esc_html( 'آخر استقبال: ' . $fmt_ts( $inb_ev['at'] ?? 0 ) . ' (' . ( $inb_ev['summary'] ?? '' ) . ')' );
+                                echo esc_html( $t( 'آخر استقبال: ', 'Last inbound: ' ) . $fmt_ts( $inb_ev['at'] ?? 0 ) . ' (' . ( $inb_ev['summary'] ?? '' ) . ')' );
                             } elseif ( is_array( $post_s ) ) {
                                 echo esc_html( $fmt_ts( $post_s['at'] ?? 0 ) . ' — ' . ( $post_s['summary'] ?? '' ) );
                             } else {
-                                echo 'يُفحص X-Hub-Signature-256 تلقائياً عند وصول أحداث.';
+                                echo esc_html( $t( 'يُفحص X-Hub-Signature-256 تلقائياً عند وصول أحداث.', 'Validates X-Hub-Signature-256 automatically on incoming events.' ) );
                             }
                             ?>
                         </span>
                     </div>
 
                     <div class="sa-stat-tile <?php echo 'draft_only' === $effective_mode ? 'is-warning' : 'is-primary'; ?>">
-                        <span class="sa-stat-label">حالة الإرسال الحالية</span>
-                        <span class="sa-stat-val"><?php echo 'draft_only' === $effective_mode ? '📋 وضع المسودة (مجاني)' : '⚡ إرسال آلي (Cloud API)'; ?></span>
+                        <span class="sa-stat-label"><?php echo esc_html( $t( 'حالة الإرسال الحالية', 'Message Delivery Mode' ) ); ?></span>
+                        <span class="sa-stat-val"><?php echo 'draft_only' === $effective_mode ? esc_html( $t( '📋 وضع المسودة (مجاني)', '📋 Draft Mode (Manual)' ) ) : esc_html( $t( '⚡ إرسال آلي (Cloud API)', '⚡ Auto Send (Cloud API)' ) ); ?></span>
                         <span class="sa-stat-meta">
                             <?php
                             if ( is_array( $ob_send ) ) {
-                                echo esc_html( 'آخر إرسال #' . (int) $ob_send['id'] . ' (' . (string) $ob_send['status'] . '): ' . (string) ( $ob_send['sent_at'] ?: $ob_send['updated_at'] ) );
+                                echo esc_html( $t( 'آخر إرسال #', 'Last Outbox #' ) . (int) $ob_send['id'] . ' (' . (string) $ob_send['status'] . '): ' . (string) ( $ob_send['sent_at'] ?: $ob_send['updated_at'] ) );
                             } else {
-                                echo 'لم يتم تسجيل إرسال عبر Outbox بعد.';
+                                echo esc_html( $t( 'لم يتم تسجيل إرسال عبر Outbox بعد.', 'No Outbox dispatches recorded yet.' ) );
                             }
                             ?>
                         </span>
                     </div>
 
                     <div class="sa-stat-tile <?php echo is_array( $last_meta_test ) ? ( ! empty( $last_meta_test['ok'] ) ? 'is-success' : 'is-danger' ) : 'is-neutral'; ?>">
-                        <span class="sa-stat-label">آخر اختبار اتصال Meta</span>
-                        <span class="sa-stat-val"><?php echo is_array( $last_meta_test ) ? esc_html( $fmt_ts( $last_meta_test['tested_at'] ?? 0 ) ) : 'لم يُجرَ بعد'; ?></span>
+                        <span class="sa-stat-label"><?php echo esc_html( $t( 'آخر اختبار اتصال Meta', 'Last Meta Connection Test' ) ); ?></span>
+                        <span class="sa-stat-val"><?php echo is_array( $last_meta_test ) ? esc_html( $fmt_ts( $last_meta_test['tested_at'] ?? 0 ) ) : esc_html( $t( 'لم يُجرَ بعد', 'Not Run Yet' ) ); ?></span>
                         <span class="sa-stat-meta">
-                            <?php echo is_array( $last_meta_test ) ? esc_html( 'Graph ' . ( $last_meta_test['graph_version'] ?? '' ) . ' | جودة: ' . ( $last_meta_test['quality_rating'] ?: '—' ) ) : 'استخدم زر الاختبار لتحديث الحالة.'; ?>
+                            <?php echo is_array( $last_meta_test ) ? esc_html( 'Graph ' . ( $last_meta_test['graph_version'] ?? '' ) . ' | ' . $t( 'جودة: ', 'Quality: ' ) . ( $last_meta_test['quality_rating'] ?: '—' ) ) : esc_html( $t( 'استخدم زر الاختبار لتحديث الحالة.', 'Use Test Meta Connection button to update.' ) ); ?>
                         </span>
                     </div>
 
                     <div class="sa-stat-tile <?php echo ( is_array( $ob_err ) || is_array( $wh_err ) ) ? 'is-danger' : 'is-success'; ?>">
-                        <span class="sa-stat-label">آخر خطأ مسجّل</span>
+                        <span class="sa-stat-label"><?php echo esc_html( $t( 'آخر خطأ مسجّل', 'Last Recorded Error' ) ); ?></span>
                         <span class="sa-stat-val">
                             <?php
                             if ( is_array( $ob_err ) ) {
@@ -1371,7 +1390,7 @@ class SA_WhatsApp_Settings {
                             } elseif ( is_array( $wh_err ) ) {
                                 echo esc_html( 'Webhook HTTP ' . (int) ( $wh_err['http_status'] ?? 0 ) );
                             } else {
-                                echo 'لا توجد أخطاء حديثة';
+                                echo esc_html( $t( 'لا توجد أخطاء حديثة', 'No Recent Errors' ) );
                             }
                             ?>
                         </span>
@@ -1382,57 +1401,57 @@ class SA_WhatsApp_Settings {
                             } elseif ( is_array( $wh_err ) ) {
                                 echo esc_html( (string) ( $wh_err['summary'] ?? '' ) . ' — ' . $fmt_ts( $wh_err['at'] ?? 0 ) );
                             } else {
-                                echo 'السجل خالٍ من أعطال الإرسال أو التوقيع المسجلة.';
+                                echo esc_html( $t( 'السجل خالٍ من أعطال الإرسال أو التوقيع المسجلة.', 'No delivery or signature errors logged.' ) );
                             }
                             ?>
                         </span>
                     </div>
 
                     <div class="sa-stat-tile <?php echo $crypto_ok ? 'is-success' : 'is-warning'; ?>">
-                        <span class="sa-stat-label">حماية الأسرار والتشفير</span>
-                        <span class="sa-stat-val"><?php echo $crypto_ok ? '🛡️ AES-256-GCM نشط' : '⚠️ تشفير غير متاح'; ?></span>
-                        <span class="sa-stat-meta">تُخزن الأسرار مشفّرة (autoload=false) ولا تُرسل للمتصفح.</span>
+                        <span class="sa-stat-label"><?php echo esc_html( $t( 'حماية الأسرار والتشفير', 'Secret Encryption' ) ); ?></span>
+                        <span class="sa-stat-val"><?php echo $crypto_ok ? esc_html( $t( '🛡️ AES-256-GCM نشط', '🛡️ AES-256-GCM Active' ) ) : esc_html( $t( '⚠️ تشفير غير متاح', '⚠️ Encryption Unavailable' ) ); ?></span>
+                        <span class="sa-stat-meta"><?php echo esc_html( $t( 'تُخزن الأسرار مشفّرة (autoload=false) ولا تُرسل للمتصفح.', 'Secrets are encrypted at rest (autoload=false) and never sent to browser.' ) ); ?></span>
                     </div>
                 </div>
             </section>
 
             <!-- 2. Optional Skippable Guided Setup Wizard -->
-            <section id="sa-setup-wizard" class="sa-card" aria-label="معالج الإعداد الإرشادي">
+            <section id="sa-setup-wizard" class="sa-card" aria-label="<?php echo esc_attr( $t( 'معالج الإعداد الإرشادي', 'Guided Setup Checklist' ) ); ?>">
                 <div class="sa-card-head">
                     <div class="sa-card-title-group">
-                        <h2 class="sa-card-title">🧭 دليل الإعداد خطوة بخطوة (اختياري)</h2>
-                        <p class="sa-card-desc">يتابع جاهزية كل مرحلة من البيانات المحفوظة فعلياً دون الكتابة فوق أي إعدادات سابقة.</p>
+                        <h2 class="sa-card-title">🧭 <?php echo esc_html( $t( 'دليل الإعداد خطوة بخطوة (اختياري)', 'Step-by-Step Setup Checklist (Optional)' ) ); ?></h2>
+                        <p class="sa-card-desc"><?php echo esc_html( $t( 'يتابع جاهزية كل مرحلة من البيانات المحفوظة فعلياً دون الكتابة فوق أي إعدادات سابقة.', 'Tracks live readiness from saved configuration without overwriting existing values.' ) ); ?></p>
                     </div>
-                    <button type="button" id="sa-wizard-skip-btn" class="sa-btn sa-btn--sm">تخطي وإخفاء الدليل</button>
+                    <button type="button" id="sa-wizard-skip-btn" class="sa-btn sa-btn--sm"><?php echo esc_html( $t( 'تخطي وإخفاء الدليل', 'Hide Checklist' ) ); ?></button>
                 </div>
                 <div class="sa-wizard-steps">
                     <a href="#sa-meta-credentials-card" class="sa-wizard-step <?php echo ( $pid_stat['configured'] && $tok_stat['configured'] ) ? 'is-done' : 'is-warn'; ?>">
                         <span class="sa-wizard-num">1</span>
-                        <div><strong>بيانات Meta والرقم</strong><div class="sa-help">Phone ID وAccess Token</div></div>
+                        <div><strong><?php echo esc_html( $t( 'بيانات Meta والرقم', 'Meta Credentials' ) ); ?></strong><div class="sa-help">Phone Number ID &amp; Access Token</div></div>
                     </a>
                     <a href="#sa-meta-credentials-card" class="sa-wizard-step <?php echo $sec_ready ? 'is-done' : 'is-warn'; ?>">
                         <span class="sa-wizard-num">2</span>
-                        <div><strong>توقيع الأمان (App Secret)</strong><div class="sa-help">للتحقق من رسائل Meta الواردة</div></div>
+                        <div><strong><?php echo esc_html( $t( 'توقيع الأمان (App Secret)', 'Security Signature (App Secret)' ) ); ?></strong><div class="sa-help"><?php echo esc_html( $t( 'للتحقق من رسائل Meta الواردة', 'Verifies X-Hub-Signature-256' ) ); ?></div></div>
                     </a>
                     <a href="#sa-webhook-section" class="sa-wizard-step <?php echo ( $vt_ready && is_array( $get_v ) && ! empty( $get_v['ok'] ) ) ? 'is-done' : ( $vt_ready ? '' : 'is-warn' ); ?>">
                         <span class="sa-wizard-num">3</span>
-                        <div><strong>تجهيز Webhook</strong><div class="sa-help">Callback URL وVerify Token</div></div>
+                        <div><strong><?php echo esc_html( $t( 'تجهيز Webhook', 'Configure Webhook' ) ); ?></strong><div class="sa-help">Callback URL &amp; Verify Token</div></div>
                     </a>
                     <a href="#sa-meta-test-section" class="sa-wizard-step <?php echo ( is_array( $last_meta_test ) && ! empty( $last_meta_test['ok'] ) ) ? 'is-done' : ''; ?>">
                         <span class="sa-wizard-num">4</span>
-                        <div><strong>اختبار اتصال Meta</strong><div class="sa-help">فحص قراءة آمن من Graph API</div></div>
+                        <div><strong><?php echo esc_html( $t( 'اختبار اتصال Meta', 'Test Meta Connection' ) ); ?></strong><div class="sa-help"><?php echo esc_html( $t( 'فحص قراءة آمن من Graph API', 'Read-only Graph API check' ) ); ?></div></div>
                     </a>
                     <a href="<?php echo esc_url( admin_url( 'admin.php?page=smart-advisor' ) ); ?>" class="sa-wizard-step <?php echo ( $ai_configured && $ai_tested_ok ) ? 'is-done' : ( $ai_configured ? '' : 'is-warn' ); ?>">
                         <span class="sa-wizard-num">5</span>
-                        <div><strong>مزود الذكاء الاصطناعي</strong><div class="sa-help">Gateway → Ollama → Gemini</div></div>
+                        <div><strong><?php echo esc_html( $t( 'مزود الذكاء الاصطناعي', 'AI Engine Providers' ) ); ?></strong><div class="sa-help">Gateway → Ollama → Gemini</div></div>
                     </a>
                     <a href="<?php echo esc_url( admin_url( 'admin.php?page=sa-customer-service' ) ); ?>" class="sa-wizard-step <?php echo ! empty( $cs_cfg['enabled'] ) ? 'is-done' : 'is-warn'; ?>">
                         <span class="sa-wizard-num">6</span>
-                        <div><strong>شخصية الوكيل والسياسات</strong><div class="sa-help">تجربة الرد داخل لوحة التحكم</div></div>
+                        <div><strong><?php echo esc_html( $t( 'شخصية الوكيل والسياسات', 'AI Agent Persona' ) ); ?></strong><div class="sa-help"><?php echo esc_html( $t( 'تجربة الرد داخل لوحة التحكم', 'Internal safe reply preview' ) ); ?></div></div>
                     </a>
                     <a href="<?php echo esc_url( admin_url( 'admin.php?page=sa-whatsapp&tab=outbox_agent' ) ); ?>" class="sa-wizard-step <?php echo $has_traffic ? 'is-done' : ''; ?>">
                         <span class="sa-wizard-num">7</span>
-                        <div><strong>الإرسال والاستقبال</strong><div class="sa-help">مراقبة Inbox وOutbox</div></div>
+                        <div><strong><?php echo esc_html( $t( 'الإرسال والاستقبال', 'Message Delivery' ) ); ?></strong><div class="sa-help"><?php echo esc_html( $t( 'مراقبة Inbox وOutbox', 'Monitor Inbox & Outbox logs' ) ); ?></div></div>
                     </a>
                 </div>
             </section>
@@ -1445,14 +1464,19 @@ class SA_WhatsApp_Settings {
                 <section id="sa-meta-credentials-card" class="sa-card">
                     <div class="sa-card-head">
                         <div class="sa-card-title-group">
-                            <h2 class="sa-card-title">🔐 إعدادات Meta WhatsApp Cloud API</h2>
-                            <p class="sa-card-desc">تُعطى الأولوية لثوابت <code>wp-config.php</code> عند تعريفها، وتُحفظ الأسرار في قاعدة البيانات مشفرة بـ <code>AES-256-GCM</code> (<code>autoload = false</code>) دون إرسالها للمتصفح.</p>
+                            <h2 class="sa-card-title">🔐 <?php echo esc_html( $t( 'إعدادات Meta WhatsApp Cloud API', 'Meta WhatsApp Cloud API Settings' ) ); ?></h2>
+                            <p class="sa-card-desc">
+                                <?php echo $t(
+                                    'تُعطى الأولوية لثوابت <code>wp-config.php</code> عند تعريفها، وتُحفظ الأسرار في قاعدة البيانات مشفرة بـ <code>AES-256-GCM</code> (<code>autoload = false</code>) دون إرسالها للمتصفح.',
+                                    'Constants defined in <code>wp-config.php</code> take precedence. Database secrets are encrypted with <code>AES-256-GCM</code> (<code>autoload = false</code>) and never echoed to HTML.'
+                                ); ?>
+                            </p>
                         </div>
-                        <span class="sa-badge sa-badge--neutral">المعرّف المعتمد: Phone Number ID</span>
+                        <span class="sa-badge sa-badge--neutral"><?php echo esc_html( $t( 'المعرّف المعتمد: Phone Number ID', 'Primary Identifier: Phone Number ID' ) ); ?></span>
                     </div>
 
                     <?php if ( ! $crypto_ok ) : ?>
-                        <div class="sa-alert sa-alert--warning">⚠️ امتداد AES-256-GCM غير متاح في بيئة PHP الحالية؛ لن يتم حفظ الأسرار في قاعدة البيانات ويمكنك استخدام ثوابت <code>wp-config.php</code> بدلاً منها.</div>
+                        <div class="sa-alert sa-alert--warning">⚠️ <?php echo $t( 'امتداد AES-256-GCM غير متاح في بيئة PHP الحالية؛ لن يتم حفظ الأسرار في قاعدة البيانات ويمكنك استخدام ثوابت <code>wp-config.php</code> بدلاً منها.', 'AES-256-GCM extension is unavailable in this PHP runtime; secrets cannot be stored in DB and must be set via <code>wp-config.php</code> constants.' ); ?></div>
                     <?php endif; ?>
 
                     <div class="sa-two-col">
@@ -1462,12 +1486,15 @@ class SA_WhatsApp_Settings {
                                 <?php echo $badge_html( $pid_stat ); ?>
                             </div>
                             <div class="sa-input-row">
-                                <input id="sa_meta_phone_number_id" type="text" inputmode="numeric" pattern="[0-9]{5,32}" name="<?php echo esc_attr( self::OPTION ); ?>[meta_phone_number_id]" value="<?php echo esc_attr( $pid_is_const ? '' : (string) ( $c['meta_phone_number_id'] ?? '' ) ); ?>" placeholder="<?php echo esc_attr( $pid_is_const ? 'مُعرَّف عبر wp-config.php' : 'مثال: 100200300400500' ); ?>" class="regular-text" dir="ltr" <?php disabled( $pid_is_const ); ?>>
+                                <input id="sa_meta_phone_number_id" type="text" inputmode="numeric" pattern="[0-9]{5,32}" name="<?php echo esc_attr( self::OPTION ); ?>[meta_phone_number_id]" value="<?php echo esc_attr( $pid_is_const ? '' : (string) ( $c['meta_phone_number_id'] ?? '' ) ); ?>" placeholder="<?php echo esc_attr( $pid_is_const ? $t( 'مُعرَّف عبر wp-config.php', 'Defined via wp-config.php' ) : $t( 'مثال: 100200300400500', 'e.g. 100200300400500' ) ); ?>" class="regular-text" dir="ltr" <?php disabled( $pid_is_const ); ?>>
                                 <?php if ( ! $pid_is_const && ! empty( $c['meta_phone_number_id'] ) ) : ?>
-                                    <button type="button" class="sa-btn sa-btn--sm sa-copy-btn" data-copy-target="sa_meta_phone_number_id">📋 نسخ</button>
+                                    <button type="button" class="sa-btn sa-btn--sm sa-copy-btn" data-copy-target="sa_meta_phone_number_id">📋 <?php echo esc_html( $t( 'نسخ', 'Copy' ) ); ?></button>
                                 <?php endif; ?>
                             </div>
-                            <p class="sa-help">معرّف رقم الهاتف من لوحة Meta Developers &gt; WhatsApp &gt; API Setup. <?php if ( $pid_is_const ) : ?>تُطبّق قيمة <code>SA_META_WA_PHONE_NUMBER_ID</code> تلقائياً.<?php endif; ?></p>
+                            <p class="sa-help">
+                                <?php echo esc_html( $t( 'معرّف رقم الهاتف من لوحة Meta Developers > WhatsApp > API Setup.', 'Phone Number ID from Meta Developers > WhatsApp > API Setup.' ) ); ?>
+                                <?php if ( $pid_is_const ) : ?> <?php echo $t( 'تُطبّق قيمة <code>SA_META_WA_PHONE_NUMBER_ID</code> تلقائياً.', '<code>SA_META_WA_PHONE_NUMBER_ID</code> is active.' ); ?><?php endif; ?>
+                            </p>
                         </div>
 
                         <div class="sa-field">
@@ -1476,9 +1503,9 @@ class SA_WhatsApp_Settings {
                                 <?php echo $badge_html( $ver_stat ); ?>
                             </div>
                             <div class="sa-input-row">
-                                <input id="sa_meta_graph_version" type="text" pattern="v[0-9]{1,2}\.[0-9]{1,2}" name="<?php echo esc_attr( self::OPTION ); ?>[meta_graph_version]" value="<?php echo esc_attr( $ver_is_const ? '' : (string) ( $c['meta_graph_version'] ?? self::DEFAULT_META_GRAPH_VERSION ) ); ?>" placeholder="<?php echo esc_attr( $ver_is_const ? 'مُعرَّف عبر wp-config.php' : self::DEFAULT_META_GRAPH_VERSION ); ?>" dir="ltr" style="max-width:180px;" <?php disabled( $ver_is_const ); ?>>
+                                <input id="sa_meta_graph_version" type="text" pattern="v[0-9]{1,2}\.[0-9]{1,2}" name="<?php echo esc_attr( self::OPTION ); ?>[meta_graph_version]" value="<?php echo esc_attr( $ver_is_const ? '' : (string) ( $c['meta_graph_version'] ?? self::DEFAULT_META_GRAPH_VERSION ) ); ?>" placeholder="<?php echo esc_attr( $ver_is_const ? $t( 'مُعرَّف عبر wp-config.php', 'Defined via wp-config.php' ) : self::DEFAULT_META_GRAPH_VERSION ); ?>" dir="ltr" style="max-width:180px;" <?php disabled( $ver_is_const ); ?>>
                             </div>
-                            <p class="sa-help">إصدار واجهة Graph API القياسي (مثل <code>v23.0</code> أو <code>v27.0</code>).</p>
+                            <p class="sa-help"><?php echo $t( 'إصدار واجهة Graph API القياسي (مثل <code>v23.0</code> أو <code>v27.0</code>).', 'Standard Meta Graph API version (e.g., <code>v23.0</code> or <code>v27.0</code>).' ); ?></p>
                         </div>
 
                         <div class="sa-field">
@@ -1487,34 +1514,34 @@ class SA_WhatsApp_Settings {
                                 <?php echo $badge_html( $tok_stat ); ?>
                             </div>
                             <div class="sa-input-row">
-                                <input id="sa_meta_access_token" type="password" name="<?php echo esc_attr( self::OPTION ); ?>[meta_access_token]" value="" placeholder="<?php echo esc_attr( $tok_stat['db_saved'] ? 'محفوظ — اتركه فارغاً للإبقاء عليه' : 'أدخل System User Permanent Token...' ); ?>" class="regular-text sa-meta-secret-input" dir="ltr" autocomplete="new-password" <?php disabled( $tok_is_const ); ?>>
+                                <input id="sa_meta_access_token" type="password" name="<?php echo esc_attr( self::OPTION ); ?>[meta_access_token]" value="" placeholder="<?php echo esc_attr( $tok_stat['db_saved'] ? $t( 'محفوظ — اتركه فارغاً للإبقاء عليه', 'Saved — leave blank to keep current' ) : $t( 'أدخل System User Permanent Token...', 'Enter System User Permanent Token...' ) ); ?>" class="regular-text sa-meta-secret-input" dir="ltr" autocomplete="new-password" <?php disabled( $tok_is_const ); ?>>
                             </div>
                             <div class="sa-btn-row">
                                 <?php if ( ! $tok_is_const ) : ?>
-                                    <button type="button" class="sa-btn sa-btn--sm sa-meta-toggle-secret" data-target="sa_meta_access_token">إظهار</button>
+                                    <button type="button" class="sa-btn sa-btn--sm sa-meta-toggle-secret" data-target="sa_meta_access_token"><?php echo esc_html( $t( 'إظهار', 'Show' ) ); ?></button>
                                 <?php endif; ?>
                                 <?php if ( ! $tok_is_const && $tok_stat['db_saved'] ) : ?>
-                                    <button type="button" class="sa-btn sa-btn--sm sa-meta-change-secret" data-target="sa_meta_access_token">تغيير Access Token</button>
+                                    <button type="button" class="sa-btn sa-btn--sm sa-meta-change-secret" data-target="sa_meta_access_token"><?php echo esc_html( $t( 'تغيير Access Token', 'Change Access Token' ) ); ?></button>
                                     <label class="sa-help" style="display:inline-flex;align-items:center;gap:6px;color:#b91c1c;cursor:pointer;">
                                         <input type="checkbox" name="<?php echo esc_attr( self::OPTION ); ?>[clear_meta_access_token]" value="1" class="sa-meta-clear-secret" data-target="sa_meta_access_token">
-                                        حذف Access Token المحفوظ
+                                        <?php echo esc_html( $t( 'حذف Access Token المحفوظ', 'Delete Saved Access Token' ) ); ?>
                                     </label>
                                 <?php elseif ( $tok_is_const && $tok_stat['db_saved'] ) : ?>
                                     <label class="sa-help" style="display:inline-flex;align-items:center;gap:6px;color:#b91c1c;cursor:pointer;">
                                         <input type="checkbox" name="<?php echo esc_attr( self::OPTION ); ?>[clear_meta_access_token]" value="1">
-                                        حذف النسخة الاحتياطية في قاعدة البيانات
+                                        <?php echo esc_html( $t( 'حذف النسخة الاحتياطية في قاعدة البيانات', 'Delete DB Backup Copy' ) ); ?>
                                     </label>
                                 <?php endif; ?>
                             </div>
                             <p class="sa-help">
                                 <?php if ( $tok_is_const ) : ?>
-                                    يُستخدم حالياً ثابت <code>SA_META_WA_ACCESS_TOKEN</code> من <code>wp-config.php</code>.
+                                    <?php echo $t( 'يُستخدم حالياً ثابت <code>SA_META_WA_ACCESS_TOKEN</code> من <code>wp-config.php</code>.', 'Currently managed via <code>SA_META_WA_ACCESS_TOKEN</code> in <code>wp-config.php</code>.' ); ?>
                                 <?php elseif ( ! empty( $tok_stat['decrypt_error'] ) ) : ?>
-                                    ⚠️ تعذر فك تشفير القيمة المحفوظة (ربما تغيرت مفاتيح WordPress). أدخل Token جديداً أو احذفه.
+                                    ⚠️ <?php echo esc_html( $t( 'تعذر فك تشفير القيمة المحفوظة (ربما تغيرت مفاتيح WordPress). أدخل Token جديداً أو احذفه.', 'Unable to decrypt saved Access Token (salts may have changed). Enter a new token or delete it.' ) ); ?>
                                 <?php elseif ( $tok_stat['db_saved'] ) : ?>
-                                    ✅ محفوظ ومشفّر في قاعدة البيانات (AES-256-GCM، autoload=false) ولا يُرسل للمتصفح أبداً. زر الإظهار يعرض النص الجديد الذي تكتبه فقط.
+                                    ✅ <?php echo esc_html( $t( 'محفوظ ومشفّر في قاعدة البيانات (AES-256-GCM، autoload=false) ولا يُرسل للمتصفح أبداً. زر الإظهار يعرض النص الجديد الذي تكتبه فقط.', 'Encrypted and stored in DB (AES-256-GCM, autoload=false); never sent to browser. Show only reveals newly typed input.' ) ); ?>
                                 <?php else : ?>
-                                    يُنصح باستخدام System User Permanent Token من Meta Business Manager.
+                                    <?php echo esc_html( $t( 'يُنصح باستخدام System User Permanent Token من Meta Business Manager.', 'Recommended: System User Permanent Token from Meta Business Manager.' ) ); ?>
                                 <?php endif; ?>
                             </p>
                         </div>
@@ -1525,34 +1552,34 @@ class SA_WhatsApp_Settings {
                                 <?php echo $badge_html( $sec_stat ); ?>
                             </div>
                             <div class="sa-input-row">
-                                <input id="sa_meta_app_secret" type="password" name="<?php echo esc_attr( self::OPTION ); ?>[meta_app_secret]" value="" placeholder="<?php echo esc_attr( $sec_stat['db_saved'] ? 'محفوظ — اتركه فارغاً للإبقاء عليه' : 'أدخل App Secret من إعدادات تطبيق Meta...' ); ?>" class="regular-text sa-meta-secret-input" dir="ltr" autocomplete="new-password" <?php disabled( $sec_is_const ); ?>>
+                                <input id="sa_meta_app_secret" type="password" name="<?php echo esc_attr( self::OPTION ); ?>[meta_app_secret]" value="" placeholder="<?php echo esc_attr( $sec_stat['db_saved'] ? $t( 'محفوظ — اتركه فارغاً للإبقاء عليه', 'Saved — leave blank to keep current' ) : $t( 'أدخل App Secret من إعدادات تطبيق Meta...', 'Enter App Secret from Meta App Settings...' ) ); ?>" class="regular-text sa-meta-secret-input" dir="ltr" autocomplete="new-password" <?php disabled( $sec_is_const ); ?>>
                             </div>
                             <div class="sa-btn-row">
                                 <?php if ( ! $sec_is_const ) : ?>
-                                    <button type="button" class="sa-btn sa-btn--sm sa-meta-toggle-secret" data-target="sa_meta_app_secret">إظهار</button>
+                                    <button type="button" class="sa-btn sa-btn--sm sa-meta-toggle-secret" data-target="sa_meta_app_secret"><?php echo esc_html( $t( 'إظهار', 'Show' ) ); ?></button>
                                 <?php endif; ?>
                                 <?php if ( ! $sec_is_const && $sec_stat['db_saved'] ) : ?>
-                                    <button type="button" class="sa-btn sa-btn--sm sa-meta-change-secret" data-target="sa_meta_app_secret">تغيير App Secret</button>
+                                    <button type="button" class="sa-btn sa-btn--sm sa-meta-change-secret" data-target="sa_meta_app_secret"><?php echo esc_html( $t( 'تغيير App Secret', 'Change App Secret' ) ); ?></button>
                                     <label class="sa-help" style="display:inline-flex;align-items:center;gap:6px;color:#b91c1c;cursor:pointer;">
                                         <input type="checkbox" name="<?php echo esc_attr( self::OPTION ); ?>[clear_meta_app_secret]" value="1" class="sa-meta-clear-secret" data-target="sa_meta_app_secret">
-                                        حذف App Secret المحفوظ
+                                        <?php echo esc_html( $t( 'حذف App Secret المحفوظ', 'Delete Saved App Secret' ) ); ?>
                                     </label>
                                 <?php elseif ( $sec_is_const && $sec_stat['db_saved'] ) : ?>
                                     <label class="sa-help" style="display:inline-flex;align-items:center;gap:6px;color:#b91c1c;cursor:pointer;">
                                         <input type="checkbox" name="<?php echo esc_attr( self::OPTION ); ?>[clear_meta_app_secret]" value="1">
-                                        حذف النسخة الاحتياطية في قاعدة البيانات
+                                        <?php echo esc_html( $t( 'حذف النسخة الاحتياطية في قاعدة البيانات', 'Delete DB Backup Copy' ) ); ?>
                                     </label>
                                 <?php endif; ?>
                             </div>
                             <p class="sa-help">
                                 <?php if ( $sec_is_const ) : ?>
-                                    يُستخدم حالياً ثابت <code>SA_META_WA_APP_SECRET</code> من <code>wp-config.php</code> للتحقق من توقيع Webhook.
+                                    <?php echo $t( 'يُستخدم حالياً ثابت <code>SA_META_WA_APP_SECRET</code> من <code>wp-config.php</code> للتحقق من توقيع Webhook.', 'Currently managed via <code>SA_META_WA_APP_SECRET</code> in <code>wp-config.php</code>.' ); ?>
                                 <?php elseif ( ! empty( $sec_stat['decrypt_error'] ) ) : ?>
-                                    ⚠️ تعذر فك تشفير App Secret المحفوظ. أدخل قيمة جديدة أو احذفه.
+                                    ⚠️ <?php echo esc_html( $t( 'تعذر فك تشفير App Secret المحفوظ. أدخل قيمة جديدة أو احذفه.', 'Unable to decrypt saved App Secret. Enter a new value or delete it.' ) ); ?>
                                 <?php elseif ( $sec_stat['db_saved'] ) : ?>
-                                    ✅ محفوظ ومشفّر في قاعدة البيانات (AES-256-GCM، autoload=false) ولا يُرسل للمتصفح أبداً.
+                                    ✅ <?php echo esc_html( $t( 'محفوظ ومشفّر في قاعدة البيانات (AES-256-GCM، autoload=false) ولا يُرسل للمتصفح أبداً.', 'Encrypted and stored in DB (AES-256-GCM, autoload=false); never sent to browser.' ) ); ?>
                                 <?php else : ?>
-                                    مطلوب للتحقق من ترويسة <code>X-Hub-Signature-256</code> في إشعارات Webhook الواردة.
+                                    <?php echo $t( 'مطلوب للتحقق من ترويسة <code>X-Hub-Signature-256</code> في إشعارات Webhook الواردة.', 'Required to validate <code>X-Hub-Signature-256</code> on inbound Webhook payloads.' ); ?>
                                 <?php endif; ?>
                             </p>
                         </div>
@@ -1562,13 +1589,13 @@ class SA_WhatsApp_Settings {
                     <div id="sa-meta-test-section" class="sa-test-panel <?php echo is_array( $last_meta_test ) ? ( ! empty( $last_meta_test['ok'] ) ? 'is-success' : 'is-error' ) : ''; ?>">
                         <div class="sa-btn-row" style="justify-content:space-between;">
                             <div class="sa-btn-row">
-                                <button type="button" id="sa_test_meta_btn" class="sa-btn sa-btn--primary" data-nonce="<?php echo esc_attr( wp_create_nonce( 'sa_test_meta_connection' ) ); ?>" data-ajaxurl="<?php echo esc_attr( admin_url( 'admin-ajax.php' ) ); ?>">اختبار اتصال Meta</button>
+                                <button type="button" id="sa_test_meta_btn" class="sa-btn sa-btn--primary" data-nonce="<?php echo esc_attr( wp_create_nonce( 'sa_test_meta_connection' ) ); ?>" data-ajaxurl="<?php echo esc_attr( admin_url( 'admin-ajax.php' ) ); ?>"><?php echo esc_html( $t( 'اختبار اتصال Meta', 'Test Meta Connection' ) ); ?></button>
                                 <span id="sa_test_meta_result" style="font-weight:700;font-size:13px;" aria-live="polite">
                                     <?php
                                     if ( is_array( $last_meta_test ) && ! empty( $last_meta_test['message'] ) ) {
                                         echo ( ! empty( $last_meta_test['ok'] ) ? '✅ ' : '❌ ' ) . esc_html( (string) $last_meta_test['message'] );
                                     } else {
-                                        echo 'اضغط للاختبار الفوري للقيم المحفوظة (قراءة فقط — لا يرسل رسائل عملاء).';
+                                        echo esc_html( $t( 'اضغط للاختبار الفوري للقيم المحفوظة (قراءة فقط — لا يرسل رسائل عملاء).', 'Click to test saved credentials (read-only Graph API call; sends no customer messages).' ) );
                                     }
                                     ?>
                                 </span>
@@ -1580,7 +1607,7 @@ class SA_WhatsApp_Settings {
                             <div class="sa-kv-box"><div class="sa-kv-k">Verified Name</div><div class="sa-kv-v" id="sa_meta_kv_name"><?php echo esc_html( (string) ( $last_meta_test['verified_name'] ?? '—' ) ?: '—' ); ?></div></div>
                             <div class="sa-kv-box"><div class="sa-kv-k">Display Phone Number</div><div class="sa-kv-v" id="sa_meta_kv_phone" dir="ltr"><?php echo esc_html( (string) ( $last_meta_test['display_phone_number'] ?? '—' ) ?: '—' ); ?></div></div>
                             <div class="sa-kv-box"><div class="sa-kv-k">Quality Rating</div><div class="sa-kv-v" id="sa_meta_kv_quality"><?php echo esc_html( (string) ( $last_meta_test['quality_rating'] ?? '—' ) ?: '—' ); ?></div></div>
-                            <div class="sa-kv-box"><div class="sa-kv-k">وقت الاختبار</div><div class="sa-kv-v" id="sa_meta_kv_time"><?php echo is_array( $last_meta_test ) ? esc_html( $fmt_ts( $last_meta_test['tested_at'] ?? 0 ) ) : '—'; ?></div></div>
+                            <div class="sa-kv-box"><div class="sa-kv-k"><?php echo esc_html( $t( 'وقت الاختبار', 'Tested At' ) ); ?></div><div class="sa-kv-v" id="sa_meta_kv_time"><?php echo is_array( $last_meta_test ) ? esc_html( $fmt_ts( $last_meta_test['tested_at'] ?? 0 ) ) : '—'; ?></div></div>
                         </div>
                     </div>
                 </section>
@@ -1589,23 +1616,28 @@ class SA_WhatsApp_Settings {
                 <section id="sa-webhook-section" class="sa-card">
                     <div class="sa-card-head">
                         <div class="sa-card-title-group">
-                            <h2 class="sa-card-title">🔗 إعدادات Webhook واستقبال الأحداث من Meta</h2>
-                            <p class="sa-card-desc">يتحقق Meta من Webhook بطريقتين: طلب <code>GET</code> عبر <strong>Verify Token</strong>، ثم طلبات <code>POST</code> الواردة الموقّعة عبر <strong>App Secret</strong>.</p>
+                            <h2 class="sa-card-title">🔗 <?php echo esc_html( $t( 'إعدادات Webhook واستقبال الأحداث من Meta', 'Webhook Status & Meta Event Verification' ) ); ?></h2>
+                            <p class="sa-card-desc">
+                                <?php echo $t(
+                                    'يتحقق Meta من Webhook بطريقتين: طلب <code>GET</code> عبر <strong>Verify Token</strong>، ثم طلبات <code>POST</code> الواردة الموقّعة عبر <strong>App Secret</strong>.',
+                                    'Meta verifies webhooks in two stages: <code>GET</code> challenge via <strong>Verify Token</strong>, followed by signed <code>POST</code> events via <strong>App Secret</strong>.'
+                                ); ?>
+                            </p>
                         </div>
-                        <a href="<?php echo esc_url( admin_url( 'admin.php?page=smart-advisor-diagnostics' ) ); ?>" class="sa-btn sa-btn--sm">🩺 عرض أحداث Webhook في السجل</a>
+                        <a href="<?php echo esc_url( admin_url( 'admin.php?page=smart-advisor-diagnostics' ) ); ?>" class="sa-btn sa-btn--sm">🩺 <?php echo esc_html( $t( 'عرض أحداث Webhook في السجل', 'View Webhook Diagnostics' ) ); ?></a>
                     </div>
 
                     <div class="sa-form-stack">
                         <div class="sa-field">
                             <div class="sa-field-top">
-                                <span class="sa-field-label">Callback URL (عنوان الاستدعاء الثابت)</span>
-                                <span class="sa-badge sa-badge--primary">REST Endpoint ثابت</span>
+                                <span class="sa-field-label"><?php echo esc_html( $t( 'Callback URL (عنوان الاستدعاء الثابت)', 'Callback URL (Fixed REST Endpoint)' ) ); ?></span>
+                                <span class="sa-badge sa-badge--primary"><?php echo esc_html( $t( 'REST Endpoint ثابت', 'Static REST Endpoint' ) ); ?></span>
                             </div>
                             <div class="sa-code-box">
                                 <code id="sa-meta-webhook-url"><?php echo esc_html( $webhook_url ); ?></code>
-                                <button type="button" class="sa-btn sa-btn--sm sa-copy-btn" data-copy-target="sa-meta-webhook-url">📋 نسخ الرابط</button>
+                                <button type="button" class="sa-btn sa-btn--sm sa-copy-btn" data-copy-target="sa-meta-webhook-url">📋 <?php echo esc_html( $t( 'نسخ الرابط', 'Copy URL' ) ); ?></button>
                             </div>
-                            <p class="sa-help">انسخ هذا الرابط كما هو في Meta Developers &gt; WhatsApp &gt; Configuration &gt; Webhook (وتأكد من تفعيل اشتراك <code>messages</code> و<code>smb_message_echoes</code>).</p>
+                            <p class="sa-help"><?php echo $t( 'انسخ هذا الرابط كما هو في Meta Developers &gt; WhatsApp &gt; Configuration &gt; Webhook (وتأكد من تفعيل اشتراك <code>messages</code> و<code>smb_message_echoes</code>).', 'Copy this URL into Meta Developers &gt; WhatsApp &gt; Configuration &gt; Webhook and subscribe to <code>messages</code> and <code>smb_message_echoes</code>.' ); ?></p>
                         </div>
 
                         <div class="sa-field">
@@ -1614,29 +1646,29 @@ class SA_WhatsApp_Settings {
                                 <?php echo $badge_html( $vt_stat ); ?>
                             </div>
                             <div class="sa-input-row">
-                                <input id="sa_meta_verify_token" type="password" name="<?php echo esc_attr( self::OPTION ); ?>[meta_verify_token]" value="" placeholder="<?php echo esc_attr( $vt_stat['db_saved'] ? 'محفوظ — اتركه فارغاً للإبقاء عليه' : 'أدخل نفس Verify Token المسجل في Meta...' ); ?>" class="regular-text sa-meta-secret-input" dir="ltr" autocomplete="new-password">
+                                <input id="sa_meta_verify_token" type="password" name="<?php echo esc_attr( self::OPTION ); ?>[meta_verify_token]" value="" placeholder="<?php echo esc_attr( $vt_stat['db_saved'] ? $t( 'محفوظ — اتركه فارغاً للإبقاء عليه', 'Saved — leave blank to keep current' ) : $t( 'أدخل نفس Verify Token المسجل في Meta...', 'Enter the Verify Token configured in Meta...' ) ); ?>" class="regular-text sa-meta-secret-input" dir="ltr" autocomplete="new-password">
                             </div>
                             <div class="sa-btn-row">
-                                <button type="button" class="sa-btn sa-btn--sm sa-meta-toggle-secret" data-target="sa_meta_verify_token">إظهار</button>
-                                <button type="button" class="sa-btn sa-btn--sm" id="sa-meta-generate-verify-token">🎲 توليد رمز قوي</button>
-                                <button type="button" class="sa-btn sa-btn--sm" id="sa-meta-copy-verify-token">📋 نسخ الرمز المكتوب</button>
+                                <button type="button" class="sa-btn sa-btn--sm sa-meta-toggle-secret" data-target="sa_meta_verify_token"><?php echo esc_html( $t( 'إظهار', 'Show' ) ); ?></button>
+                                <button type="button" class="sa-btn sa-btn--sm" id="sa-meta-generate-verify-token">🎲 <?php echo esc_html( $t( 'توليد رمز قوي', 'Generate Strong Token' ) ); ?></button>
+                                <button type="button" class="sa-btn sa-btn--sm" id="sa-meta-copy-verify-token">📋 <?php echo esc_html( $t( 'نسخ الرمز المكتوب', 'Copy Typed Token' ) ); ?></button>
                                 <?php if ( $vt_stat['db_saved'] ) : ?>
-                                    <button type="button" class="sa-btn sa-btn--sm sa-meta-change-secret" data-target="sa_meta_verify_token">تغيير Verify Token</button>
+                                    <button type="button" class="sa-btn sa-btn--sm sa-meta-change-secret" data-target="sa_meta_verify_token"><?php echo esc_html( $t( 'تغيير Verify Token', 'Change Verify Token' ) ); ?></button>
                                     <label class="sa-help" style="display:inline-flex;align-items:center;gap:6px;color:#b91c1c;cursor:pointer;">
                                         <input type="checkbox" name="<?php echo esc_attr( self::OPTION ); ?>[clear_meta_verify_token]" value="1" class="sa-meta-clear-secret" data-target="sa_meta_verify_token">
-                                        حذف Verify Token المحفوظ
+                                        <?php echo esc_html( $t( 'حذف Verify Token المحفوظ', 'Delete Saved Verify Token' ) ); ?>
                                     </label>
                                 <?php endif; ?>
                             </div>
                             <p class="sa-help">
                                 <?php if ( 'wp-config-fallback' === $vt_stat['source'] ) : ?>
-                                    ⚠️ الرمز الحالي يعمل مؤقتاً من <code>wp-config.php</code> لأن نقله المشفّر لم يكتمل. أدخل الرمز الحالي هنا واحفظه لإتمام النقل.
+                                    ⚠️ <?php echo $t( 'الرمز الحالي يعمل مؤقتاً من <code>wp-config.php</code> لأن نقله المشفّر لم يكتمل. أدخل الرمز الحالي هنا واحفظه لإتمام النقل.', 'Currently active via temporary <code>wp-config.php</code> fallback. Enter and save the token here to complete encrypted migration.' ); ?>
                                 <?php elseif ( ! empty( $vt_stat['decrypt_error'] ) ) : ?>
-                                    ⚠️ تعذر فك تشفير Verify Token المحفوظ. أدخل القيمة من جديد أو احذفه.
+                                    ⚠️ <?php echo esc_html( $t( 'تعذر فك تشفير Verify Token المحفوظ. أدخل القيمة من جديد أو احذفه.', 'Unable to decrypt saved Verify Token. Re-enter a new value or delete it.' ) ); ?>
                                 <?php elseif ( $vt_stat['db_saved'] ) : ?>
-                                    ✅ محفوظ ومشفّر في قاعدة البيانات (AES-256-GCM، autoload=false). لا يُرسل الرمز المحفوظ إلى المتصفح؛ اترك الحقل فارغاً للإبقاء عليه، أو ولّد رمزاً جديداً ثم انسخه قبل الحفظ.
+                                    ✅ <?php echo esc_html( $t( 'محفوظ ومشفّر في قاعدة البيانات (AES-256-GCM، autoload=false). لا يُرسل الرمز المحفوظ إلى المتصفح؛ اترك الحقل فارغاً للإبقاء عليه، أو ولّد رمزاً جديداً ثم انسخه قبل الحفظ.', 'Encrypted in DB (AES-256-GCM, autoload=false) and never sent to browser. Leave blank to keep, or generate a new token and copy it before saving.' ) ); ?>
                                 <?php else : ?>
-                                    أدخل رمز التحقق الذي ستستخدمه في Meta Developers &gt; WhatsApp &gt; Configuration، أو ولّد رمزاً قوياً من الزر أعلاه ثم احفظ الإعدادات.
+                                    <?php echo esc_html( $t( 'أدخل رمز التحقق الذي ستستخدمه في Meta Developers > WhatsApp > Configuration، أو ولّد رمزاً قوياً من الزر أعلاه ثم احفظ الإعدادات.', 'Enter the Verify Token for Meta Developers > WhatsApp > Configuration, or generate a strong token above and save settings.' ) ); ?>
                                 <?php endif; ?>
                             </p>
                         </div>
@@ -1647,63 +1679,63 @@ class SA_WhatsApp_Settings {
                 <section class="sa-card">
                     <div class="sa-card-head">
                         <div class="sa-card-title-group">
-                            <h2 class="sa-card-title">⚡ التشغيل العام وبوابة التسليم الهجين</h2>
-                            <p class="sa-card-desc">تحكم في تفعيل القناة، وضع الإرسال الآلي مقابل المسودات المجانية، وبطاقات المنتجات التفاعلية.</p>
+                            <h2 class="sa-card-title">⚡ <?php echo esc_html( $t( 'التشغيل العام وبوابة التسليم الهجين', 'Message Delivery & Hybrid Coexistence Controls' ) ); ?></h2>
+                            <p class="sa-card-desc"><?php echo esc_html( $t( 'تحكم في تفعيل القناة، وضع الإرسال الآلي مقابل المسودات المجانية، وبطاقات المنتجات التفاعلية.', 'Configure channel activation, automated Cloud API vs. draft delivery mode, and interactive product cards.' ) ); ?></p>
                         </div>
                     </div>
 
                     <div class="sa-two-col">
                         <div class="sa-field">
-                            <span class="sa-field-label">تفعيل قنوات الرد</span>
+                            <span class="sa-field-label"><?php echo esc_html( $t( 'تفعيل قنوات الرد', 'Channel Activation' ) ); ?></span>
                             <label class="sa-check-item">
                                 <input type="checkbox" name="<?php echo esc_attr( self::OPTION ); ?>[enabled]" value="1" <?php checked( $c['enabled'], 1 ); ?>>
-                                <span><strong>تفعيل نظام الواتساب بالكامل</strong><br><span class="sa-help">المفتاح العام لتشغيل استجابة الواتساب.</span></span>
+                                <span><strong><?php echo esc_html( $t( 'تفعيل نظام الواتساب بالكامل', 'Enable WhatsApp System' ) ); ?></strong><br><span class="sa-help"><?php echo esc_html( $t( 'المفتاح العام لتشغيل استجابة الواتساب.', 'Master switch for WhatsApp AI response handling.' ) ); ?></span></span>
                             </label>
                             <label class="sa-check-item">
                                 <input type="checkbox" name="<?php echo esc_attr( self::OPTION ); ?>[meta_webhook_enabled]" value="1" <?php checked( $c['meta_webhook_enabled'] ?? 1, 1 ); ?>>
-                                <span><strong>تفعيل بوابة Meta Cloud API المباشرة</strong><br><span class="sa-help">السماح بالرد عبر نقطة Webhook المباشرة (مستقل عن AutoMate).</span></span>
+                                <span><strong><?php echo esc_html( $t( 'تفعيل بوابة Meta Cloud API المباشرة', 'Enable Direct Meta Cloud API Gateway' ) ); ?></strong><br><span class="sa-help"><?php echo esc_html( $t( 'السماح بالرد عبر نقطة Webhook المباشرة (مستقل عن AutoMate).', 'Allow automated replies through the direct Meta Webhook endpoint.' ) ); ?></span></span>
                             </label>
                             <label class="sa-check-item">
                                 <input type="checkbox" name="<?php echo esc_attr( self::OPTION ); ?>[meta_send_product_cards]" value="1" <?php checked( $c['meta_send_product_cards'] ?? 1, 1 ); ?>>
-                                <span><strong>إرسال بطاقات المنتجات بالصور والأزرار</strong><br><span class="sa-help">إرسال بطاقة صورة + سعر + زر عرض المنتج عبر Cloud API عند توفر منتجات.</span></span>
+                                <span><strong><?php echo esc_html( $t( 'إرسال بطاقات المنتجات بالصور والأزرار', 'Send Rich Product Cards (Image & CTA Button)' ) ); ?></strong><br><span class="sa-help"><?php echo esc_html( $t( 'إرسال بطاقة صورة + سعر + زر عرض المنتج عبر Cloud API عند توفر منتجات.', 'Send interactive product cards with image, price, and URL CTA via Cloud API.' ) ); ?></span></span>
                             </label>
                             <label class="sa-check-item">
                                 <input type="checkbox" name="<?php echo esc_attr( self::OPTION ); ?>[agent_core_enabled]" value="1" <?php checked( $c['agent_core_enabled'] ?? 1, 1 ); ?>>
-                                <span><strong>تفعيل نواة الوكيل الهجين (Agent Core)</strong><br><span class="sa-help">توجيه النوايا المعقدة ومقارنة المنتجات مع المسار الاحتياطي المحلي.</span></span>
+                                <span><strong><?php echo esc_html( $t( 'تفعيل نواة الوكيل الهجين (Agent Core)', 'Enable Hybrid AI Agent Core' ) ); ?></strong><br><span class="sa-help"><?php echo esc_html( $t( 'توجيه النوايا المعقدة ومقارنة المنتجات مع المسار الاحتياطي المحلي.', 'Routes complex intents and product comparisons with deterministic WooCommerce tools.' ) ); ?></span></span>
                             </label>
                         </div>
 
                         <div class="sa-form-stack">
                             <div class="sa-field">
-                                <label class="sa-field-label" for="sa_wa_bot_name">اسم البوت</label>
+                                <label class="sa-field-label" for="sa_wa_bot_name"><?php echo esc_html( $t( 'اسم البوت', 'Assistant Display Name' ) ); ?></label>
                                 <input id="sa_wa_bot_name" type="text" class="regular-text" name="<?php echo esc_attr( self::OPTION ); ?>[bot_name]" value="<?php echo esc_attr( $c['bot_name'] ); ?>">
                             </div>
 
                             <div class="sa-field">
-                                <label class="sa-field-label" for="sa_wa_biz_number">رقم الواتساب لاستقبال الرسائل (بدون +)</label>
+                                <label class="sa-field-label" for="sa_wa_biz_number"><?php echo esc_html( $t( 'رقم الواتساب لاستقبال الرسائل (بدون +)', 'Business WhatsApp Number (without +)' ) ); ?></label>
                                 <input id="sa_wa_biz_number" type="tel" class="regular-text" name="<?php echo esc_attr( self::OPTION ); ?>[whatsapp_number]" value="<?php echo esc_attr( $c['whatsapp_number'] ); ?>" placeholder="967777123456" dir="ltr">
-                                <p class="sa-help">يُستخدم لحماية صدى الرقم ومنع الرد التلقائي على رسائل المتجر نفسه.</p>
+                                <p class="sa-help"><?php echo esc_html( $t( 'يُستخدم لحماية صدى الرقم ومنع الرد التلقائي على رسائل المتجر نفسه.', 'Used for echo-loop protection so the bot never replies to your own outbound business messages.' ) ); ?></p>
                             </div>
 
                             <div class="sa-field">
-                                <label class="sa-field-label" for="sa_wa_delivery_mode">وضع التسليم والرد</label>
+                                <label class="sa-field-label" for="sa_wa_delivery_mode"><?php echo esc_html( $t( 'وضع التسليم والرد', 'Message Delivery Mode' ) ); ?></label>
                                 <select id="sa_wa_delivery_mode" class="sa-select-full" name="<?php echo esc_attr( self::OPTION ); ?>[meta_delivery_mode]">
-                                    <option value="auto_api" <?php selected( $c['meta_delivery_mode'] ?? 'auto_api', 'auto_api' ); ?>>آلي فوري عبر API (مع بطاقات وصور وأزرار)</option>
-                                    <option value="draft_only" <?php selected( $c['meta_delivery_mode'] ?? 'auto_api', 'draft_only' ); ?>>مسودة مجانية فقط (تُجهز في Outbox للنسخ والرد من هاتفك)</option>
-                                    <option value="schedule_hybrid" <?php selected( $c['meta_delivery_mode'] ?? 'auto_api', 'schedule_hybrid' ); ?>>هجين مجدول (مسودة مجانية نهاراً + إرسال آلي ليلاً وخارج الدوام)</option>
+                                    <option value="auto_api" <?php selected( $c['meta_delivery_mode'] ?? 'auto_api', 'auto_api' ); ?>><?php echo esc_html( $t( 'آلي فوري عبر API (مع بطاقات وصور وأزرار)', 'Auto Instant via Cloud API (with product cards & buttons)' ) ); ?></option>
+                                    <option value="draft_only" <?php selected( $c['meta_delivery_mode'] ?? 'auto_api', 'draft_only' ); ?>><?php echo esc_html( $t( 'مسودة مجانية فقط (تُجهز في Outbox للنسخ والرد من هاتفك)', 'Draft Only (saved in Outbox for manual copy & reply)' ) ); ?></option>
+                                    <option value="schedule_hybrid" <?php selected( $c['meta_delivery_mode'] ?? 'auto_api', 'schedule_hybrid' ); ?>><?php echo esc_html( $t( 'هجين مجدول (مسودة مجانية نهاراً + إرسال آلي ليلاً وخارج الدوام)', 'Scheduled Hybrid (Drafts during business hours + Auto API after hours)' ) ); ?></option>
                                 </select>
-                                <p class="sa-help">في الوضع الهجين أو المسودة، يلتقط النظام صدى ردك من الهاتف (<code>smb_message_echoes</code>) ليغلق المسودة تلقائياً.</p>
+                                <p class="sa-help"><?php echo $t( 'في الوضع الهجين أو المسودة، يلتقط النظام صدى ردك من الهاتف (<code>smb_message_echoes</code>) ليغلق المسودة تلقائياً.', 'In Hybrid or Draft mode, business phone replies (<code>smb_message_echoes</code>) automatically close pending drafts.' ); ?></p>
                             </div>
 
                             <div class="sa-field">
-                                <span class="sa-field-label">ساعات الدوام للوضع الهجين</span>
+                                <span class="sa-field-label"><?php echo esc_html( $t( 'ساعات الدوام للوضع الهجين', 'Hybrid Mode Business Hours' ) ); ?></span>
                                 <div class="sa-input-row">
-                                    <span>من</span>
+                                    <span><?php echo esc_html( $t( 'من', 'From' ) ); ?></span>
                                     <input type="time" name="<?php echo esc_attr( self::OPTION ); ?>[hybrid_day_start]" value="<?php echo esc_attr( $c['hybrid_day_start'] ?? '09:00' ); ?>">
-                                    <span>إلى</span>
+                                    <span><?php echo esc_html( $t( 'إلى', 'To' ) ); ?></span>
                                     <input type="time" name="<?php echo esc_attr( self::OPTION ); ?>[hybrid_day_end]" value="<?php echo esc_attr( $c['hybrid_day_end'] ?? '21:00' ); ?>">
                                 </div>
-                                <p class="sa-help">بتوقيت WordPress: داخل هذه الساعات تُحفظ الردود كمسودة، وخارجها تُرسل آلياً عبر API.</p>
+                                <p class="sa-help"><?php echo esc_html( $t( 'بتوقيت WordPress: داخل هذه الساعات تُحفظ الردود كمسودة، وخارجها تُرسل آلياً عبر API.', 'WordPress timezone: replies are held as drafts inside this window and sent via Cloud API outside it.' ) ); ?></p>
                             </div>
                         </div>
                     </div>
@@ -1714,24 +1746,24 @@ class SA_WhatsApp_Settings {
                     <section class="sa-card">
                         <div class="sa-card-head">
                             <div class="sa-card-title-group">
-                                <h2 class="sa-card-title">🧩 المهارات المسموحة وتنسيق الروابط</h2>
+                                <h2 class="sa-card-title">🧩 <?php echo esc_html( $t( 'المهارات المسموحة وتنسيق الروابط', 'Allowed Skills & Link Formatting' ) ); ?></h2>
                             </div>
                         </div>
                         <div class="sa-form-stack">
                             <div class="sa-field">
-                                <span class="sa-field-label">مهارات الرد التلقائي</span>
+                                <span class="sa-field-label"><?php echo esc_html( $t( 'مهارات الرد التلقائي', 'Automated Reply Skills' ) ); ?></span>
                                 <div class="sa-check-grid">
-                                    <label class="sa-check-item"><input type="checkbox" name="<?php echo esc_attr( self::OPTION ); ?>[skills][greeting]" value="1" <?php checked( $c['skills']['greeting'], 1 ); ?>> <span>التحية والترحيب</span></label>
-                                    <label class="sa-check-item"><input type="checkbox" name="<?php echo esc_attr( self::OPTION ); ?>[skills][product_search]" value="1" <?php checked( $c['skills']['product_search'], 1 ); ?>> <span>البحث عن منتجات</span></label>
-                                    <label class="sa-check-item"><input type="checkbox" name="<?php echo esc_attr( self::OPTION ); ?>[skills][offers]" value="1" <?php checked( $c['skills']['offers'], 1 ); ?>> <span>العروض والتخفيضات</span></label>
+                                    <label class="sa-check-item"><input type="checkbox" name="<?php echo esc_attr( self::OPTION ); ?>[skills][greeting]" value="1" <?php checked( $c['skills']['greeting'], 1 ); ?>> <span><?php echo esc_html( $t( 'التحية والترحيب', 'Greeting & Welcome' ) ); ?></span></label>
+                                    <label class="sa-check-item"><input type="checkbox" name="<?php echo esc_attr( self::OPTION ); ?>[skills][product_search]" value="1" <?php checked( $c['skills']['product_search'], 1 ); ?>> <span><?php echo esc_html( $t( 'البحث عن منتجات', 'Product Search' ) ); ?></span></label>
+                                    <label class="sa-check-item"><input type="checkbox" name="<?php echo esc_attr( self::OPTION ); ?>[skills][offers]" value="1" <?php checked( $c['skills']['offers'], 1 ); ?>> <span><?php echo esc_html( $t( 'العروض والتخفيضات', 'Offers & Discounts' ) ); ?></span></label>
                                 </div>
                             </div>
                             <div class="sa-field">
-                                <label class="sa-field-label" for="sa_wa_reply_mode">طريقة إرسال الروابط النصية</label>
+                                <label class="sa-field-label" for="sa_wa_reply_mode"><?php echo esc_html( $t( 'طريقة إرسال الروابط النصية', 'Text Link Formatting' ) ); ?></label>
                                 <select id="sa_wa_reply_mode" class="sa-select-full" name="<?php echo esc_attr( self::OPTION ); ?>[reply_mode]">
-                                    <option value="text_only" <?php selected( $c['reply_mode'], 'text_only' ); ?>>نص فقط</option>
-                                    <option value="single_link" <?php selected( $c['reply_mode'], 'single_link' ); ?>>رابط واحد فقط (الأفضل للصورة)</option>
-                                    <option value="multi_link" <?php selected( $c['reply_mode'], 'multi_link' ); ?>>روابط متعددة</option>
+                                    <option value="text_only" <?php selected( $c['reply_mode'], 'text_only' ); ?>><?php echo esc_html( $t( 'نص فقط', 'Text Only' ) ); ?></option>
+                                    <option value="single_link" <?php selected( $c['reply_mode'], 'single_link' ); ?>><?php echo esc_html( $t( 'رابط واحد فقط (الأفضل للصورة)', 'Single Link (Best for Preview)' ) ); ?></option>
+                                    <option value="multi_link" <?php selected( $c['reply_mode'], 'multi_link' ); ?>><?php echo esc_html( $t( 'روابط متعددة', 'Multiple Links' ) ); ?></option>
                                 </select>
                             </div>
                         </div>
@@ -1740,22 +1772,22 @@ class SA_WhatsApp_Settings {
                     <section class="sa-card">
                         <div class="sa-card-head">
                             <div class="sa-card-title-group">
-                                <h2 class="sa-card-title">🤝 التعاون مع AutoMate AI والذاكرة</h2>
-                                <p class="sa-card-desc">الإضافة توفر بيانات WooCommerce وخلاصة الذاكرة الدائمة بموافقة العميل فقط، ولا تحفظ سجل المحادثة الحي في هذا المسار.</p>
+                                <h2 class="sa-card-title">🤝 <?php echo esc_html( $t( 'التعاون مع AutoMate AI والذاكرة', 'AutoMate AI Cooperation & Memory' ) ); ?></h2>
+                                <p class="sa-card-desc"><?php echo esc_html( $t( 'الإضافة توفر بيانات WooCommerce وخلاصة الذاكرة الدائمة بموافقة العميل فقط، ولا تحفظ سجل المحادثة الحي في هذا المسار.', 'Provides verified WooCommerce catalog data and consent-scoped memory sync to AutoMate AI without storing live chat logs here.' ) ); ?></p>
                             </div>
                         </div>
                         <div class="sa-form-stack">
                             <label class="sa-check-item">
                                 <input type="checkbox" name="<?php echo esc_attr( self::OPTION ); ?>[integration_enabled]" value="1" <?php checked( $c['integration_enabled'] ?? 1, 1 ); ?>>
-                                <span><strong>تفعيل واجهات التعاون مع AutoMate AI</strong></span>
+                                <span><strong><?php echo esc_html( $t( 'تفعيل واجهات التعاون مع AutoMate AI', 'Enable AutoMate AI Cooperation Endpoints' ) ); ?></strong></span>
                             </label>
                             <label class="sa-check-item">
                                 <input type="checkbox" name="<?php echo esc_attr( self::OPTION ); ?>[memory_sync_enabled]" value="1" <?php checked( $c['memory_sync_enabled'] ?? 1, 1 ); ?>>
-                                <span><strong>مزامنة خلاصة ذاكرة العميل (بموافقة العميل فقط)</strong></span>
+                                <span><strong><?php echo esc_html( $t( 'مزامنة خلاصة ذاكرة العميل (بموافقة العميل فقط)', 'Customer Memory Summary Sync (Consent Required)' ) ); ?></strong></span>
                             </label>
                             <label class="sa-check-item">
                                 <input type="checkbox" name="<?php echo esc_attr( self::OPTION ); ?>[knowledge_enabled]" value="1" <?php checked( $c['knowledge_enabled'] ?? 1, 1 ); ?>>
-                                <span><strong>السماح باسترجاع معرفة المتجر والمنتجات والسياسات</strong></span>
+                                <span><strong><?php echo esc_html( $t( 'السماح باسترجاع معرفة المتجر والمنتجات والسياسات', 'Allow Store Knowledge & Product Catalog Retrieval' ) ); ?></strong></span>
                             </label>
                         </div>
                     </section>
@@ -1763,51 +1795,51 @@ class SA_WhatsApp_Settings {
 
                 <!-- 7. Collapsible Advanced Technical Settings -->
                 <details class="sa-accordion">
-                    <summary>🛠️ إعدادات متقدمة (مفتاح REST API، التبريد، الاحتفاظ، وروابط التكامل)</summary>
+                    <summary>🛠️ <?php echo esc_html( $t( 'إعدادات متقدمة (مفتاح REST API، التبريد، الاحتفاظ، وروابط التكامل)', 'Advanced Technical Settings (REST API Key, Cooldown, Retention, Endpoints)' ) ); ?></summary>
                     <div class="sa-accordion-body">
                         <div class="sa-two-col">
                             <div class="sa-form-stack">
                                 <div class="sa-field">
-                                    <label class="sa-field-label" for="sa_wa_echo_cd">مهلة التوقف بعد ردك من الهاتف (دقائق)</label>
+                                    <label class="sa-field-label" for="sa_wa_echo_cd"><?php echo esc_html( $t( 'مهلة التوقف بعد ردك من الهاتف (دقائق)', 'Phone Echo Cooldown (Minutes)' ) ); ?></label>
                                     <input id="sa_wa_echo_cd" type="number" min="1" max="120" name="<?php echo esc_attr( self::OPTION ); ?>[meta_phone_echo_cooldown_min]" value="<?php echo esc_attr( $c['meta_phone_echo_cooldown_min'] ?? 15 ); ?>" style="max-width:140px;">
-                                    <p class="sa-help">عندما ترد من تطبيق واتساب للأعمال على هاتفك، تتحول ردود الوكيل لنفس العميل إلى مسودة لمدة هذه الدقائق كي لا يقاطعك.</p>
+                                    <p class="sa-help"><?php echo esc_html( $t( 'عندما ترد من تطبيق واتساب للأعمال على هاتفك، تتحول ردود الوكيل لنفس العميل إلى مسودة لمدة هذه الدقائق كي لا يقاطعك.', 'When a human agent replies from WhatsApp Business app, AI replies to that customer switch to drafts during this cooldown.' ) ); ?></p>
                                 </div>
 
                                 <div class="sa-field">
-                                    <label class="sa-field-label" for="sa_wa_retention">مدة الاحتفاظ بسجل منع التكرار Inbox/Outbox (أيام)</label>
+                                    <label class="sa-field-label" for="sa_wa_retention"><?php echo esc_html( $t( 'مدة الاحتفاظ بسجل منع التكرار Inbox/Outbox (أيام)', 'Inbox/Outbox Idempotency Retention (Days)' ) ); ?></label>
                                     <input id="sa_wa_retention" type="number" min="1" max="90" name="<?php echo esc_attr( self::OPTION ); ?>[inbox_retention_days]" value="<?php echo esc_attr( $c['inbox_retention_days'] ?? 14 ); ?>" style="max-width:140px;">
                                 </div>
 
                                 <label class="sa-check-item">
                                     <input type="checkbox" name="<?php echo esc_attr( self::OPTION ); ?>[strict_sender_phone]" value="1" <?php checked( $c['strict_sender_phone'] ?? 0, 1 ); ?>>
-                                    <span><strong>التحقق الصارم من ملكية الرقم</strong><br><span class="sa-help">منع طلبات التسجيل أو رابط الدخول إذا لم ترسل البوابة رقم المرسل الموثق.</span></span>
+                                    <span><strong><?php echo esc_html( $t( 'التحقق الصارم من ملكية الرقم', 'Strict Sender Phone Ownership Verification' ) ); ?></strong><br><span class="sa-help"><?php echo esc_html( $t( 'منع طلبات التسجيل أو رابط الدخول إذا لم ترسل البوابة رقم المرسل الموثق.', 'Block registration or magic-link requests unless verified sender phone is provided by gateway.' ) ); ?></span></span>
                                 </label>
                             </div>
 
                             <div class="sa-form-stack">
                                 <div class="sa-field">
                                     <div class="sa-field-top">
-                                        <span class="sa-field-label">مفتاح الأمان لواجهة REST الخارجية (X-SA-API-Key)</span>
+                                        <span class="sa-field-label"><?php echo esc_html( $t( 'مفتاح الأمان لواجهة REST الخارجية (X-SA-API-Key)', 'External REST API Security Key (X-SA-API-Key)' ) ); ?></span>
                                         <span class="sa-badge <?php echo $has_key ? 'sa-badge--success' : 'sa-badge--danger'; ?>">
-                                            <?php echo $has_key ? '✅ المفتاح مُعد' : '❌ لا يوجد مفتاح'; ?>
+                                            <?php echo $has_key ? esc_html( $t( '✅ المفتاح مُعد', '✅ Key Configured' ) ) : esc_html( $t( '❌ لا يوجد مفتاح', '❌ Not Configured' ) ); ?>
                                         </span>
                                     </div>
                                     <label class="sa-check-item">
                                         <input type="checkbox" name="<?php echo esc_attr( self::OPTION ); ?>[generate_new_key]" value="1">
-                                        <span>توليد مفتاح جديد عند الحفظ (يُبطل المفتاح القديم فوراً)</span>
+                                        <span><?php echo esc_html( $t( 'توليد مفتاح جديد عند الحفظ (يُبطل المفتاح القديم فوراً)', 'Generate new key on save (immediately revokes previous key)' ) ); ?></span>
                                     </label>
-                                    <p class="sa-help">يُستخدم فقط مع نقطة التكامل الخارجية <code>/whatsapp/reply</code> وتكامل AutoMate AI؛ ولا يطلبه Webhook Meta المباشر.</p>
+                                    <p class="sa-help"><?php echo $t( 'يُستخدم فقط مع نقطة التكامل الخارجية <code>/whatsapp/reply</code> وتكامل AutoMate AI؛ ولا يطلبه Webhook Meta المباشر.', 'Used only by external <code>/whatsapp/reply</code> and AutoMate AI endpoints; not required for direct Meta Webhook.' ); ?></p>
                                 </div>
 
                                 <div class="sa-field">
-                                    <span class="sa-field-label">نقاط REST المتاحة للتكامل</span>
-                                    <div class="sa-code-box"><code><?php echo esc_html( $reply_api_url ); ?></code><button type="button" class="sa-btn sa-btn--sm sa-copy-btn" data-copy-text="<?php echo esc_attr( $reply_api_url ); ?>">نسخ</button></div>
-                                    <p class="sa-help">
-                                        المعرفة: <code><?php echo esc_html( rest_url( 'smart-advisor/v1/whatsapp/assistant/knowledge' ) ); ?></code><br>
-                                        الذاكرة: <code><?php echo esc_html( rest_url( 'smart-advisor/v1/whatsapp/assistant/memory' ) ); ?></code><br>
-                                        القدرات: <code><?php echo esc_html( rest_url( 'smart-advisor/v1/whatsapp/assistant/capabilities' ) ); ?></code><br>
-                                        القواعد: <code><?php echo esc_html( rest_url( 'smart-advisor/v1/whatsapp/assistant/rules' ) ); ?></code><br>
-                                        الجودة: <code><?php echo esc_html( rest_url( 'smart-advisor/v1/whatsapp/assistant/quality-telemetry' ) ); ?></code>
+                                    <span class="sa-field-label"><?php echo esc_html( $t( 'نقاط REST المتاحة للتكامل', 'Integration REST API Endpoints' ) ); ?></span>
+                                    <div class="sa-code-box"><code><?php echo esc_html( $reply_api_url ); ?></code><button type="button" class="sa-btn sa-btn--sm sa-copy-btn" data-copy-text="<?php echo esc_attr( $reply_api_url ); ?>"><?php echo esc_html( $t( 'نسخ', 'Copy' ) ); ?></button></div>
+                                    <p class="sa-help" dir="ltr" style="text-align:inherit;">
+                                        Knowledge: <code><?php echo esc_html( rest_url( 'smart-advisor/v1/whatsapp/assistant/knowledge' ) ); ?></code><br>
+                                        Memory: <code><?php echo esc_html( rest_url( 'smart-advisor/v1/whatsapp/assistant/memory' ) ); ?></code><br>
+                                        Capabilities: <code><?php echo esc_html( rest_url( 'smart-advisor/v1/whatsapp/assistant/capabilities' ) ); ?></code><br>
+                                        Rules: <code><?php echo esc_html( rest_url( 'smart-advisor/v1/whatsapp/assistant/rules' ) ); ?></code><br>
+                                        Telemetry: <code><?php echo esc_html( rest_url( 'smart-advisor/v1/whatsapp/assistant/quality-telemetry' ) ); ?></code>
                                     </p>
                                 </div>
                             </div>
@@ -1816,8 +1848,8 @@ class SA_WhatsApp_Settings {
                 </details>
 
                 <div class="sa-save-bar">
-                    <span class="sa-help">سيتم التحقق التلقائي من حفظ الإعدادات في قاعدة البيانات عند الإرسال.</span>
-                    <?php submit_button( '💾 حفظ إعدادات الواتساب' ); ?>
+                    <span class="sa-help"><?php echo esc_html( $t( 'سيتم التحقق التلقائي من حفظ الإعدادات في قاعدة البيانات عند الإرسال.', 'All saved settings are verified against database persistence on submit.' ) ); ?></span>
+                    <?php submit_button( $t( '💾 حفظ إعدادات الواتساب', '💾 Save WhatsApp Settings' ) ); ?>
                 </div>
             </form>
             <?php endif; ?>
@@ -1826,8 +1858,9 @@ class SA_WhatsApp_Settings {
     }
 
     private static function render_automate_dashboard( $notice = null ) {
+        $t = [ __CLASS__, 't' ];
         if ( ! class_exists( 'SA_AutoMate_Integration' ) ) {
-            echo '<div class="sa-alert sa-alert--danger">تعذر تحميل بيانات تكامل AutoMate AI.</div>';
+            echo '<div class="sa-alert sa-alert--danger">' . esc_html( $t( 'تعذر تحميل بيانات تكامل AutoMate AI.', 'Unable to load AutoMate AI integration data.' ) ) . '</div>';
             return;
         }
         $telemetry   = SA_AutoMate_Integration::get_telemetry_state_for_admin();
@@ -1835,7 +1868,7 @@ class SA_WhatsApp_Settings {
         $rules       = $rules_state['rules'];
         $form_action = admin_url( 'admin.php?page=sa-whatsapp&tab=automate_dashboard' );
         $updated_ts  = (int) ( $telemetry['updated_at'] ?? 0 );
-        $updated_str = $updated_ts > 0 ? date_i18n( 'Y-m-d H:i', (int) floor( $updated_ts / 1000 ) ) : 'لم تتم المزامنة بعد';
+        $updated_str = $updated_ts > 0 ? date_i18n( 'Y-m-d H:i', (int) floor( $updated_ts / 1000 ) ) : $t( 'لم تتم المزامنة بعد', 'Not synced yet' );
         ?>
         <?php if ( is_array( $notice ) && ! empty( $notice['message'] ) ) : ?>
             <div class="sa-alert <?php echo ! empty( $notice['ok'] ) ? 'sa-alert--success' : 'sa-alert--danger'; ?>">
@@ -1846,35 +1879,35 @@ class SA_WhatsApp_Settings {
         <section class="sa-card">
             <div class="sa-card-head">
                 <div class="sa-card-title-group">
-                    <h2 class="sa-card-title">🛡️ مؤشرات الجودة ومنع التكرار المرسلة من AutoMate AI</h2>
+                    <h2 class="sa-card-title">🛡️ <?php echo esc_html( $t( 'مؤشرات الجودة ومنع التكرار المرسلة من AutoMate AI', 'AutoMate AI Quality & Anti-Duplicate Telemetry' ) ); ?></h2>
                     <p class="sa-card-desc">
-                        آخر تحديث: <strong><?php echo esc_html( $updated_str ); ?></strong>
+                        <?php echo esc_html( $t( 'آخر تحديث:', 'Last updated:' ) ); ?> <strong><?php echo esc_html( $updated_str ); ?></strong>
                         <?php if ( ! empty( $telemetry['app_version'] ) ) : ?>
-                            | إصدار التطبيق: <code><?php echo esc_html( $telemetry['app_version'] ); ?></code>
+                            | <?php echo esc_html( $t( 'إصدار التطبيق:', 'App version:' ) ); ?> <code><?php echo esc_html( $telemetry['app_version'] ); ?></code>
                         <?php endif; ?>
                     </p>
                 </div>
                 <form method="post" action="<?php echo esc_url( $form_action ); ?>">
                     <?php wp_nonce_field( 'sa_automate_admin_action', 'sa_automate_nonce' ); ?>
                     <input type="hidden" name="sa_automate_action" value="reset_telemetry">
-                    <button type="submit" class="sa-btn sa-btn--sm sa-btn--danger-outline" onclick="return confirm('هل تريد تصفير عدادات الجودة؟');">إعادة ضبط المؤشرات</button>
+                    <button type="submit" class="sa-btn sa-btn--sm sa-btn--danger-outline" onclick="return confirm('<?php echo esc_attr( $t( 'هل تريد تصفير عدادات الجودة؟', 'Reset quality telemetry counters?' ) ); ?>');"><?php echo esc_html( $t( 'إعادة ضبط المؤشرات', 'Reset Counters' ) ); ?></button>
                 </form>
             </div>
             <div class="sa-status-grid">
-                <div class="sa-stat-tile is-neutral"><span class="sa-stat-label">إجمالي الرسائل</span><span class="sa-stat-val sa-stat-val--lg"><?php echo esc_html( (string) $telemetry['total_messages'] ); ?></span></div>
-                <div class="sa-stat-tile is-primary"><span class="sa-stat-label">الردود الناجحة</span><span class="sa-stat-val sa-stat-val--lg"><?php echo esc_html( (string) $telemetry['total_replies'] ); ?></span></div>
-                <div class="sa-stat-tile is-primary"><span class="sa-stat-label">متوسط جودة الرد</span><span class="sa-stat-val sa-stat-val--lg"><?php echo esc_html( (string) $telemetry['avg_quality_score'] ); ?>%</span></div>
-                <div class="sa-stat-tile is-success"><span class="sa-stat-label">منع التكرار / التبريد</span><span class="sa-stat-val sa-stat-val--lg"><?php echo esc_html( (string) $telemetry['duplicates_prevented'] ); ?></span></div>
-                <div class="sa-stat-tile is-danger"><span class="sa-stat-label">كتم غير المفهوم</span><span class="sa-stat-val sa-stat-val--lg"><?php echo esc_html( (string) $telemetry['ununderstood_suppressed'] ); ?></span></div>
-                <div class="sa-stat-tile is-success"><span class="sa-stat-label">ردود بيانات المتجر الموثقة</span><span class="sa-stat-val sa-stat-val--lg"><?php echo esc_html( (string) $telemetry['verified_store_replies'] ); ?></span></div>
+                <div class="sa-stat-tile is-neutral"><span class="sa-stat-label"><?php echo esc_html( $t( 'إجمالي الرسائل', 'Total Messages' ) ); ?></span><span class="sa-stat-val sa-stat-val--lg"><?php echo esc_html( (string) $telemetry['total_messages'] ); ?></span></div>
+                <div class="sa-stat-tile is-primary"><span class="sa-stat-label"><?php echo esc_html( $t( 'الردود الناجحة', 'Successful Replies' ) ); ?></span><span class="sa-stat-val sa-stat-val--lg"><?php echo esc_html( (string) $telemetry['total_replies'] ); ?></span></div>
+                <div class="sa-stat-tile is-primary"><span class="sa-stat-label"><?php echo esc_html( $t( 'متوسط جودة الرد', 'Average Quality Score' ) ); ?></span><span class="sa-stat-val sa-stat-val--lg"><?php echo esc_html( (string) $telemetry['avg_quality_score'] ); ?>%</span></div>
+                <div class="sa-stat-tile is-success"><span class="sa-stat-label"><?php echo esc_html( $t( 'منع التكرار / التبريد', 'Duplicates Prevented / Cooldown' ) ); ?></span><span class="sa-stat-val sa-stat-val--lg"><?php echo esc_html( (string) $telemetry['duplicates_prevented'] ); ?></span></div>
+                <div class="sa-stat-tile is-danger"><span class="sa-stat-label"><?php echo esc_html( $t( 'كتم غير المفهوم', 'Unclear Messages Suppressed' ) ); ?></span><span class="sa-stat-val sa-stat-val--lg"><?php echo esc_html( (string) $telemetry['ununderstood_suppressed'] ); ?></span></div>
+                <div class="sa-stat-tile is-success"><span class="sa-stat-label"><?php echo esc_html( $t( 'ردود بيانات المتجر الموثقة', 'Verified Store Replies' ) ); ?></span><span class="sa-stat-val sa-stat-val--lg"><?php echo esc_html( (string) $telemetry['verified_store_replies'] ); ?></span></div>
             </div>
         </section>
 
         <section class="sa-card">
             <div class="sa-card-head">
                 <div class="sa-card-title-group">
-                    <h2 class="sa-card-title">➕ إضافة أو تحديث قاعدة رد تلقائي</h2>
-                    <p class="sa-card-desc">النسخة الحالية على الخادم: <strong>#<?php echo esc_html( (string) $rules_state['revision'] ); ?></strong> | العدد: <strong><?php echo esc_html( (string) count( $rules ) ); ?></strong> قاعدة.</p>
+                    <h2 class="sa-card-title">➕ <?php echo esc_html( $t( 'إضافة أو تحديث قاعدة رد تلقائي', 'Add or Update Auto-Reply Rule' ) ); ?></h2>
+                    <p class="sa-card-desc"><?php echo esc_html( $t( 'النسخة الحالية على الخادم:', 'Server Revision:' ) ); ?> <strong>#<?php echo esc_html( (string) $rules_state['revision'] ); ?></strong> | <?php echo esc_html( $t( 'العدد:', 'Total:' ) ); ?> <strong><?php echo esc_html( (string) count( $rules ) ); ?></strong></p>
                 </div>
             </div>
             <form method="post" action="<?php echo esc_url( $form_action ); ?>" class="sa-form-stack">
@@ -1882,56 +1915,56 @@ class SA_WhatsApp_Settings {
                 <input type="hidden" name="sa_automate_action" value="upsert_rule">
                 <div class="sa-two-col">
                     <div class="sa-field">
-                        <label class="sa-field-label" for="sa_rule_keyword">الكلمة المفتاحية</label>
-                        <input id="sa_rule_keyword" type="text" name="rule_keyword" class="regular-text" required placeholder="مثال: الشحن أو الأسعار">
+                        <label class="sa-field-label" for="sa_rule_keyword"><?php echo esc_html( $t( 'الكلمة المفتاحية', 'Keyword' ) ); ?></label>
+                        <input id="sa_rule_keyword" type="text" name="rule_keyword" class="regular-text" required placeholder="<?php echo esc_attr( $t( 'مثال: الشحن أو الأسعار', 'e.g. shipping or pricing' ) ); ?>">
                     </div>
                     <div class="sa-field">
-                        <label class="sa-field-label" for="sa_rule_match_type">نوع المطابقة</label>
+                        <label class="sa-field-label" for="sa_rule_match_type"><?php echo esc_html( $t( 'نوع المطابقة', 'Match Type' ) ); ?></label>
                         <select id="sa_rule_match_type" class="sa-select-full" name="rule_match_type">
-                            <option value="CONTAINS">يحتوي (CONTAINS)</option>
-                            <option value="EXACT">مطابق تماماً (EXACT)</option>
-                            <option value="STARTS_WITH">يبدأ بـ (STARTS_WITH)</option>
-                            <option value="REGEX">تعبير نمطي (REGEX)</option>
+                            <option value="CONTAINS"><?php echo esc_html( $t( 'يحتوي (CONTAINS)', 'Contains (CONTAINS)' ) ); ?></option>
+                            <option value="EXACT"><?php echo esc_html( $t( 'مطابق تماماً (EXACT)', 'Exact Match (EXACT)' ) ); ?></option>
+                            <option value="STARTS_WITH"><?php echo esc_html( $t( 'يبدأ بـ (STARTS_WITH)', 'Starts With (STARTS_WITH)' ) ); ?></option>
+                            <option value="REGEX"><?php echo esc_html( $t( 'تعبير نمطي (REGEX)', 'Regex (REGEX)' ) ); ?></option>
                         </select>
                     </div>
                 </div>
                 <div class="sa-field">
-                    <label class="sa-field-label" for="sa_rule_reply_text">نص الرد</label>
-                    <textarea id="sa_rule_reply_text" name="rule_reply_text" rows="3" class="large-text" required placeholder="اكتب نص الرد التلقائي المناسب للعملاء..."></textarea>
+                    <label class="sa-field-label" for="sa_rule_reply_text"><?php echo esc_html( $t( 'نص الرد', 'Reply Text' ) ); ?></label>
+                    <textarea id="sa_rule_reply_text" name="rule_reply_text" rows="3" class="large-text" required placeholder="<?php echo esc_attr( $t( 'اكتب نص الرد التلقائي المناسب للعملاء...', 'Enter customer auto-reply message...' ) ); ?>"></textarea>
                 </div>
                 <div class="sa-two-col">
                     <div class="sa-field">
-                        <label class="sa-field-label" for="sa_rule_priority">الأولوية</label>
+                        <label class="sa-field-label" for="sa_rule_priority"><?php echo esc_html( $t( 'الأولوية', 'Priority' ) ); ?></label>
                         <input id="sa_rule_priority" type="number" name="rule_priority" value="0" min="-1000" max="10000" style="max-width:140px;">
                     </div>
                     <div class="sa-field" style="justify-content:center;">
-                        <label class="sa-check-item"><input type="checkbox" name="rule_is_enabled" value="1" checked> <span>مفعّلة للمزامنة</span></label>
+                        <label class="sa-check-item"><input type="checkbox" name="rule_is_enabled" value="1" checked> <span><?php echo esc_html( $t( 'مفعّلة للمزامنة', 'Enabled for Sync' ) ); ?></span></label>
                     </div>
                 </div>
                 <div class="sa-save-bar">
                     <span></span>
-                    <?php submit_button( 'حفظ القاعدة ومزامنة النسخة' ); ?>
+                    <?php submit_button( $t( 'حفظ القاعدة ومزامنة النسخة', 'Save Rule & Sync Revision' ) ); ?>
                 </div>
             </form>
         </section>
 
         <section class="sa-card">
             <div class="sa-card-head">
-                <h2 class="sa-card-title">📋 القواعد المزامَنة الحالية (<?php echo esc_html( (string) count( $rules ) ); ?>)</h2>
+                <h2 class="sa-card-title">📋 <?php echo esc_html( $t( 'القواعد المزامَنة الحالية', 'Synced Auto-Reply Rules' ) ); ?> (<?php echo esc_html( (string) count( $rules ) ); ?>)</h2>
             </div>
             <?php if ( empty( $rules ) ) : ?>
-                <p class="sa-help">لا توجد قواعد مزامَنة حالياً. أضف قاعدة أعلاه أو قم بدفع القواعد من تطبيق AutoMate AI.</p>
+                <p class="sa-help"><?php echo esc_html( $t( 'لا توجد قواعد مزامَنة حالياً. أضف قاعدة أعلاه أو قم بدفع القواعد من تطبيق AutoMate AI.', 'No synced rules found. Add a rule above or push rules from AutoMate AI.' ) ); ?></p>
             <?php else : ?>
                 <div class="sa-table-wrap">
                     <table class="sa-table sa-responsive-table">
                         <thead>
                             <tr>
-                                <th>الكلمة المفتاحية</th>
-                                <th>المطابقة</th>
-                                <th>نص الرد</th>
-                                <th>الأولوية</th>
-                                <th>الحالة</th>
-                                <th>إجراءات</th>
+                                <th><?php echo esc_html( $t( 'الكلمة المفتاحية', 'Keyword' ) ); ?></th>
+                                <th><?php echo esc_html( $t( 'المطابقة', 'Match Type' ) ); ?></th>
+                                <th><?php echo esc_html( $t( 'نص الرد', 'Reply Text' ) ); ?></th>
+                                <th><?php echo esc_html( $t( 'الأولوية', 'Priority' ) ); ?></th>
+                                <th><?php echo esc_html( $t( 'الحالة', 'Status' ) ); ?></th>
+                                <th><?php echo esc_html( $t( 'إجراءات', 'Actions' ) ); ?></th>
                             </tr>
                         </thead>
                         <tbody>
@@ -1940,29 +1973,29 @@ class SA_WhatsApp_Settings {
                                 $is_enabled = ! empty( $rule['is_enabled'] );
                                 ?>
                                 <tr>
-                                    <td data-label="الكلمة المفتاحية"><strong><?php echo esc_html( (string) ( $rule['keyword'] ?? '' ) ); ?></strong></td>
-                                    <td data-label="المطابقة"><code><?php echo esc_html( (string) ( $rule['match_type'] ?? 'CONTAINS' ) ); ?></code></td>
-                                    <td data-label="نص الرد" style="white-space:pre-wrap;"><?php echo esc_html( (string) ( $rule['reply_text'] ?? '' ) ); ?></td>
-                                    <td data-label="الأولوية"><?php echo esc_html( (string) ( $rule['priority'] ?? 0 ) ); ?></td>
-                                    <td data-label="الحالة">
+                                    <td data-label="<?php echo esc_attr( $t( 'الكلمة المفتاحية', 'Keyword' ) ); ?>"><strong><?php echo esc_html( (string) ( $rule['keyword'] ?? '' ) ); ?></strong></td>
+                                    <td data-label="<?php echo esc_attr( $t( 'المطابقة', 'Match Type' ) ); ?>"><code><?php echo esc_html( (string) ( $rule['match_type'] ?? 'CONTAINS' ) ); ?></code></td>
+                                    <td data-label="<?php echo esc_attr( $t( 'نص الرد', 'Reply Text' ) ); ?>" style="white-space:pre-wrap;"><?php echo esc_html( (string) ( $rule['reply_text'] ?? '' ) ); ?></td>
+                                    <td data-label="<?php echo esc_attr( $t( 'الأولوية', 'Priority' ) ); ?>"><?php echo esc_html( (string) ( $rule['priority'] ?? 0 ) ); ?></td>
+                                    <td data-label="<?php echo esc_attr( $t( 'الحالة', 'Status' ) ); ?>">
                                         <span class="sa-badge <?php echo $is_enabled ? 'sa-badge--success' : 'sa-badge--neutral'; ?>">
-                                            <?php echo $is_enabled ? '✅ مفعّلة' : '⏸️ معطّلة'; ?>
+                                            <?php echo $is_enabled ? esc_html( $t( '✅ مفعّلة', '✅ Enabled' ) ) : esc_html( $t( '⏸️ معطّلة', '⏸️ Disabled' ) ); ?>
                                         </span>
                                     </td>
-                                    <td data-label="إجراءات">
+                                    <td data-label="<?php echo esc_attr( $t( 'إجراءات', 'Actions' ) ); ?>">
                                         <div class="sa-btn-row">
                                             <form method="post" action="<?php echo esc_url( $form_action ); ?>">
                                                 <?php wp_nonce_field( 'sa_automate_admin_action', 'sa_automate_nonce' ); ?>
                                                 <input type="hidden" name="sa_automate_action" value="toggle_rule">
                                                 <input type="hidden" name="rule_id" value="<?php echo esc_attr( $rid ); ?>">
                                                 <input type="hidden" name="target_enabled" value="<?php echo $is_enabled ? '0' : '1'; ?>">
-                                                <button type="submit" class="sa-btn sa-btn--sm"><?php echo $is_enabled ? 'تعطيل' : 'تفعيل'; ?></button>
+                                                <button type="submit" class="sa-btn sa-btn--sm"><?php echo $is_enabled ? esc_html( $t( 'تعطيل', 'Disable' ) ) : esc_html( $t( 'تفعيل', 'Enable' ) ); ?></button>
                                             </form>
                                             <form method="post" action="<?php echo esc_url( $form_action ); ?>">
                                                 <?php wp_nonce_field( 'sa_automate_admin_action', 'sa_automate_nonce' ); ?>
                                                 <input type="hidden" name="sa_automate_action" value="delete_rule">
                                                 <input type="hidden" name="rule_id" value="<?php echo esc_attr( $rid ); ?>">
-                                                <button type="submit" class="sa-btn sa-btn--sm sa-btn--danger-outline" onclick="return confirm('حذف هذه القاعدة؟');">حذف</button>
+                                                <button type="submit" class="sa-btn sa-btn--sm sa-btn--danger-outline" onclick="return confirm('<?php echo esc_attr( $t( 'حذف هذه القاعدة؟', 'Delete this rule?' ) ); ?>');"><?php echo esc_html( $t( 'حذف', 'Delete' ) ); ?></button>
                                             </form>
                                         </div>
                                     </td>

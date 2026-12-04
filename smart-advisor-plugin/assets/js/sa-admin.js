@@ -1,17 +1,22 @@
 /**
- * Smart Advisor Admin UI Interactions (v7.0.1)
+ * Smart Advisor Admin UI Interactions (v7.0.1 - Bilingual AR/EN)
  * Security rule: Never reads or caches stored server secrets; toggle/copy on secret inputs
  * operates strictly on newly typed unsaved administrator input or public non-secret URLs.
  */
 (function () {
     'use strict';
 
+    var I18N = window.SA_ADMIN_I18N || {};
+    function tr(key, fallback) {
+        return (I18N && typeof I18N[key] === 'string' && I18N[key].length > 0) ? I18N[key] : fallback;
+    }
+
     function copyText(text, triggerBtn) {
         if (!text) return;
         var orig = triggerBtn ? triggerBtn.textContent : '';
         var markDone = function () {
             if (!triggerBtn) return;
-            triggerBtn.textContent = '✅ تم النسخ';
+            triggerBtn.textContent = tr('copied', '✅ تم النسخ');
             setTimeout(function () {
                 triggerBtn.textContent = orig;
             }, 1600);
@@ -79,7 +84,7 @@
         if (!input) return;
         var reveal = input.type === 'password';
         input.type = reveal ? 'text' : 'password';
-        btn.textContent = reveal ? 'إخفاء' : 'إظهار';
+        btn.textContent = reveal ? tr('hide', 'إخفاء') : tr('show', 'إظهار');
         btn.setAttribute('aria-pressed', reveal ? 'true' : 'false');
     });
 
@@ -90,7 +95,7 @@
         var verifyInput = document.getElementById('sa_meta_verify_token');
         if (!verifyInput) return;
         if (!window.crypto || !window.crypto.getRandomValues) {
-            window.alert('المتصفح لا يدعم التوليد العشوائي الآمن.');
+            window.alert(tr('crypto_unsupported', 'المتصفح لا يدعم التوليد العشوائي الآمن.'));
             return;
         }
         var bytes = new Uint8Array(32);
@@ -110,7 +115,7 @@
         var verifyInput = document.getElementById('sa_meta_verify_token');
         if (!verifyInput) return;
         if (!verifyInput.value) {
-            window.alert('أدخل أو ولّد الرمز أولاً. الرمز المحفوظ لا يُعرض تلقائياً.');
+            window.alert(tr('verify_enter_first', 'أدخل أو ولّد الرمز أولاً. الرمز المحفوظ لا يُعرض تلقائياً.'));
             return;
         }
         copyText(verifyInput.value, copyVerify);
@@ -125,7 +130,7 @@
         if (!inp) return;
         var clr = document.querySelector('.sa-meta-clear-secret[data-target="' + targetId + '"]');
         if (clr) clr.checked = false;
-        inp.placeholder = 'أدخل القيمة الجديدة ثم اضغط حفظ الإعدادات...';
+        inp.placeholder = tr('secret_placeholder', 'أدخل القيمة الجديدة ثم اضغط حفظ الإعدادات...');
         inp.focus();
     });
 
@@ -142,7 +147,7 @@
     // 6. Interactive Meta Connection Test (with double-click lock & structured card)
     var metaBtn = document.getElementById('sa_test_meta_btn');
     var metaRes = document.getElementById('sa_test_meta_result');
-    var metaPanel = document.getElementById('sa_test_meta_panel');
+    var metaPanel = document.getElementById('sa_test_meta_panel') || document.getElementById('sa-meta-test-section');
     if (metaBtn && metaRes) {
         metaBtn.addEventListener('click', async function () {
             if (metaBtn.disabled) return;
@@ -155,7 +160,7 @@
                 metaPanel.classList.remove('is-success', 'is-error');
                 metaPanel.classList.add('is-loading');
             }
-            metaRes.textContent = '⏳ جارٍ اختبار الاتصال بـ Meta Graph API (قراءة فقط)...';
+            metaRes.textContent = tr('meta_testing', '⏳ جارٍ اختبار الاتصال بـ Meta Graph API (قراءة فقط)...');
 
             try {
                 var res = await fetch(endpoint, {
@@ -171,13 +176,13 @@
                         metaPanel.classList.remove('is-loading', 'is-error');
                         metaPanel.classList.add('is-success');
                     }
-                    metaRes.textContent = '✅ ' + (d.message || 'تم الاتصال بنجاح');
+                    metaRes.textContent = '✅ ' + (d.message || tr('meta_ok_fallback', 'تم الاتصال بنجاح'));
                 } else {
                     if (metaPanel) {
                         metaPanel.classList.remove('is-loading', 'is-success');
                         metaPanel.classList.add('is-error');
                     }
-                    metaRes.textContent = '❌ ' + (d.message || 'فشل الاتصال');
+                    metaRes.textContent = '❌ ' + (d.message || tr('meta_err_fallback', 'فشل الاتصال'));
                 }
 
                 // Update structured telemetry boxes safely via textContent
@@ -190,13 +195,13 @@
                 setTxt('sa_meta_kv_name', d.verified_name || '—');
                 setTxt('sa_meta_kv_phone', d.display_phone_number || '—');
                 setTxt('sa_meta_kv_quality', d.quality_rating || '—');
-                setTxt('sa_meta_kv_time', new Date().toLocaleTimeString('ar-EG'));
+                setTxt('sa_meta_kv_time', new Date().toLocaleTimeString(tr('locale', 'ar-EG')));
             } catch (err) {
                 if (metaPanel) {
                     metaPanel.classList.remove('is-loading', 'is-success');
                     metaPanel.classList.add('is-error');
                 }
-                metaRes.textContent = '❌ ' + (err && err.message ? err.message : 'تعذر الاتصال بالخادم');
+                metaRes.textContent = '❌ ' + (err && err.message ? err.message : tr('server_err', 'تعذر الاتصال بالخادم'));
             } finally {
                 metaBtn.disabled = false;
             }
@@ -214,7 +219,7 @@
         if (!result || !endpoint) return;
 
         btn.disabled = true;
-        result.textContent = '⏳ جارٍ الاختبار...';
+        result.textContent = tr('ai_testing', '⏳ جارٍ الاختبار...');
         result.className = 'sa-test-result sa-badge sa-badge--primary';
 
         try {
@@ -225,14 +230,14 @@
             });
             var data = await res.json();
             if (data && data.success) {
-                result.textContent = '✅ ' + (data.data && data.data.message ? data.data.message : 'يعمل');
+                result.textContent = '✅ ' + (data.data && data.data.message ? data.data.message : tr('ai_ok_fallback', 'يعمل'));
                 result.className = 'sa-test-result sa-badge sa-badge--success';
             } else {
-                result.textContent = '❌ ' + (data && data.data && data.data.message ? data.data.message : 'خطأ');
+                result.textContent = '❌ ' + (data && data.data && data.data.message ? data.data.message : tr('ai_err_fallback', 'خطأ'));
                 result.className = 'sa-test-result sa-badge sa-badge--danger';
             }
         } catch (err) {
-            result.textContent = '❌ ' + (err && err.message ? err.message : 'خطأ شبكة');
+            result.textContent = '❌ ' + (err && err.message ? err.message : tr('network_err', 'خطأ شبكة'));
             result.className = 'sa-test-result sa-badge sa-badge--danger';
         } finally {
             btn.disabled = false;
@@ -270,7 +275,7 @@
             var out = document.getElementById('sa-cs-test-output');
             var q = inp ? inp.value.trim() : '';
             if (!q) {
-                if (status) status.textContent = 'اكتب سؤالاً للاختبار أولاً.';
+                if (status) status.textContent = tr('cs_empty_q', 'اكتب سؤالاً للاختبار أولاً.');
                 return;
             }
             var nonce = csTestBtn.getAttribute('data-nonce') || '';
@@ -278,7 +283,7 @@
             if (!endpoint) return;
 
             csTestBtn.disabled = true;
-            if (status) status.textContent = '⏳ جارٍ الاختبار الداخلي الآمن...';
+            if (status) status.textContent = tr('cs_testing', '⏳ جارٍ الاختبار الداخلي الآمن...');
             if (out) out.style.display = 'none';
 
             try {
@@ -289,17 +294,17 @@
                 });
                 var d = await r.json();
                 if (!d || !d.success) {
-                    throw new Error(d && d.data && d.data.message ? d.data.message : 'تعذر الاختبار');
+                    throw new Error(d && d.data && d.data.message ? d.data.message : tr('cs_test_failed', 'تعذر الاختبار'));
                 }
                 if (out) {
                     out.textContent = d.data.reply || '';
                     out.style.display = 'block';
                 }
                 if (status) {
-                    status.textContent = '✅ اكتمل الاختبار (المسار: ' + (d.data.path || 'customer_service') + ').';
+                    status.textContent = tr('cs_done_prefix', '✅ اكتمل الاختبار (المسار: ') + (d.data.path || 'customer_service') + tr('cs_done_suffix', ').');
                 }
             } catch (err) {
-                if (status) status.textContent = '❌ ' + (err && err.message ? err.message : 'تعذر الاختبار');
+                if (status) status.textContent = '❌ ' + (err && err.message ? err.message : tr('cs_test_failed', 'تعذر الاختبار'));
             } finally {
                 csTestBtn.disabled = false;
             }
@@ -324,7 +329,7 @@
                 var el = document.getElementById(id);
                 if (el) el.textContent = (val !== undefined && val !== null && val !== '') ? String(val) : '—';
             };
-            setField('sa-md-title', info.title || 'تفاصيل الرسالة');
+            setField('sa-md-title', info.title || tr('modal_default_title', 'تفاصيل الرسالة'));
             setField('sa-md-id', info.id);
             setField('sa-md-direction', info.direction);
             setField('sa-md-status', info.status);

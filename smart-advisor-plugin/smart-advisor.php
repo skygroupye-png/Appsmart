@@ -20,6 +20,7 @@ if ( ! defined( 'MBA_SANDBOX_PATH' ) ) define( 'MBA_SANDBOX_PATH', plugin_dir_pa
 if ( ! defined( 'MBA_SANDBOX_URL' ) ) define( 'MBA_SANDBOX_URL', plugin_dir_url( __FILE__ ) );
 
 $mba_files = [
+    'core/class-admin-i18n.php',
     'core/class-settings.php',
     'core/class-project-type-settings.php',
     'core/class-customer-service-settings.php',
@@ -118,6 +119,7 @@ add_action( 'plugins_loaded', function() {
         return;
     }
 
+    if ( class_exists( 'SA_Admin_I18n' ) ) SA_Admin_I18n::init();
     if ( class_exists( 'SA_Settings' ) ) SA_Settings::init();
     if ( class_exists( 'SA_Diagnostic_Logger' ) ) SA_Diagnostic_Logger::init();
     if ( class_exists( 'SA_Project_Type_Settings' ) ) SA_Project_Type_Settings::init();
