@@ -2,6 +2,7 @@ package com.example.ui.viewmodel
 
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import com.example.BuildConfig
 import com.example.data.repository.StatisticsRepository
 import com.example.data.repository.StatsPeriod
 import com.example.data.security.SmartAdvisorPrefs
@@ -139,6 +140,9 @@ class SaSettingsViewModel @Inject constructor(
 
     private val _telemetrySyncMessage = MutableStateFlow<String?>(null)
     val telemetrySyncMessage: StateFlow<String?> = _telemetrySyncMessage.asStateFlow()
+
+    private val _remoteTelemetry = MutableStateFlow<SmartAdvisorClient.SaQualityTelemetrySnapshot?>(null)
+    val remoteTelemetry: StateFlow<SmartAdvisorClient.SaQualityTelemetrySnapshot?> = _remoteTelemetry.asStateFlow()
 
     private val _autoSyncEnabled = MutableStateFlow(wordPressSyncPrefs?.autoSyncEnabled ?: false)
     val autoSyncEnabled: StateFlow<Boolean> = _autoSyncEnabled.asStateFlow()
@@ -368,12 +372,46 @@ class SaSettingsViewModel @Inject constructor(
         viewModelScope.launch {
             val caps = runCatching { client.fetchCapabilities(forceRefresh = true) }.getOrNull()
             _capabilities.value = caps
-            _telemetrySyncMessage.value = if (caps != null && caps.fetchedAtMs > 0L) {
-                "تم فحص قدرات إضافة ووردبريس بنجاح (${caps.storeName.ifBlank { "المتجر متصل" }})"
+            if (caps != null && caps.integrationDisabled) {
+                _remoteTelemetry.value = null
+                _telemetrySyncMessage.value = "تكامل AutoMate AI معطّل حالياً في إعدادات Smart Advisor على ووردبريس."
+            } else if (caps != null && caps.fetchedAtMs > 0L) {
+                if (caps.qualityTelemetryEnabled) {
+                    val tel = runCatching { client.fetchQualityTelemetry() }.getOrNull()
+                    if (tel != null && tel.ok) {
+                        _remoteTelemetry.value = tel
+                    }
+                }
+                val verSuffix = if (caps.pluginVersion.isNotBlank()) " v${caps.pluginVersion}" else ""
+                _telemetrySyncMessage.value =
+                    "تم فحص قدرات إضافة ووردبريس بنجاح (${caps.storeName.ifBlank { "المتجر متصل" }}$verSuffix)"
             } else {
-                "تعذر جلب قدرات إضافة ووردبريس — تأكد من تحديث الإضافة واتصال HTTPS."
+                _telemetrySyncMessage.value =
+                    "تعذر جلب قدرات إضافة ووردبريس — تأكد من تحديث الإضافة واتصال HTTPS."
             }
             _isCheckingCapabilities.value = false
+        }
+    }
+
+    fun fetchRemoteTelemetry() {
+        if (_isSyncingTelemetry.value) return
+        val effectiveUrl = _baseUrl.value.ifBlank { SmartAdvisorPrefs.DEFAULT_BASE_URL }.trim()
+        val effectiveKeyRef = SmartAdvisorAuthResolver.resolveEffectiveKeyRef(vault, _apiKey.value)
+        if (!effectiveUrl.startsWith("https://", ignoreCase = true) || !hasStoredApiKey()) {
+            _telemetrySyncMessage.value = "تأكد من ضبط رابط HTTPS ومفتاح API أولاً."
+            return
+        }
+        prefs.saveCredentials(baseUrl = effectiveUrl, apiKeyRef = effectiveKeyRef, enabled = _enabled.value)
+        _isSyncingTelemetry.value = true
+        viewModelScope.launch {
+            val tel = client.fetchQualityTelemetry()
+            if (tel.ok) {
+                _remoteTelemetry.value = tel
+                _telemetrySyncMessage.value = "تم تحديث ملخص الجودة المحفوظ على ووردبريس بنجاح"
+            } else {
+                _telemetrySyncMessage.value = tel.error ?: "تعذر جلب ملخص الجودة من ووردبريس (HTTP ${tel.statusCode})"
+            }
+            _isSyncingTelemetry.value = false
         }
     }
 
@@ -399,9 +437,25 @@ class SaSettingsViewModel @Inject constructor(
                 ununderstoodSuppressed = summary?.suppressedUnknownIntentCount ?: 0,
                 verifiedStoreReplies = summary?.verifiedStoreRepliesCount ?: 0,
                 avgQualityScore = ((summary?.successRatePercent ?: 100f).toInt()).coerceIn(0, 100),
-                period = "all"
+                period = "all",
+                appVersion = BuildConfig.VERSION_NAME
             )
             val response = client.pushQualityTelemetry(payload)
+            if (response.ok) {
+                _remoteTelemetry.value = SmartAdvisorClient.SaQualityTelemetrySnapshot(
+                    ok = true,
+                    totalMessages = payload.totalMessages,
+                    totalReplies = payload.totalReplies,
+                    successRatePercent = payload.successRatePercent,
+                    duplicatesPrevented = payload.duplicatesPrevented,
+                    ununderstoodSuppressed = payload.ununderstoodSuppressed,
+                    verifiedStoreReplies = payload.verifiedStoreReplies,
+                    avgQualityScore = payload.avgQualityScore,
+                    period = payload.period,
+                    appVersion = payload.appVersion,
+                    updatedAtMs = response.updatedAtMs
+                )
+            }
             _telemetrySyncMessage.value = if (response.ok) {
                 "تمت مزامنة ملخص الجودة ومنع التكرار مع ووردبريس بنجاح"
             } else {

@@ -50,7 +50,8 @@ class MemoryOutboxCoordinator(
         val interests: List<String> = emptyList(),
         val constraints: List<String> = emptyList(),
         val phone: String = "",
-        val consentConfirmed: Boolean = true
+        val consentConfirmed: Boolean = true,
+        val domain: String = ""
     )
 
     data class EnqueueResult(
@@ -72,7 +73,8 @@ class MemoryOutboxCoordinator(
         constraints: List<String>,
         consentGranted: Boolean,
         proposedRevision: Long? = null,
-        scheduleWorker: Boolean = true
+        scheduleWorker: Boolean = true,
+        domain: String = ""
     ): EnqueueResult {
         if (!consentGranted) {
             return EnqueueResult(enqueued = false, reason = "consent_required")
@@ -112,7 +114,8 @@ class MemoryOutboxCoordinator(
             interests = cleanInterests,
             constraints = cleanConstraints,
             phone = phone.trim(),
-            consentConfirmed = true
+            consentConfirmed = true,
+            domain = domain.trim().lowercase()
         )
         val rawJson = json.encodeToString(payload)
         val encrypted = OutboxCrypto.encrypt(rawJson, secretVault)
@@ -197,7 +200,8 @@ class MemoryOutboxCoordinator(
                     confirmed = true
                 ),
                 consentConfirmed = payload.consentConfirmed,
-                phone = payload.phone
+                phone = payload.phone,
+                domain = payload.domain
             )
 
             when {
@@ -229,7 +233,8 @@ class MemoryOutboxCoordinator(
                         interests = ((remote?.interests.orEmpty()) + payload.interests).distinct(),
                         constraints = ((remote?.constraints.orEmpty()) + payload.constraints).distinct(),
                         phone = payload.phone,
-                        consentConfirmed = payload.consentConfirmed
+                        consentConfirmed = payload.consentConfirmed,
+                        domain = payload.domain
                     )
                     val nextRevision = maxOf(item.revision, res.revision) + 1L
                     val mergedPayload = OutboxCrypto.encrypt(json.encodeToString(merged), secretVault)
@@ -245,7 +250,8 @@ class MemoryOutboxCoordinator(
                             confirmed = true
                         ),
                         consentConfirmed = true,
-                        phone = merged.phone
+                        phone = merged.phone,
+                        domain = merged.domain
                     )
                     if (mergeRes.ok) {
                         sentCount++

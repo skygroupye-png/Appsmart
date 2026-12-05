@@ -105,4 +105,11 @@
     <string name="ai_handoff_pause_active_count">المحادثات المنتظرة للرد البشري حالياً: %1$d</string>
     <string name="ai_handoff_pause_none_active">لا توجد محادثات متوقفة بانتظار الفريق حالياً.</string>
     <string name="ai_handoff_pause_clear_btn">استئناف الكل الآن</string>
+
+    <!-- Smart Advisor Plugin Alignment -->
+    <string name="sa_plugin_skills_title">المهارات المفعّلة في الإضافة:</string>
+    <string name="sa_account_actions_detail_title">صلاحيات إجراءات الحساب:</string>
+    <string name="sa_supported_domains_title">نطاقات الذاكرة الدائمة المدعومة:</string>
+    <string name="sa_remote_telemetry_title">آخر ملخص جودة محفوظ على ووردبريس</string>
+    <string name="sa_integration_disabled_notice">التكامل مع AutoMate AI معطّل حالياً من لوحة إعدادات إضافة Smart Advisor في ووردبريس.</string>
 </resources>

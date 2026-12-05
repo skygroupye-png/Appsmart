@@ -571,7 +571,7 @@ class SmartCollaborationCoordinator(
                         currentDecision = currentDecision.copy(
                             reply = "لتأمين حسابك، هل تؤكد رغبتك في تنفيذ طلب الحساب الآن؟ يرجى الرد بـ «نعم أؤكد»."
                         )
-                    } else if (saAvailable && capabilities?.accountActionsEnabled == true) {
+                    } else if (saAvailable && isAccountActionAllowed(capabilities, cleanAction)) {
                         executedSignatures += actionSig
                         val cachedActionRes = memoForMessage?.accountActions?.get(cleanAction)
                         val actionRes = if (cachedActionRes != null) {
@@ -649,6 +649,17 @@ class SmartCollaborationCoordinator(
                             )
                             newToolExecuted = true
                         }
+                    } else if (saAvailable && capabilities != null && capabilities.fetchedAtMs > 0L) {
+                        executedSignatures += actionSig
+                        collectedToolNotes += CollectedToolNote(
+                            toolLabel = TOOL_SMART_ADVISOR,
+                            trustLabel = "مهارة معطّلة في إعدادات الإضافة",
+                            query = cleanAction,
+                            reason = "account_action_disabled",
+                            content = "إجراء الحساب ($cleanAction) غير مفعّل حالياً في إعدادات إضافة Smart Advisor على المتجر.",
+                            ok = false
+                        )
+                        newToolExecuted = true
                     }
                 }
             }
@@ -682,7 +693,7 @@ class SmartCollaborationCoordinator(
 
                 if (saSig !in executedSignatures) {
                     executedSignatures += saSig
-                    if (saAvailable && (capabilities?.knowledgeEnabled != false)) {
+                    if (saAvailable && isKnowledgeSkillAllowed(capabilities, resolvedIntent)) {
                         calledSmartAdvisor = true
                         invokedTools += TOOL_SMART_ADVISOR
                         saToolReason = requestedSaTool?.reason?.ifBlank { queryText } ?: queryText
@@ -1526,68 +1537,8 @@ class SmartCollaborationCoordinator(
         return "لم أجد معلومات مؤكدة حول هذا الطلب في بيانات المتجر حالياً، ويمكنني تحويل استفسارك لفريق الخدمة لمراجعته."
     }
 
-    private fun buildVerifiedKnowledgeSnippet(k: SmartAdvisorClient.SaKnowledgeResponse): String {
-        val parsedProducts = k.toParsedPayload().products
-        return buildString {
-            if (k.storeName.isNotBlank()) {
-                append("المتجر: ").append(k.storeName).append('\n')
-            }
-            if (k.categoryPath.isNotBlank()) {
-                append("المسار الهرمي للتصنيف: ").append(k.categoryPath).append('\n')
-            } else if (k.categoryName.isNotBlank()) {
-                val catLine = if (k.parentCategoryName.isNotBlank()) {
-                    "${k.categoryName} (ضمن ${k.parentCategoryName})"
-                } else {
-                    k.categoryName
-                }
-                append("التصنيف المحدد: ").append(catLine).append('\n')
-            }
-            if (k.clarificationNeeded && k.candidateCategories.isNotEmpty()) {
-                append("يتطلب توضيحاً واحداً بين التصنيفات المحتملة: ")
-                    .append(k.candidateCategories.joinToString("، "))
-                    .append('\n')
-            }
-            k.structuredQuestion?.let { q ->
-                append("السؤال المهيكل التالي [").append(q.questionKey)
-                    .append(" | input_type=").append(q.inputType)
-                if (q.isDynamic) append(" | dynamic=true")
-                append("]: ").append(q.ask).append('\n')
-                if (q.quickReplies.isNotEmpty()) {
-                    append("خيارات الرد السريع: ")
-                        .append(q.quickReplies.joinToString(" / ") { opt -> "${opt.label} [${opt.value}]" })
-                        .append('\n')
-                }
-            }
-            if (k.productNotFound) {
-                val req = k.requestedProductName.ifBlank { "المنتج المطلوب" }
-                append("تنبيه مهم: المنتج المحدد (").append(req).append(") غير متوفر حالياً في المتجر.\n")
-            } else if (k.exactProductMatched) {
-                val req = k.requestedProductName.ifBlank { "المنتج المطلوب" }
-                append("تم العثور على المنتج المحدد (").append(req).append(") ومتوفر في المتجر:\n")
-            }
-            if (k.summary.isNotBlank()) append(k.summary).append('\n')
-            if (k.facts.isNotEmpty()) {
-                k.facts.forEach { append("- ").append(it).append('\n') }
-            }
-            k.categoryUrl?.takeIf { it.isNotBlank() }?.let { url ->
-                append("رابط التصنيف الموثوق: ").append(url).append('\n')
-            }
-            if (parsedProducts.isNotEmpty()) {
-                append(if (k.productNotFound) "ملخص المنتجات البديلة المتوفرة في القسم:\n" else "ملخص المنتجات المؤكدة:\n")
-                parsedProducts.take(5).forEachIndexed { idx, p ->
-                    append("${idx + 1}. ").append(p.productName)
-                    ProductMessage.formatPriceLine(p.price, p.currency)?.let {
-                        append(" | السعر: ").append(it)
-                    }
-                    p.productUrl?.let { append(" | الرابط: ").append(it) }
-                    append('\n')
-                }
-            }
-            if (k.itemsJson != "[]" && k.itemsJson.isNotBlank()) {
-                append("بيانات المنتجات الخام (JSON): ").append(k.itemsJson.take(1200))
-            }
-        }.trim()
-    }
+    internal fun buildVerifiedKnowledgeSnippet(k: SmartAdvisorClient.SaKnowledgeResponse): String =
+        formatVerifiedKnowledgeSnippet(k)
 
     private fun formatServerMemoryForPrompt(memory: SmartAdvisorClient.SaMemoryPayload): String {
         return buildString {
@@ -1654,9 +1605,40 @@ class SmartCollaborationCoordinator(
             append("- لا تقترح أبداً تصنيفاً باسم «لا يوجد تصنيف» أو رابطاً غير مصنف (without-dashtabandi)، ولا تطابق طلبات الصابون والعناية بالبشرة مع «أطباق الصابون» أو الأدوات المنزلية.\n")
             if (!saAvailable || capabilities?.accountActionsEnabled != true) {
                 append("- إجراءات الحساب غير متاحة حالياً.\n")
+            } else if (capabilities.fetchedAtMs > 0L) {
+                val disabledActions = buildList {
+                    if (!capabilities.accountActionsDetail.registration) add("register")
+                    if (!capabilities.accountActionsDetail.magicLogin) add("magic_login")
+                }
+                if (disabledActions.isNotEmpty()) {
+                    append("- إجراءات الحساب غير المفعّلة في الإضافة: ").append(disabledActions.joinToString("، ")).append('\n')
+                }
+            }
+            if (saAvailable && capabilities != null && capabilities.fetchedAtMs > 0L) {
+                val disabledSkills = buildList {
+                    if (!capabilities.skills.productSearch) add("البحث في المنتجات (product_search)")
+                    if (!capabilities.skills.offersDiscounts) add("العروض والخصومات (offers)")
+                    if (!capabilities.skills.storePolicies) add("سياسات الشحن والاسترجاع")
+                    if (!capabilities.skills.storeLocation) add("عنوان وموقع المتجر")
+                }
+                if (disabledSkills.isNotEmpty()) {
+                    append("- المهارات المعطلة حالياً في إضافة المتجر (لا تستعلم عنها): ")
+                        .append(disabledSkills.joinToString("، "))
+                        .append('\n')
+                }
             }
         }.trim()
     }
+
+    internal fun isKnowledgeSkillAllowed(
+        capabilities: SmartAdvisorClient.SaCapabilities?,
+        resolvedIntent: String
+    ): Boolean = checkKnowledgeSkillAllowed(capabilities, resolvedIntent)
+
+    internal fun isAccountActionAllowed(
+        capabilities: SmartAdvisorClient.SaCapabilities?,
+        action: String
+    ): Boolean = checkAccountActionAllowed(capabilities, action)
 
     private fun buildToolSynthesisSystemInstruction(
         aiSettings: AiSettingsState,
@@ -1781,5 +1763,140 @@ class SmartCollaborationCoordinator(
         const val MAX_TOOL_ROUNDS = 2
         const val TOOL_SMART_ADVISOR = "Smart Advisor"
         const val TOOL_WEBHOOK = "Webhook"
+
+        internal fun checkKnowledgeSkillAllowed(
+            capabilities: SmartAdvisorClient.SaCapabilities?,
+            resolvedIntent: String
+        ): Boolean {
+            if (capabilities == null) return true
+            if (capabilities.fetchedAtMs <= 0L) return capabilities.knowledgeEnabled
+            if (!capabilities.knowledgeEnabled) return false
+            return when (resolvedIntent.trim().lowercase()) {
+                "product_search", "product_details",
+                "category_browse", "category_link",
+                "more_products", "product_compare", "product_comparison" -> capabilities.skills.productSearch
+                "offers" -> capabilities.skills.offersDiscounts
+                "shipping_policy", "returns_policy" -> capabilities.skills.storePolicies
+                "store_location" -> capabilities.skills.storeLocation
+                else -> true
+            }
+        }
+
+        internal fun checkAccountActionAllowed(
+            capabilities: SmartAdvisorClient.SaCapabilities?,
+            action: String
+        ): Boolean {
+            if (capabilities == null || !capabilities.accountActionsEnabled) return false
+            if (capabilities.fetchedAtMs <= 0L) return true
+            return when (action.trim().lowercase()) {
+                "register" -> capabilities.accountActionsDetail.registration
+                "magic_login" -> capabilities.accountActionsDetail.magicLogin
+                else -> false
+            }
+        }
+
+        internal fun formatVerifiedKnowledgeSnippet(k: SmartAdvisorClient.SaKnowledgeResponse): String {
+            val parsedProducts = k.toParsedPayload().products
+            return buildString {
+                if (k.storeName.isNotBlank()) {
+                    append("المتجر: ").append(k.storeName).append('\n')
+                }
+                if (k.categoryPath.isNotBlank()) {
+                    append("المسار الهرمي للتصنيف: ").append(k.categoryPath).append('\n')
+                } else if (k.categoryName.isNotBlank()) {
+                    val catLine = if (k.parentCategoryName.isNotBlank()) {
+                        "${k.categoryName} (ضمن ${k.parentCategoryName})"
+                    } else {
+                        k.categoryName
+                    }
+                    append("التصنيف المحدد: ").append(catLine).append('\n')
+                }
+                if (k.clarificationNeeded && k.candidateCategories.isNotEmpty()) {
+                    append("يتطلب توضيحاً واحداً بين التصنيفات المحتملة: ")
+                        .append(k.candidateCategories.joinToString("، "))
+                        .append('\n')
+                }
+                k.structuredQuestion?.let { q ->
+                    append("السؤال المهيكل التالي [").append(q.questionKey)
+                        .append(" | input_type=").append(q.inputType)
+                    if (q.isDynamic) append(" | dynamic=true")
+                    append("]: ").append(q.ask).append('\n')
+                    if (q.quickReplies.isNotEmpty()) {
+                        append("خيارات الرد السريع: ")
+                            .append(q.quickReplies.joinToString(" / ") { opt -> "${opt.label} [${opt.value}]" })
+                            .append('\n')
+                    }
+                }
+                if (k.productAvailability.equals("out_of_stock", ignoreCase = true)) {
+                    val req = k.requestedProductName.ifBlank { "المنتج المطلوب" }
+                    append("تنبيه مهم: المنتج المحدد (").append(req).append(") موجود في المتجر ولكنه منتهي من المخزون حالياً (out_of_stock).\n")
+                } else if (k.productNotFound) {
+                    val req = k.requestedProductName.ifBlank { "المنتج المطلوب" }
+                    append("تنبيه مهم: المنتج المحدد (").append(req).append(") غير متوفر حالياً في المتجر.\n")
+                } else if (k.exactProductMatched) {
+                    val req = k.requestedProductName.ifBlank { "المنتج المطلوب" }
+                    append("تم العثور على المنتج المحدد (").append(req).append(") ومتوفر في المتجر:\n")
+                }
+                if (k.medicalSafetyApplied) {
+                    append("تنبيه سلامة طبية: تجنّب أي نصيحة طبية أو وصفة علاجية، واكتفِ بمعلومات المنتج التجارية العامة.\n")
+                }
+                if (k.recommendationReason.isNotBlank()) {
+                    append("سبب الترشيح: ").append(k.recommendationReason).append('\n')
+                }
+                if (k.clarifyingQuestion.isNotBlank() && k.structuredQuestion == null) {
+                    append("سؤال توضيحي مقترح: ").append(k.clarifyingQuestion).append('\n')
+                }
+                if (k.summary.isNotBlank()) append(k.summary).append('\n')
+                if (k.facts.isNotEmpty()) {
+                    k.facts.forEach { append("- ").append(it).append('\n') }
+                }
+                k.categoryUrl?.takeIf { it.isNotBlank() }?.let { url ->
+                    append("رابط التصنيف الموثوق: ").append(url).append('\n')
+                }
+                if (parsedProducts.isNotEmpty()) {
+                    append(
+                        if (k.productNotFound || k.productAvailability.equals("out_of_stock", ignoreCase = true)) {
+                            "ملخص المنتجات البديلة المتوفرة في القسم:\n"
+                        } else {
+                            "ملخص المنتجات المؤكدة:\n"
+                        }
+                    )
+                    parsedProducts.take(5).forEachIndexed { idx, p ->
+                        append("${idx + 1}. ").append(p.productName)
+                        ProductMessage.formatPriceLine(p.price, p.currency)?.let {
+                            append(" | السعر: ").append(it)
+                        }
+                        if (p.alternativeReasons.isNotEmpty()) {
+                            append(" | السبب: ").append(p.alternativeReasons.joinToString("، "))
+                        }
+                        p.productUrl?.let { append(" | الرابط: ").append(it) }
+                        append('\n')
+                    }
+                }
+                val extraAlternatives = k.parseAlternatives().filter { alt ->
+                    parsedProducts.none { existing ->
+                        (existing.productId != null && existing.productId == alt.productId) ||
+                            existing.productName.equals(alt.productName, ignoreCase = true)
+                    }
+                }
+                if (extraAlternatives.isNotEmpty()) {
+                    append("البدائل المتوفرة المقترحة:\n")
+                    extraAlternatives.take(3).forEachIndexed { idx, alt ->
+                        append("${idx + 1}. ").append(alt.productName)
+                        ProductMessage.formatPriceLine(alt.price, alt.currency)?.let {
+                            append(" | السعر: ").append(it)
+                        }
+                        if (alt.alternativeReasons.isNotEmpty()) {
+                            append(" | السبب: ").append(alt.alternativeReasons.joinToString("، "))
+                        }
+                        alt.productUrl?.let { append(" | الرابط: ").append(it) }
+                        append('\n')
+                    }
+                }
+                if (k.itemsJson != "[]" && k.itemsJson.isNotBlank()) {
+                    append("بيانات المنتجات الخام (JSON): ").append(k.itemsJson.take(1200))
+                }
+            }.trim()
+        }
     }
 }

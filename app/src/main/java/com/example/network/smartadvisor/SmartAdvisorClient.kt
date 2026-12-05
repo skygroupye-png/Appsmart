@@ -23,6 +23,7 @@ import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.buildJsonArray
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.doubleOrNull
 import kotlinx.serialization.json.intOrNull
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
@@ -110,6 +111,52 @@ class SmartAdvisorClient internal constructor(
         val isDynamic: Boolean = false
     )
 
+    data class SaCapabilitiesSkills(
+        val productSearch: Boolean = true,
+        val offersDiscounts: Boolean = true,
+        val storePolicies: Boolean = true,
+        val storeLocation: Boolean = true,
+        val customerProjects: Boolean = true
+    )
+
+    data class SaAccountActionsDetail(
+        val registration: Boolean = true,
+        val magicLogin: Boolean = true
+    )
+
+    data class SaMemoryContract(
+        val summaryOnly: Boolean = true,
+        val multiDomain: Boolean = true,
+        val keyedBy: String = "customer_key",
+        val maxBytes: Int = 8192,
+        val requiresCustomerConsent: Boolean = true
+    )
+
+    data class SaMemoryDomainBucket(
+        val summary: String = "",
+        val preferences: List<String> = emptyList(),
+        val interests: List<String> = emptyList(),
+        val constraints: List<String> = emptyList(),
+        val updatedAt: String = ""
+    )
+
+    data class SaQualityTelemetrySnapshot(
+        val ok: Boolean,
+        val totalMessages: Int = 0,
+        val totalReplies: Int = 0,
+        val successRatePercent: Float = 0f,
+        val duplicatesPrevented: Int = 0,
+        val ununderstoodSuppressed: Int = 0,
+        val verifiedStoreReplies: Int = 0,
+        val avgQualityScore: Int = 0,
+        val period: String = "all",
+        val appVersion: String = "",
+        val updatedAtMs: Long = 0L,
+        val statusCode: Int = 200,
+        val skillDisabled: Boolean = false,
+        val error: String? = null
+    )
+
     data class SaCapabilities(
         val knowledgeEnabled: Boolean = true,
         val memoryEnabled: Boolean = false,
@@ -125,7 +172,15 @@ class SmartAdvisorClient internal constructor(
         val rulesRevision: Int = 0,
         val pluginVersion: String = "",
         val qtmApiVersion: String = "",
-        val structuredQuestions: Boolean = false
+        val structuredQuestions: Boolean = false,
+        val integrationName: String = "",
+        val integrationDisabled: Boolean = false,
+        val conversationOwner: String = "automate_ai",
+        val liveHistoryStorage: Boolean = false,
+        val accountActionsDetail: SaAccountActionsDetail = SaAccountActionsDetail(),
+        val supportedDomains: List<String> = DEFAULT_SUPPORTED_DOMAINS,
+        val skills: SaCapabilitiesSkills = SaCapabilitiesSkills(),
+        val memoryContract: SaMemoryContract = SaMemoryContract()
     )
 
     data class SaQualityTelemetryPayload(
@@ -177,11 +232,34 @@ class SmartAdvisorClient internal constructor(
         val categoryImage: String? = null,
         val apiVersion: String = "",
         val responseType: String = "",
-        val structuredQuestion: SaStructuredQuestion? = null
+        val structuredQuestion: SaStructuredQuestion? = null,
+        val productFound: Boolean? = null,
+        val productAvailability: String = "",
+        val alternativesJson: String = "[]",
+        val alternativesCount: Int = 0,
+        val recommendationReason: String = "",
+        val searchStage: String = "",
+        val clarifyingQuestion: String = "",
+        val medicalSafetyApplied: Boolean = false
     ) {
-        fun toParsedPayload(selectedProductId: Long? = null): SmartAdvisorResponseParser.ParsedPayload =
-            SmartAdvisorResponseParser.parseKnowledgeItems(
-                itemsJson = itemsJson,
+        fun parseAlternatives(): List<com.example.engine.ProductMessage> {
+            val raw = alternativesJson.trim()
+            if (raw.isEmpty() || raw == "[]") return emptyList()
+            return SmartAdvisorResponseParser.parseKnowledgeItems(
+                itemsJson = raw,
+                storeName = storeName,
+                intent = intent
+            ).products
+        }
+
+        fun toParsedPayload(selectedProductId: Long? = null): SmartAdvisorResponseParser.ParsedPayload {
+            val effectiveItemsJson = when {
+                itemsJson.isNotBlank() && itemsJson.trim() != "[]" -> itemsJson
+                alternativesJson.isNotBlank() && alternativesJson.trim() != "[]" -> alternativesJson
+                else -> itemsJson
+            }
+            return SmartAdvisorResponseParser.parseKnowledgeItems(
+                itemsJson = effectiveItemsJson,
                 storeName = storeName,
                 intent = intent,
                 summary = suggestedReply.ifBlank { summary },
@@ -203,6 +281,7 @@ class SmartAdvisorClient internal constructor(
                 serverResponseType = responseType,
                 structuredQuestion = structuredQuestion
             )
+        }
     }
 
     data class SaMemoryPayload(
@@ -210,7 +289,8 @@ class SmartAdvisorClient internal constructor(
         val preferences: List<String> = emptyList(),
         val interests: List<String> = emptyList(),
         val constraints: List<String> = emptyList(),
-        val confirmed: Boolean = false
+        val confirmed: Boolean = false,
+        val domains: Map<String, SaMemoryDomainBucket> = emptyMap()
     )
 
     data class SaMemoryResponse(
@@ -221,7 +301,9 @@ class SmartAdvisorClient internal constructor(
         val revision: Long = 0L,
         val memory: SaMemoryPayload? = null,
         val statusCode: Int = 200,
-        val error: String? = null
+        val error: String? = null,
+        val deleted: Boolean = false,
+        val domain: String = "all"
     )
 
     data class SaAccountActionResponse(
@@ -447,16 +529,28 @@ class SmartAdvisorClient internal constructor(
             val parsed = runCatching {
                 val obj = json.parseToJsonElement(res.body).jsonObject
                 val capsObj = (obj["capabilities"] as? JsonObject) ?: obj
+                val skillsObj = (capsObj["skills"] as? JsonObject) ?: (obj["skills"] as? JsonObject)
+                val acctDetailObj = (capsObj["account_actions_detail"] as? JsonObject)
+                    ?: (obj["account_actions_detail"] as? JsonObject)
+                val contractObj = (capsObj["memory_contract"] as? JsonObject)
+                    ?: (obj["memory_contract"] as? JsonObject)
+                val parsedDomains = ((capsObj["supported_domains"] ?: obj["supported_domains"]) as? JsonArray)
+                    ?.mapNotNull { it.jsonPrimitive.contentOrNull?.trim()?.takeIf(String::isNotEmpty) }
+                    ?.takeIf { it.isNotEmpty() }
+                    ?: DEFAULT_SUPPORTED_DOMAINS
+                val memEnabled = capsObj["memory"]?.jsonPrimitive?.booleanOrNull
+                    ?: capsObj["memory_enabled"]?.jsonPrimitive?.booleanOrNull
+                    ?: false
+                val acctEnabled = capsObj["account_actions"]?.jsonPrimitive?.booleanOrNull
+                    ?: capsObj["account_actions_enabled"]?.jsonPrimitive?.booleanOrNull
+                    ?: false
+
                 SaCapabilities(
                     knowledgeEnabled = capsObj["knowledge"]?.jsonPrimitive?.booleanOrNull
                         ?: capsObj["knowledge_enabled"]?.jsonPrimitive?.booleanOrNull
                         ?: true,
-                    memoryEnabled = capsObj["memory"]?.jsonPrimitive?.booleanOrNull
-                        ?: capsObj["memory_enabled"]?.jsonPrimitive?.booleanOrNull
-                        ?: false,
-                    accountActionsEnabled = capsObj["account_actions"]?.jsonPrimitive?.booleanOrNull
-                        ?: capsObj["account_actions_enabled"]?.jsonPrimitive?.booleanOrNull
-                        ?: false,
+                    memoryEnabled = memEnabled,
+                    accountActionsEnabled = acctEnabled,
                     consentRequired = capsObj["consent_required"]?.jsonPrimitive?.booleanOrNull ?: true,
                     storeName = obj["store_name"]?.jsonPrimitive?.contentOrNull.orEmpty(),
                     fetchedAtMs = now,
@@ -470,15 +564,120 @@ class SmartAdvisorClient internal constructor(
                         ?: capsObj["rules_revision"]?.jsonPrimitive?.intOrNull ?: 0,
                     pluginVersion = obj["version"]?.jsonPrimitive?.contentOrNull.orEmpty(),
                     qtmApiVersion = (obj["qtm_api_version"] ?: capsObj["qtm_api_version"])?.jsonPrimitive?.contentOrNull.orEmpty(),
-                    structuredQuestions = (capsObj["structured_questions"] ?: obj["structured_questions"])?.jsonPrimitive?.booleanOrNull ?: false
+                    structuredQuestions = (capsObj["structured_questions"] ?: obj["structured_questions"])?.jsonPrimitive?.booleanOrNull ?: false,
+                    integrationName = (obj["integration"] ?: capsObj["integration"])?.jsonPrimitive?.contentOrNull.orEmpty(),
+                    integrationDisabled = false,
+                    conversationOwner = (obj["conversation_owner"] ?: capsObj["conversation_owner"])
+                        ?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() } ?: "automate_ai",
+                    liveHistoryStorage = (obj["live_history_storage"] ?: capsObj["live_history_storage"])
+                        ?.jsonPrimitive?.booleanOrNull ?: false,
+                    accountActionsDetail = SaAccountActionsDetail(
+                        registration = acctDetailObj?.get("registration")?.jsonPrimitive?.booleanOrNull ?: acctEnabled,
+                        magicLogin = acctDetailObj?.get("magic_login")?.jsonPrimitive?.booleanOrNull ?: acctEnabled
+                    ),
+                    supportedDomains = parsedDomains,
+                    skills = SaCapabilitiesSkills(
+                        productSearch = skillsObj?.get("product_search")?.jsonPrimitive?.booleanOrNull ?: true,
+                        offersDiscounts = skillsObj?.get("offers_discounts")?.jsonPrimitive?.booleanOrNull ?: true,
+                        storePolicies = skillsObj?.get("store_policies")?.jsonPrimitive?.booleanOrNull ?: true,
+                        storeLocation = skillsObj?.get("store_location")?.jsonPrimitive?.booleanOrNull ?: true,
+                        customerProjects = skillsObj?.get("customer_projects")?.jsonPrimitive?.booleanOrNull ?: memEnabled
+                    ),
+                    memoryContract = SaMemoryContract(
+                        summaryOnly = contractObj?.get("summary_only")?.jsonPrimitive?.booleanOrNull ?: true,
+                        multiDomain = contractObj?.get("multi_domain")?.jsonPrimitive?.booleanOrNull ?: true,
+                        keyedBy = contractObj?.get("keyed_by")?.jsonPrimitive?.contentOrNull ?: "customer_key",
+                        maxBytes = contractObj?.get("max_bytes")?.jsonPrimitive?.intOrNull ?: 8192,
+                        requiresCustomerConsent = contractObj?.get("requires_customer_consent")?.jsonPrimitive?.booleanOrNull ?: true
+                    )
                 )
             }.getOrNull()
             if (parsed != null) {
                 capabilitiesCache[base] = parsed
                 return parsed
             }
+        } else if (res is HttpTransport.Result.Failure && res.code == 403) {
+            capabilitiesCache.remove(base)
+            return SaCapabilities(
+                knowledgeEnabled = false,
+                memoryEnabled = false,
+                accountActionsEnabled = false,
+                fetchedAtMs = now,
+                integrationDisabled = true
+            )
         }
         return capabilitiesCache[base] ?: SaCapabilities()
+    }
+
+    suspend fun fetchQualityTelemetry(
+        traceId: String = DiagnosticTraceContext.newTraceId()
+    ): SaQualityTelemetrySnapshot {
+        val base = assistantBaseUrl()
+        if (base.isBlank()) {
+            return SaQualityTelemetrySnapshot(
+                ok = false,
+                statusCode = -1,
+                error = "رابط Smart Advisor الآمن (HTTPS) غير مهيأ"
+            )
+        }
+        val url = "$base/quality-telemetry"
+        val result = transport.execute(
+            url = url,
+            method = "GET",
+            headers = prepareHeadersWithDiagnostics(traceId, "sa_quality_telemetry_get", "GET", url),
+            body = null,
+            contentType = "JSON",
+            maxAttempts = 1,
+            timeoutSeconds = effectiveTimeoutSeconds()
+        )
+        DiagnosticNetworkRecorder.recordHttpResult(
+            logger = diagnosticLogger,
+            traceId = traceId,
+            operationType = "sa_quality_telemetry_get",
+            method = "GET",
+            rawUrl = url,
+            result = result,
+            defaultStage = DiagnosticStage.STAGE_09_ENGINE_RESPONSE_RECEIVED,
+            extraSecretsToRedact = currentApiSecrets()
+        )
+        return when (result) {
+            is HttpTransport.Result.Success -> runCatching {
+                val obj = json.parseToJsonElement(result.body).jsonObject
+                val telObj = (obj["telemetry"] as? JsonObject) ?: obj
+                SaQualityTelemetrySnapshot(
+                    ok = obj["ok"]?.jsonPrimitive?.booleanOrNull ?: true,
+                    totalMessages = telObj["total_messages"]?.jsonPrimitive?.intOrNull ?: 0,
+                    totalReplies = telObj["total_replies"]?.jsonPrimitive?.intOrNull ?: 0,
+                    successRatePercent = telObj["success_rate_percent"]?.jsonPrimitive?.doubleOrNull?.toFloat() ?: 0f,
+                    duplicatesPrevented = telObj["duplicates_prevented"]?.jsonPrimitive?.intOrNull ?: 0,
+                    ununderstoodSuppressed = telObj["ununderstood_suppressed"]?.jsonPrimitive?.intOrNull ?: 0,
+                    verifiedStoreReplies = telObj["verified_store_replies"]?.jsonPrimitive?.intOrNull ?: 0,
+                    avgQualityScore = telObj["avg_quality_score"]?.jsonPrimitive?.intOrNull ?: 0,
+                    period = telObj["period"]?.jsonPrimitive?.contentOrNull.orEmpty().ifBlank { "all" },
+                    appVersion = telObj["app_version"]?.jsonPrimitive?.contentOrNull.orEmpty(),
+                    updatedAtMs = telObj["updated_at"]?.jsonPrimitive?.longOrNull ?: 0L,
+                    statusCode = result.code,
+                    error = obj["error"]?.jsonPrimitive?.contentOrNull
+                )
+            }.getOrElse {
+                SaQualityTelemetrySnapshot(
+                    ok = false,
+                    statusCode = result.code,
+                    error = "تعذر قراءة ملخص الجودة من الخادم"
+                )
+            }
+            is HttpTransport.Result.Conflict -> SaQualityTelemetrySnapshot(
+                ok = false,
+                statusCode = result.code,
+                error = "تعارض أثناء قراءة ملخص الجودة"
+            )
+            is HttpTransport.Result.Failure -> SaQualityTelemetrySnapshot(
+                ok = false,
+                statusCode = result.code,
+                skillDisabled = result.code == 403,
+                error = SensitiveDataRedactor.scrub(result.error, vault)
+            )
+        }
     }
 
     suspend fun pushQualityTelemetry(
@@ -711,7 +910,8 @@ class SmartAdvisorClient internal constructor(
     suspend fun getCustomerMemory(
         customerKey: String,
         phone: String = "",
-        traceId: String = DiagnosticTraceContext.newTraceId()
+        traceId: String = DiagnosticTraceContext.newTraceId(),
+        domain: String = ""
     ): SaMemoryResponse {
         val base = assistantBaseUrl()
         if (base.isBlank() || customerKey.isBlank()) {
@@ -722,6 +922,7 @@ class SmartAdvisorClient internal constructor(
             put("action", JsonPrimitive("get"))
             put("customer_key", JsonPrimitive(customerKey))
             if (phone.isNotBlank()) put("phone", JsonPrimitive(phone))
+            if (domain.isNotBlank()) put("domain", JsonPrimitive(domain.trim().lowercase()))
         }.toString()
 
         val url = "$base/memory"
@@ -781,7 +982,8 @@ class SmartAdvisorClient internal constructor(
         memory: SaMemoryPayload,
         consentConfirmed: Boolean,
         phone: String = "",
-        traceId: String = DiagnosticTraceContext.newTraceId()
+        traceId: String = DiagnosticTraceContext.newTraceId(),
+        domain: String = ""
     ): SaMemoryResponse {
         val base = assistantBaseUrl()
         if (base.isBlank() || customerKey.isBlank()) {
@@ -800,6 +1002,7 @@ class SmartAdvisorClient internal constructor(
             put("action", JsonPrimitive("save"))
             put("customer_key", JsonPrimitive(customerKey))
             if (phone.isNotBlank()) put("phone", JsonPrimitive(phone))
+            if (domain.isNotBlank()) put("domain", JsonPrimitive(domain.trim().lowercase()))
             put("event_id", JsonPrimitive(eventId))
             put("revision", JsonPrimitive(revision))
             put("consent_confirmed", JsonPrimitive(true))
@@ -814,6 +1017,27 @@ class SmartAdvisorClient internal constructor(
                 put("constraints", buildJsonArray {
                     memory.constraints.forEach { add(JsonPrimitive(SensitiveDataRedactor.scrub(it, vault))) }
                 })
+                if (memory.domains.isNotEmpty()) {
+                    put("domains", buildJsonObject {
+                        memory.domains.forEach { (domKey, bucket) ->
+                            val cleanDom = domKey.trim().lowercase()
+                            if (cleanDom.isNotEmpty() && cleanDom != "all") {
+                                put(cleanDom, buildJsonObject {
+                                    put("summary", JsonPrimitive(SensitiveDataRedactor.scrub(bucket.summary, vault)))
+                                    put("preferences", buildJsonArray {
+                                        bucket.preferences.forEach { add(JsonPrimitive(SensitiveDataRedactor.scrub(it, vault))) }
+                                    })
+                                    put("interests", buildJsonArray {
+                                        bucket.interests.forEach { add(JsonPrimitive(SensitiveDataRedactor.scrub(it, vault))) }
+                                    })
+                                    put("constraints", buildJsonArray {
+                                        bucket.constraints.forEach { add(JsonPrimitive(SensitiveDataRedactor.scrub(it, vault))) }
+                                    })
+                                })
+                            }
+                        }
+                    })
+                }
                 put("confirmed", JsonPrimitive(true))
             })
         }.toString()
@@ -833,6 +1057,58 @@ class SmartAdvisorClient internal constructor(
             logger = diagnosticLogger,
             traceId = traceId,
             operationType = "sa_memory_save",
+            method = "POST",
+            rawUrl = url,
+            result = result,
+            defaultStage = DiagnosticStage.STAGE_05_CONTEXT_MEMORY_LOADED,
+            extraSecretsToRedact = currentApiSecrets()
+        )
+
+        return when (result) {
+            is HttpTransport.Result.Success -> parseMemoryResponse(result.body, result.code)
+            is HttpTransport.Result.Conflict -> parseMemoryConflict(result.body, result.code)
+            is HttpTransport.Result.Failure -> SaMemoryResponse(
+                ok = false,
+                skillDisabled = result.code == 403,
+                statusCode = result.code,
+                error = SensitiveDataRedactor.scrub(result.error, vault)
+            )
+        }
+    }
+
+    suspend fun deleteCustomerMemory(
+        customerKey: String,
+        domain: String = "all",
+        phone: String = "",
+        traceId: String = DiagnosticTraceContext.newTraceId()
+    ): SaMemoryResponse {
+        val base = assistantBaseUrl()
+        if (base.isBlank() || customerKey.isBlank()) {
+            return SaMemoryResponse(ok = false, statusCode = -1, error = "بيانات غير مكتملة")
+        }
+
+        val cleanDomain = domain.trim().lowercase().ifBlank { "all" }
+        val payload = buildJsonObject {
+            put("action", JsonPrimitive("delete"))
+            put("customer_key", JsonPrimitive(customerKey))
+            if (phone.isNotBlank()) put("phone", JsonPrimitive(phone))
+            put("domain", JsonPrimitive(cleanDomain))
+        }.toString()
+
+        val url = "$base/memory"
+        val result = transport.execute(
+            url = url,
+            method = "POST",
+            headers = prepareHeadersWithDiagnostics(traceId, "sa_memory_delete", "POST", url),
+            body = payload,
+            contentType = "JSON",
+            maxAttempts = 1,
+            timeoutSeconds = effectiveTimeoutSeconds()
+        )
+        DiagnosticNetworkRecorder.recordHttpResult(
+            logger = diagnosticLogger,
+            traceId = traceId,
+            operationType = "sa_memory_delete",
             method = "POST",
             rawUrl = url,
             result = result,
@@ -971,13 +1247,29 @@ class SmartAdvisorClient internal constructor(
             val dataObj = (obj["data"] as? JsonObject) ?: obj
             val itemsElement = dataObj["items"] ?: dataObj["products"] ?: obj["items"] ?: obj["products"]
             val itemsJson = (itemsElement as? JsonArray)?.toString() ?: "[]"
+            val alternativesElement = obj["alternatives"] ?: dataObj["alternatives"]
+            val alternativesJson = (alternativesElement as? JsonArray)?.toString() ?: "[]"
+            val alternativesCount = (obj["alternatives_count"] ?: dataObj["alternatives_count"])?.jsonPrimitive?.intOrNull
+                ?: ((alternativesElement as? JsonArray)?.size ?: 0)
+            val recommendationReason = (obj["recommendation_reason"] ?: dataObj["recommendation_reason"])
+                ?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
+            val searchStage = (obj["search_stage"] ?: dataObj["search_stage"])
+                ?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
+            val clarifyingQuestion = (obj["clarifying_question"] ?: dataObj["clarifying_question"])
+                ?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
+            val medicalSafetyApplied = (obj["medical_safety_applied"] ?: dataObj["medical_safety_applied"])
+                ?.jsonPrimitive?.booleanOrNull == true
+            val productFound = (obj["product_found"] ?: dataObj["product_found"])
+                ?.jsonPrimitive?.booleanOrNull
+            val productAvailability = (obj["product_availability"] ?: dataObj["product_availability"])
+                ?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
             val facts = ((dataObj["facts"] ?: obj["facts"]) as? JsonArray)
                 ?.mapNotNull { it.jsonPrimitive.contentOrNull?.trim()?.takeIf(String::isNotEmpty) }
                 ?: emptyList()
             val summary = (dataObj["summary"] ?: obj["summary"])?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
             val explicitVerified = (dataObj["has_verified_data"] ?: obj["has_verified_data"])
                 ?.jsonPrimitive?.booleanOrNull
-            val hasItemsOrFacts = itemsJson != "[]" || facts.isNotEmpty() || summary.isNotBlank()
+            val hasItemsOrFacts = itemsJson != "[]" || alternativesJson != "[]" || facts.isNotEmpty() || summary.isNotBlank() || clarifyingQuestion.isNotBlank()
             val hasVerified = explicitVerified ?: hasItemsOrFacts
             val storeName = (obj["store_name"] ?: dataObj["store_name"])?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
             val categoryUrl = (obj["category_url"] ?: dataObj["category_url"])?.jsonPrimitive?.contentOrNull?.trim()
@@ -1060,7 +1352,15 @@ class SmartAdvisorClient internal constructor(
                 categoryImage = categoryImage,
                 apiVersion = apiVersion,
                 responseType = responseType,
-                structuredQuestion = structuredQuestion
+                structuredQuestion = structuredQuestion,
+                productFound = productFound,
+                productAvailability = productAvailability,
+                alternativesJson = alternativesJson,
+                alternativesCount = alternativesCount,
+                recommendationReason = recommendationReason,
+                searchStage = searchStage,
+                clarifyingQuestion = clarifyingQuestion,
+                medicalSafetyApplied = medicalSafetyApplied
             )
         }.getOrElse {
             SaKnowledgeResponse(
@@ -1137,12 +1437,24 @@ class SmartAdvisorClient internal constructor(
             val obj = json.parseToJsonElement(body).jsonObject
             val memObj = (obj["memory"] as? JsonObject) ?: (obj["data"] as? JsonObject)?.get("memory") as? JsonObject
             val parsedMem = memObj?.let { m ->
+                val rawDomainsObj = m["domains"] as? JsonObject
+                val parsedDomains = rawDomainsObj?.entries?.mapNotNull { (domKey, el) ->
+                    val domObj = el as? JsonObject ?: return@mapNotNull null
+                    domKey.trim().lowercase() to SaMemoryDomainBucket(
+                        summary = domObj["summary"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty(),
+                        preferences = extractStringList(domObj["preferences"]),
+                        interests = extractStringList(domObj["interests"]),
+                        constraints = extractStringList(domObj["constraints"]),
+                        updatedAt = domObj["updated_at"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
+                    )
+                }?.toMap().orEmpty()
                 SaMemoryPayload(
                     summary = m["summary"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty(),
                     preferences = extractStringList(m["preferences"]),
                     interests = extractStringList(m["interests"]),
                     constraints = extractStringList(m["constraints"]),
-                    confirmed = m["confirmed"]?.jsonPrimitive?.booleanOrNull == true
+                    confirmed = m["confirmed"]?.jsonPrimitive?.booleanOrNull == true,
+                    domains = parsedDomains
                 )
             }
             val consentReq = obj["consent_required"]?.jsonPrimitive?.booleanOrNull == true
@@ -1152,7 +1464,9 @@ class SmartAdvisorClient internal constructor(
                 revision = obj["revision"]?.jsonPrimitive?.longOrNull ?: 0L,
                 memory = parsedMem,
                 statusCode = code,
-                error = obj["error"]?.jsonPrimitive?.contentOrNull
+                error = obj["error"]?.jsonPrimitive?.contentOrNull,
+                deleted = obj["deleted"]?.jsonPrimitive?.booleanOrNull == true,
+                domain = obj["domain"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty().ifBlank { "all" }
             )
         }.getOrElse {
             SaMemoryResponse(ok = false, statusCode = code, error = "تعذر قراءة استجابة الذاكرة")
@@ -1228,6 +1542,17 @@ class SmartAdvisorClient internal constructor(
     companion object {
         const val HEADER_API_KEY = "X-SA-API-Key"
         const val CAPABILITIES_CACHE_TTL_MS = 10L * 60_000L
+
+        val DEFAULT_SUPPORTED_DOMAINS = listOf(
+            "general",
+            "perfumes",
+            "skincare",
+            "shoes",
+            "watches",
+            "electronics",
+            "fashion",
+            "home_kitchen"
+        )
 
         val SUPPORTED_KNOWLEDGE_INTENTS = setOf(
             "product_search",

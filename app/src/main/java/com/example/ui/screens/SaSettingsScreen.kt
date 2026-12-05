@@ -64,7 +64,9 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
@@ -73,6 +75,7 @@ import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.example.R
 import com.example.data.security.SmartAdvisorPrefs
 import com.example.ui.components.UnifiedTestResultCard
 import com.example.ui.viewmodel.SaSettingsViewModel
@@ -96,6 +99,7 @@ fun SaSettingsScreen(
     val isCheckingCapabilities by viewModel.isCheckingCapabilities.collectAsStateWithLifecycle()
     val isSyncingTelemetry by viewModel.isSyncingTelemetry.collectAsStateWithLifecycle()
     val telemetrySyncMessage by viewModel.telemetrySyncMessage.collectAsStateWithLifecycle()
+    val remoteTelemetry by viewModel.remoteTelemetry.collectAsStateWithLifecycle()
     val autoSyncEnabled by viewModel.autoSyncEnabled.collectAsStateWithLifecycle()
     val autoSyncIntervalHours by viewModel.autoSyncIntervalHours.collectAsStateWithLifecycle()
     val lastAutoSyncStatus by viewModel.lastAutoSyncStatus.collectAsStateWithLifecycle()
@@ -481,18 +485,155 @@ fun SaSettingsScreen(
                             }
 
                             capabilities?.takeIf { it.fetchedAtMs > 0L }?.let { caps ->
-                                @OptIn(ExperimentalLayoutApi::class)
-                                FlowRow(
-                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                                if (caps.integrationDisabled) {
+                                    Surface(
+                                        color = MaterialTheme.colorScheme.errorContainer,
+                                        shape = RoundedCornerShape(12.dp),
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .testTag("sa_integration_disabled_banner")
+                                    ) {
+                                        Text(
+                                            text = stringResource(R.string.sa_integration_disabled_notice),
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.onErrorContainer,
+                                            modifier = Modifier.padding(12.dp)
+                                        )
+                                    }
+                                } else {
+                                    HorizontalDivider()
+                                    val metaParts = buildList {
+                                        if (caps.pluginVersion.isNotBlank()) add("الإضافة v${caps.pluginVersion}")
+                                        if (caps.qtmApiVersion.isNotBlank()) add("QTM ${caps.qtmApiVersion}")
+                                        add("النسخة #${caps.rulesRevision}")
+                                        add("مالك المحادثة: ${caps.conversationOwner}")
+                                    }
+                                    Text(
+                                        text = metaParts.joinToString(" • "),
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        modifier = Modifier.testTag("sa_plugin_meta_summary")
+                                    )
+
+                                    @OptIn(ExperimentalLayoutApi::class)
+                                    FlowRow(
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                                    ) {
+                                        SaCapabilityBadge("المعرفة", caps.knowledgeEnabled)
+                                        SaCapabilityBadge("الذاكرة", caps.memoryEnabled)
+                                        SaCapabilityBadge("الحسابات", caps.accountActionsEnabled)
+                                        SaCapabilityBadge("السياق متعدد الأدوار", caps.activeContextSync)
+                                        SaCapabilityBadge("مزامنة القواعد (${caps.rulesCount})", caps.rulesSyncEnabled)
+                                        SaCapabilityBadge("تدقيق الجودة", caps.replyQualityGrounding)
+                                        SaCapabilityBadge("مزامنة الإحصاءات", caps.qualityTelemetryEnabled)
+                                        SaCapabilityBadge("الأسئلة المهيكلة", caps.structuredQuestions)
+                                    }
+
+                                    Text(
+                                        text = stringResource(R.string.sa_plugin_skills_title),
+                                        style = MaterialTheme.typography.labelLarge
+                                    )
+                                    @OptIn(ExperimentalLayoutApi::class)
+                                    FlowRow(
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                                        modifier = Modifier.testTag("sa_skills_flow")
+                                    ) {
+                                        SaCapabilityBadge("البحث في المنتجات", caps.skills.productSearch)
+                                        SaCapabilityBadge("العروض والخصومات", caps.skills.offersDiscounts)
+                                        SaCapabilityBadge("سياسات المتجر", caps.skills.storePolicies)
+                                        SaCapabilityBadge("موقع المتجر", caps.skills.storeLocation)
+                                        SaCapabilityBadge("مشاريع وتفضيلات العميل", caps.skills.customerProjects)
+                                    }
+
+                                    Text(
+                                        text = stringResource(R.string.sa_account_actions_detail_title),
+                                        style = MaterialTheme.typography.labelLarge
+                                    )
+                                    @OptIn(ExperimentalLayoutApi::class)
+                                    FlowRow(
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                                        modifier = Modifier.testTag("sa_account_actions_detail_flow")
+                                    ) {
+                                        SaCapabilityBadge(
+                                            "تسجيل حساب جديد",
+                                            caps.accountActionsEnabled && caps.accountActionsDetail.registration
+                                        )
+                                        SaCapabilityBadge(
+                                            "رابط دخول سريع",
+                                            caps.accountActionsEnabled && caps.accountActionsDetail.magicLogin
+                                        )
+                                    }
+
+                                    if (caps.supportedDomains.isNotEmpty()) {
+                                        Text(
+                                            text = stringResource(R.string.sa_supported_domains_title),
+                                            style = MaterialTheme.typography.labelLarge
+                                        )
+                                        @OptIn(ExperimentalLayoutApi::class)
+                                        FlowRow(
+                                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                            verticalArrangement = Arrangement.spacedBy(6.dp),
+                                            modifier = Modifier.testTag("sa_supported_domains_flow")
+                                        ) {
+                                            caps.supportedDomains.forEach { domain ->
+                                                SaCapabilityBadge(
+                                                    label = domainLabelAr(domain),
+                                                    active = caps.memoryEnabled
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+
+                            remoteTelemetry?.takeIf { it.ok }?.let { tel ->
+                                Surface(
+                                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
+                                    shape = RoundedCornerShape(12.dp),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .testTag("sa_remote_telemetry_card")
                                 ) {
-                                    SaCapabilityBadge("المعرفة", caps.knowledgeEnabled)
-                                    SaCapabilityBadge("الذاكرة", caps.memoryEnabled)
-                                    SaCapabilityBadge("الحسابات", caps.accountActionsEnabled)
-                                    SaCapabilityBadge("السياق متعدد الأدوار", caps.activeContextSync)
-                                    SaCapabilityBadge("مزامنة القواعد (${caps.rulesCount})", caps.rulesSyncEnabled)
-                                    SaCapabilityBadge("تدقيق الجودة", caps.replyQualityGrounding)
-                                    SaCapabilityBadge("مزامنة الإحصاءات", caps.qualityTelemetryEnabled)
+                                    Column(
+                                        modifier = Modifier.padding(12.dp),
+                                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                                    ) {
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            horizontalArrangement = Arrangement.SpaceBetween,
+                                            verticalAlignment = Alignment.CenterVertically
+                                        ) {
+                                            Text(
+                                                text = stringResource(R.string.sa_remote_telemetry_title),
+                                                style = MaterialTheme.typography.labelLarge,
+                                                fontWeight = FontWeight.SemiBold
+                                            )
+                                            TextButton(
+                                                onClick = viewModel::fetchRemoteTelemetry,
+                                                enabled = !isSyncingTelemetry,
+                                                modifier = Modifier
+                                                    .minimumInteractiveComponentSize()
+                                                    .testTag("sa_fetch_remote_telemetry_btn")
+                                            ) {
+                                                Text("تحديث")
+                                            }
+                                        }
+                                        Text(
+                                            text = "الرسائل: ${tel.totalMessages} | الردود: ${tel.totalReplies} | النجاح: ${"%.0f".format(tel.successRatePercent)}% | منع التكرار: ${tel.duplicatesPrevented} | ردود المتجر: ${tel.verifiedStoreReplies}",
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                        if (tel.appVersion.isNotBlank()) {
+                                            Text(
+                                                text = "إصدار التطبيق المزامَن: ${tel.appVersion}",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = MaterialTheme.colorScheme.primary
+                                            )
+                                        }
+                                    }
                                 }
                             }
                         }
@@ -674,6 +815,18 @@ private fun SaCapabilityBadge(
             modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
         )
     }
+}
+
+private fun domainLabelAr(domain: String): String = when (domain.trim().lowercase()) {
+    "general" -> "عام"
+    "perfumes" -> "العطور"
+    "skincare" -> "العناية بالبشرة"
+    "shoes" -> "الأحذية"
+    "watches" -> "الساعات"
+    "electronics" -> "الإلكترونيات"
+    "fashion" -> "الأزياء"
+    "home_kitchen" -> "المنزل والمطبخ"
+    else -> domain
 }
 
 
