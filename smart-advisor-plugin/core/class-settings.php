@@ -40,12 +40,18 @@ class SA_Settings {
         if ( ! class_exists( 'SA_Admin_I18n' ) && is_readable( __DIR__ . '/class-admin-i18n.php' ) ) {
             require_once __DIR__ . '/class-admin-i18n.php';
         }
-        $ver = defined( 'MBA_VERSION' ) ? MBA_VERSION : '7.0.1';
+        $ver     = defined( 'MBA_VERSION' ) ? MBA_VERSION : '7.0.2';
+        $css_ver = ( defined( 'MBA_SANDBOX_PATH' ) && is_readable( MBA_SANDBOX_PATH . 'assets/css/sa-admin.css' ) )
+            ? $ver . '-' . (string) @filemtime( MBA_SANDBOX_PATH . 'assets/css/sa-admin.css' )
+            : $ver;
+        $js_ver  = ( defined( 'MBA_SANDBOX_PATH' ) && is_readable( MBA_SANDBOX_PATH . 'assets/js/sa-admin.js' ) )
+            ? $ver . '-' . (string) @filemtime( MBA_SANDBOX_PATH . 'assets/js/sa-admin.js' )
+            : $ver;
         if ( defined( 'MBA_SANDBOX_URL' ) && function_exists( 'wp_enqueue_style' ) ) {
-            wp_enqueue_style( 'sa-admin-ui', MBA_SANDBOX_URL . 'assets/css/sa-admin.css', [], $ver );
+            wp_enqueue_style( 'sa-admin-ui', MBA_SANDBOX_URL . 'assets/css/sa-admin.css', [], $css_ver );
         }
         if ( defined( 'MBA_SANDBOX_URL' ) && function_exists( 'wp_enqueue_script' ) ) {
-            wp_enqueue_script( 'sa-admin-ui', MBA_SANDBOX_URL . 'assets/js/sa-admin.js', [], $ver, true );
+            wp_enqueue_script( 'sa-admin-ui', MBA_SANDBOX_URL . 'assets/js/sa-admin.js', [], $js_ver, true );
             if ( class_exists( 'SA_Admin_I18n' ) && function_exists( 'wp_localize_script' ) ) {
                 wp_localize_script( 'sa-admin-ui', 'SA_ADMIN_I18N', SA_Admin_I18n::get_js_strings() );
             }

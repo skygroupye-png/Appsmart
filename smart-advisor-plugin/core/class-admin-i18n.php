@@ -217,6 +217,8 @@ class SA_Admin_I18n {
             'es_connected_reload'       => self::t( '✅ تم الربط بالتعايش بنجاح! جارٍ تحديث حالة اللوحة...', '✅ Coexistence connected successfully! Refreshing dashboard status...' ),
             'es_exchange_failed'        => self::t( 'فشل إتمام تبادل الرمز أو الربط مع Meta.', 'Failed completing Meta OAuth exchange or onboarding.' ),
             'es_syncing'                => self::t( '⏳ جارٍ إرسال طلب المزامنة إلى Meta...', '⏳ Submitting Coexistence sync request...' ),
+            'es_https_required'         => self::t( 'يتطلب Meta Facebook SDK فتح لوحة التحكم عبر رابط HTTPS لتشغيل نافذة الربط.', 'Meta Facebook SDK requires HTTPS on WordPress admin to open Embedded Signup.' ),
+            'es_save_first'             => self::t( 'لقد عدّلت Meta App ID أو Config ID — اضغط «حفظ إعدادات الواتساب» بالأسفل أولاً ثم اضغط زر الربط.', 'You edited Meta App ID or Config ID — save WhatsApp settings below first, then click Connect.' ),
         ];
     }
 }

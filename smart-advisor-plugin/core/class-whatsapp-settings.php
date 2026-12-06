@@ -1533,7 +1533,13 @@ class SA_WhatsApp_Settings {
                             <button type="button"
                                     id="sa_launch_whatsapp_signup_btn"
                                     class="sa-btn sa-btn--primary sa-connect-meta-btn"
-                                    onclick="if (typeof window.launchWhatsAppSignup === 'function') { window.launchWhatsAppSignup(); }"
+                                    data-app-id="<?php echo esc_attr( SA_WhatsApp_Settings::get_meta_credential_value( 'app_id' ) ); ?>"
+                                    data-config-id="<?php echo esc_attr( SA_WhatsApp_Settings::get_meta_credential_value( 'config_id' ) ); ?>"
+                                    data-graph-version="<?php echo esc_attr( SA_WhatsApp_Settings::get_meta_credential_value( 'graph_version', self::DEFAULT_META_GRAPH_VERSION ) ); ?>"
+                                    data-ajax-url="<?php echo esc_attr( admin_url( 'admin-ajax.php' ) ); ?>"
+                                    data-nonce="<?php echo esc_attr( wp_create_nonce( 'sa_meta_embedded_signup' ) ); ?>"
+                                    data-sync-nonce="<?php echo esc_attr( wp_create_nonce( 'sa_meta_coexistence_sync' ) ); ?>"
+                                    onclick="if (typeof window.launchWhatsAppSignup === 'function') { window.launchWhatsAppSignup(); } else { var b = document.getElementById('sa_embedded_signup_result'); if (b) { b.style.color = '#b91c1c'; b.textContent = '⚠️ <?php echo esc_js( $t( 'لم يتم تحميل ملف سا-أدمن المحدّث (sa-admin.js) بعد أو لا يزال مخزناً في الكاش؛ اضغط Ctrl+F5 وامسح كاش الموقع/المتصفح ثم أعد المحاولة.', 'Updated sa-admin.js script is cached or blocked. Press Ctrl+F5 and clear cache, then retry.' ) ); ?>'; } }"
                                     <?php disabled( ! ( $app_id_stat['configured'] && $config_id_stat['configured'] && $sec_ready && $crypto_ok ) ); ?>>
                                 🔗 <?php echo esc_html( $t( 'ربط WhatsApp Business بالتعايش (Connect with Meta)', 'Connect WhatsApp Business App (Coexistence)' ) ); ?>
                             </button>
@@ -1544,7 +1550,7 @@ class SA_WhatsApp_Settings {
                         </div>
                     </div>
 
-                    <div id="sa_embedded_signup_result" class="sa-help" aria-live="polite" style="margin:10px 0 12px 0;font-weight:600;"></div>
+                    <div id="sa_embedded_signup_result" class="sa-help" aria-live="polite" style="margin:10px 0 12px 0;font-weight:600;min-height:20px;"></div>
 
                     <div class="sa-two-col">
                         <div class="sa-field">

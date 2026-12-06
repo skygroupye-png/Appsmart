@@ -2,7 +2,7 @@
 /**
  * Plugin Name: Smart Advisor – Modular Commerce AI Agent
  * Description: Smart Advisor 7.0.0 Hybrid AI Agent with Meta WhatsApp Cloud API, Coexistence Outbox & Free Drafts, Rich Product Cards, Verified WooCommerce Cart/Order Tools, and AutoMate AI cooperation.
- * Version: 7.0.1
+ * Version: 7.0.2
  * Author: Smart Advisor
  * Text Domain: smart-advisor
  */
@@ -15,7 +15,7 @@ if ( version_compare( PHP_VERSION, '7.4', '<' ) ) {
     return;
 }
 
-if ( ! defined( 'MBA_VERSION' ) ) define( 'MBA_VERSION', '7.0.1' );
+if ( ! defined( 'MBA_VERSION' ) ) define( 'MBA_VERSION', '7.0.2' );
 if ( ! defined( 'MBA_SANDBOX_PATH' ) ) define( 'MBA_SANDBOX_PATH', plugin_dir_path( __FILE__ ) );
 if ( ! defined( 'MBA_SANDBOX_URL' ) ) define( 'MBA_SANDBOX_URL', plugin_dir_url( __FILE__ ) );
 

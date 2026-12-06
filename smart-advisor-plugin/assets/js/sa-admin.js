@@ -385,7 +385,6 @@
     }
 
     // 12. Meta Embedded Signup & WhatsApp Business App Coexistence
-    var esCfg = window.SA_META_EMBEDDED_SIGNUP || null;
     var ALLOWED_META_ORIGINS = [
         'https://www.facebook.com',
         'https://web.facebook.com',
@@ -394,11 +393,36 @@
     ];
     var esState = {
         sdkLoaded: false,
+        sdkAppId: '',
         sdkPromise: null,
         sessionInfo: null,
         authCode: '',
-        exchanging: false
+        exchanging: false,
+        launching: false
     };
+
+    function getEsConfig() {
+        var localized = (window.SA_META_EMBEDDED_SIGNUP && typeof window.SA_META_EMBEDDED_SIGNUP === 'object')
+            ? window.SA_META_EMBEDDED_SIGNUP
+            : {};
+        var btn = document.getElementById('sa_launch_whatsapp_signup_btn');
+        var appId = String(localized.appId || (btn ? btn.getAttribute('data-app-id') || '' : '')).replace(/[^0-9]/g, '');
+        var configId = String(localized.configId || (btn ? btn.getAttribute('data-config-id') || '' : '')).replace(/[^0-9]/g, '');
+        var graphVersion = String(localized.graphVersion || (btn ? btn.getAttribute('data-graph-version') || '' : '') || 'v23.0').trim();
+        var ajaxUrl = String(localized.ajaxUrl || (btn ? btn.getAttribute('data-ajax-url') || '' : '') || (typeof ajaxurl !== 'undefined' ? ajaxurl : ''));
+        var nonce = String(localized.nonce || (btn ? btn.getAttribute('data-nonce') || '' : ''));
+        var syncNonce = String(localized.syncNonce || (btn ? btn.getAttribute('data-sync-nonce') || '' : ''));
+        var sdkUrl = String(localized.sdkUrl || 'https://connect.facebook.net/en_US/sdk.js');
+        return {
+            appId: appId,
+            configId: configId,
+            graphVersion: graphVersion || 'v23.0',
+            ajaxUrl: ajaxUrl,
+            nonce: nonce,
+            syncNonce: syncNonce,
+            sdkUrl: sdkUrl
+        };
+    }
 
     function setEmbeddedSignupStatus(msg, tone) {
         var box = document.getElementById('sa_embedded_signup_result');
@@ -410,6 +434,7 @@
     }
 
     function maybeCompleteEmbeddedSignup() {
+        var esCfg = getEsConfig();
         if (!esCfg || esState.exchanging || !esState.authCode || !esState.sessionInfo) {
             return;
         }
@@ -417,8 +442,11 @@
         if (!info.phone_number_id || !info.waba_id) {
             return;
         }
-        var endpoint = esCfg.ajaxUrl || (typeof ajaxurl !== 'undefined' ? ajaxurl : '');
-        if (!endpoint) return;
+        var endpoint = esCfg.ajaxUrl;
+        if (!endpoint) {
+            setEmbeddedSignupStatus('❌ ' + tr('server_err', 'تعذر تحديد رابط admin-ajax.php'), 'error');
+            return;
+        }
 
         esState.exchanging = true;
         var launchBtn = document.getElementById('sa_launch_whatsapp_signup_btn');
@@ -502,97 +530,206 @@
         }
     });
 
-    function loadFacebookSdk(appId, graphVersion) {
-        if (window.FB && esState.sdkLoaded) {
+    function initFacebookSdkInstance(appId, graphVersion) {
+        if (!window.FB || typeof window.FB.init !== 'function') {
+            return false;
+        }
+        if (!esState.sdkLoaded || esState.sdkAppId !== String(appId)) {
+            window.FB.init({
+                appId: String(appId),
+                cookie: false,
+                status: false,
+                autoLogAppEvents: false,
+                xfbml: false,
+                version: String(graphVersion || 'v23.0')
+            });
+            esState.sdkLoaded = true;
+            esState.sdkAppId = String(appId);
+        }
+        return true;
+    }
+
+    function loadFacebookSdk(appId, graphVersion, sdkUrl) {
+        if (window.FB && initFacebookSdkInstance(appId, graphVersion)) {
             return Promise.resolve(window.FB);
         }
         if (esState.sdkPromise) {
             return esState.sdkPromise;
         }
         esState.sdkPromise = new Promise(function (resolve, reject) {
-            window.fbAsyncInit = function () {
+            var settled = false;
+            var timer = setTimeout(function () {
+                if (settled) return;
+                settled = true;
+                esState.sdkPromise = null;
+                reject(new Error(tr('es_sdk_failed', 'تعذر تحميل Facebook SDK (connect.facebook.net) — تأكد من عدم حجبه عبر مانع الإعلانات أو حماية الخصوصية.')));
+            }, 12000);
+
+            function finishOk() {
+                if (settled) return;
+                clearTimeout(timer);
                 try {
-                    window.FB.init({
-                        appId: String(appId),
-                        autoLogAppEvents: true,
-                        xfbml: true,
-                        version: String(graphVersion || 'v23.0')
-                    });
-                    esState.sdkLoaded = true;
+                    if (!initFacebookSdkInstance(appId, graphVersion)) {
+                        throw new Error('FB.init unavailable');
+                    }
+                    settled = true;
                     resolve(window.FB);
                 } catch (err) {
+                    settled = true;
+                    esState.sdkPromise = null;
                     reject(err);
                 }
-            };
-            if (document.getElementById('facebook-jssdk')) {
-                if (window.FB) {
-                    window.fbAsyncInit();
-                }
+            }
+
+            function finishErr() {
+                if (settled) return;
+                clearTimeout(timer);
+                settled = true;
+                esState.sdkPromise = null;
+                reject(new Error(tr('es_sdk_failed', 'تعذر تحميل Facebook SDK من connect.facebook.net.')));
+            }
+
+            if (window.FB) {
+                finishOk();
                 return;
             }
+
+            var prevAsyncInit = (typeof window.fbAsyncInit === 'function') ? window.fbAsyncInit : null;
+            window.fbAsyncInit = function () {
+                if (prevAsyncInit) {
+                    try { prevAsyncInit(); } catch (e) {}
+                }
+                finishOk();
+            };
+
+            var existingTag = document.getElementById('facebook-jssdk');
+            if (existingTag && existingTag.parentNode) {
+                existingTag.parentNode.removeChild(existingTag);
+            }
+
             var js = document.createElement('script');
             js.id = 'facebook-jssdk';
             js.async = true;
             js.defer = true;
             js.crossOrigin = 'anonymous';
-            js.src = (esCfg && esCfg.sdkUrl) ? esCfg.sdkUrl : 'https://connect.facebook.net/en_US/sdk.js';
-            js.onerror = function () {
-                esState.sdkPromise = null;
-                reject(new Error(tr('es_sdk_failed', 'تعذر تحميل Facebook SDK من connect.facebook.net.')));
+            js.src = sdkUrl || 'https://connect.facebook.net/en_US/sdk.js';
+            js.onload = function () {
+                if (window.FB && !settled) {
+                    finishOk();
+                }
             };
-            document.head.appendChild(js);
+            js.onerror = finishErr;
+            (document.head || document.body || document.documentElement).appendChild(js);
         });
         return esState.sdkPromise;
     }
 
+    function openMetaLoginPopup(FB, cfg) {
+        if (!FB || typeof FB.login !== 'function') {
+            setEmbeddedSignupStatus('❌ ' + tr('es_sdk_failed', 'تعذر تهيئة FB.login من Facebook SDK.'), 'error');
+            return;
+        }
+        setEmbeddedSignupStatus(tr('es_popup_open', '🔐 نافذة Meta مفتوحة — أكمل خطوات ربط WhatsApp Business App...'), 'info');
+        try {
+            FB.login(
+                function (response) {
+                    if (response && response.authResponse && response.authResponse.code) {
+                        esState.authCode = String(response.authResponse.code);
+                        maybeCompleteEmbeddedSignup();
+                    } else {
+                        setEmbeddedSignupStatus('⚠️ ' + tr('es_cancelled', 'تم إلغاء عملية الربط من نافذة Meta أو حجب المتصفح النافذة المنبثقة (اسمح بالنوافذ المنبثقة لهذا الموقع وأعد المحاولة).'), 'error');
+                    }
+                },
+                {
+                    config_id: String(cfg.configId),
+                    response_type: 'code',
+                    override_default_response_type: true,
+                    extras: {
+                        setup: {},
+                        featureType: 'whatsapp_business_app_onboarding',
+                        sessionInfoVersion: '3'
+                    }
+                }
+            );
+        } catch (err) {
+            setEmbeddedSignupStatus('❌ ' + (err && err.message ? err.message : tr('es_sdk_failed', 'تعذر فتح نافذة Meta.')), 'error');
+        }
+    }
+
     function launchWhatsAppSignup() {
-        if (!esCfg || !esCfg.appId || !esCfg.configId) {
-            setEmbeddedSignupStatus('⚠️ ' + tr('es_missing_cfg', 'يرجى حفظ Meta App ID وEmbedded Signup Config ID قبل بدء الربط.'), 'error');
+        if (esState.launching) {
             return;
         }
         var btn = document.getElementById('sa_launch_whatsapp_signup_btn');
-        if (btn && btn.disabled) return;
+        if (btn && btn.disabled) {
+            return;
+        }
+
+        if (window.location && window.location.protocol !== 'https:' &&
+            window.location.hostname !== 'localhost' && window.location.hostname !== '127.0.0.1') {
+            setEmbeddedSignupStatus('⚠️ ' + tr('es_https_required', 'يتطلب Meta Facebook SDK فتح لوحة التحكم عبر رابط HTTPS لتشغيل نافذة الربط.'), 'error');
+            return;
+        }
+
+        var esCfg = getEsConfig();
+        if (!esCfg.appId || !esCfg.configId) {
+            setEmbeddedSignupStatus('⚠️ ' + tr('es_missing_cfg', 'يرجى حفظ Meta App ID وEmbedded Signup Config ID قبل بدء الربط.'), 'error');
+            return;
+        }
+
+        var appInp = document.getElementById('sa_meta_app_id');
+        var cfgInp = document.getElementById('sa_meta_config_id');
+        if ((appInp && appInp.value.trim() && appInp.value.replace(/[^0-9]/g, '') !== esCfg.appId) ||
+            (cfgInp && cfgInp.value.trim() && cfgInp.value.replace(/[^0-9]/g, '') !== esCfg.configId)) {
+            setEmbeddedSignupStatus('⚠️ ' + tr('es_save_first', 'لقد عدّلت Meta App ID أو Config ID — اضغط «حفظ إعدادات الواتساب» بالأسفل أولاً ثم اضغط زر الربط.'), 'error');
+            return;
+        }
 
         esState.authCode = '';
         esState.sessionInfo = null;
+
+        // If Facebook SDK is already loaded, invoke FB.login synchronously inside the click gesture so popups are never blocked.
+        if (window.FB && initFacebookSdkInstance(esCfg.appId, esCfg.graphVersion)) {
+            openMetaLoginPopup(window.FB, esCfg);
+            return;
+        }
+
+        esState.launching = true;
         setEmbeddedSignupStatus(tr('es_loading_sdk', '⏳ جارٍ تحميل Meta Facebook SDK الآمن...'), 'info');
 
-        loadFacebookSdk(esCfg.appId, esCfg.graphVersion || 'v23.0')
+        loadFacebookSdk(esCfg.appId, esCfg.graphVersion, esCfg.sdkUrl)
             .then(function (FB) {
-                setEmbeddedSignupStatus(tr('es_popup_open', '🔐 نافذة Meta مفتوحة — أكمل خطوات ربط WhatsApp Business App...'), 'info');
-                FB.login(
-                    function (response) {
-                        if (response && response.authResponse && response.authResponse.code) {
-                            esState.authCode = String(response.authResponse.code);
-                            maybeCompleteEmbeddedSignup();
-                        } else {
-                            setEmbeddedSignupStatus('⚠️ ' + tr('es_cancelled', 'تم إلغاء عملية الربط من نافذة Meta.'), 'error');
-                        }
-                    },
-                    {
-                        config_id: String(esCfg.configId),
-                        response_type: 'code',
-                        override_default_response_type: true,
-                        extras: {
-                            setup: {},
-                            featureType: 'whatsapp_business_app_onboarding',
-                            sessionInfoVersion: '3'
-                        }
-                    }
-                );
+                esState.launching = false;
+                openMetaLoginPopup(FB, esCfg);
             })
             .catch(function (err) {
+                esState.launching = false;
                 setEmbeddedSignupStatus('❌ ' + (err && err.message ? err.message : tr('es_sdk_failed', 'تعذر تحميل Facebook SDK.')), 'error');
             });
     }
 
-    // Expose required function globally and attach delegated sync actions.
+    // Expose globally and preload SDK silently on the WhatsApp settings page so clicks invoke FB.login synchronously.
     window.launchWhatsAppSignup = launchWhatsAppSignup;
+
+    (function preloadMetaSdkIfConfigured() {
+        var signupBtn = document.getElementById('sa_launch_whatsapp_signup_btn');
+        if (!signupBtn || signupBtn.disabled) return;
+        var cfg = getEsConfig();
+        if (!cfg.appId || !cfg.configId) return;
+        if (window.location && window.location.protocol !== 'https:' &&
+            window.location.hostname !== 'localhost' && window.location.hostname !== '127.0.0.1') {
+            return;
+        }
+        setTimeout(function () {
+            loadFacebookSdk(cfg.appId, cfg.graphVersion, cfg.sdkUrl).catch(function () {});
+        }, 50);
+    })();
 
     document.addEventListener('click', function (e) {
         var syncBtn = e.target.closest('.sa-coexistence-sync-btn');
-        if (!syncBtn || !esCfg) return;
-        if (syncBtn.disabled) return;
+        if (!syncBtn) return;
+        var esCfg = getEsConfig();
+        if (!esCfg || syncBtn.disabled) return;
 
         var syncType = syncBtn.getAttribute('data-sync-type') || 'history';
         var endpoint = esCfg.ajaxUrl || (typeof ajaxurl !== 'undefined' ? ajaxurl : '');
