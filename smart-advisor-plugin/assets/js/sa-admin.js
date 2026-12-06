@@ -762,4 +762,201 @@
                 syncBtn.disabled = false;
             });
     });
+
+    // 13. Custom Instructions Modal (Customer Service AI)
+    var ciModal = document.getElementById('sa-ci-modal');
+    if (ciModal) {
+        var ciOpenBtn = document.getElementById('sa-ci-open-btn');
+        var ciTextarea = document.getElementById('sa-ci-textarea');
+        var ciHidden = document.getElementById('sa-cs-custom-instructions-hidden');
+        var ciPreview = document.getElementById('sa-ci-preview');
+        var ciCountBadge = document.getElementById('sa-ci-count-badge');
+        var ciCharCount = document.getElementById('sa-ci-char-count');
+        var ciStatus = document.getElementById('sa-ci-status');
+        var ciResetBtn = document.getElementById('sa-ci-reset-btn');
+        var ciSaveBtn = document.getElementById('sa-ci-save-btn');
+        var ciLoadBtn = document.getElementById('sa-ci-load-file-btn');
+        var ciFileInput = document.getElementById('sa-ci-file-input');
+        var ciMaxLen = ciTextarea ? (parseInt(ciTextarea.getAttribute('maxlength') || '4000', 10) || 4000) : 4000;
+        var ciSavedValue = ciHidden ? ciHidden.value : (ciTextarea ? ciTextarea.value : '');
+        var ciSaving = false;
+
+        function setCiStatus(msg, tone) {
+            if (!ciStatus) return;
+            ciStatus.textContent = msg || '';
+            ciStatus.style.color = tone === 'error'
+                ? '#b91c1c'
+                : (tone === 'success' ? '#15803d' : '#475569');
+        }
+
+        function updateCiCounters() {
+            if (!ciTextarea) return;
+            var val = ciTextarea.value || '';
+            if (ciCharCount) {
+                ciCharCount.textContent = String(val.length) + ' / ' + String(ciMaxLen);
+            }
+            if (ciSaveBtn) {
+                ciSaveBtn.disabled = ciSaving || (val === ciSavedValue);
+            }
+        }
+
+        function syncSavedUi(newVal) {
+            ciSavedValue = newVal;
+            if (ciHidden) ciHidden.value = newVal;
+            if (ciTextarea) ciTextarea.value = newVal;
+            if (ciPreview) {
+                var emptyTxt = ciSaveBtn ? (ciSaveBtn.getAttribute('data-empty-preview') || '') : '';
+                ciPreview.textContent = newVal.trim().length > 0 ? newVal : emptyTxt;
+            }
+            if (ciCountBadge) {
+                ciCountBadge.textContent = String(newVal.length) + ' / ' + String(ciMaxLen);
+            }
+            updateCiCounters();
+        }
+
+        function openCiModal() {
+            if (ciTextarea) {
+                ciTextarea.value = ciSavedValue;
+            }
+            setCiStatus('', 'info');
+            updateCiCounters();
+            ciModal.classList.add('is-open');
+            ciModal.setAttribute('aria-hidden', 'false');
+            if (ciTextarea) {
+                setTimeout(function () { ciTextarea.focus(); }, 30);
+            }
+        }
+
+        function closeCiModal() {
+            if (ciSaving) return;
+            if (ciTextarea) {
+                ciTextarea.value = ciSavedValue;
+            }
+            setCiStatus('', 'info');
+            updateCiCounters();
+            ciModal.classList.remove('is-open');
+            ciModal.setAttribute('aria-hidden', 'true');
+        }
+
+        if (ciOpenBtn) {
+            ciOpenBtn.addEventListener('click', openCiModal);
+        }
+
+        ciModal.addEventListener('click', function (e) {
+            if (e.target === ciModal || e.target.closest('.sa-ci-close')) {
+                closeCiModal();
+            }
+        });
+
+        document.addEventListener('keydown', function (e) {
+            if (e.key === 'Escape' && ciModal.classList.contains('is-open')) {
+                closeCiModal();
+            }
+        });
+
+        if (ciTextarea) {
+            ciTextarea.addEventListener('input', function () {
+                setCiStatus('', 'info');
+                updateCiCounters();
+            });
+        }
+
+        if (ciResetBtn && ciTextarea) {
+            ciResetBtn.addEventListener('click', function () {
+                var defVal = ciResetBtn.getAttribute('data-default') || '';
+                ciTextarea.value = defVal;
+                setCiStatus(tr('ci_reset_applied', 'تمت استعادة القالب الافتراضي. اضغط «حفظ التغييرات» لتأكيد الحفظ.'), 'info');
+                updateCiCounters();
+                ciTextarea.focus();
+            });
+        }
+
+        if (ciLoadBtn && ciFileInput && ciTextarea) {
+            ciLoadBtn.addEventListener('click', function () {
+                ciFileInput.value = '';
+                ciFileInput.click();
+            });
+
+            ciFileInput.addEventListener('change', function () {
+                var file = ciFileInput.files && ciFileInput.files[0];
+                if (!file) return;
+                var nameLower = String(file.name || '').toLowerCase();
+                var isTextType = (file.type && file.type.indexOf('text/') === 0) || /\.(txt|md)$/.test(nameLower);
+                if (!isTextType) {
+                    setCiStatus('⚠️ ' + tr('ci_file_invalid_type', 'يرجى اختيار ملف نصي فقط (.txt أو .md).'), 'error');
+                    return;
+                }
+                if (file.size > 65536) {
+                    setCiStatus('⚠️ ' + tr('ci_file_too_large', 'حجم الملف كبير جداً (الحد الأقصى 64 كيلوبايت).'), 'error');
+                    return;
+                }
+                var reader = new FileReader();
+                reader.onload = function () {
+                    var content = String(reader.result || '').replace(/\r\n?/g, '\n').trim();
+                    var wasTruncated = content.length > ciMaxLen;
+                    if (wasTruncated) {
+                        content = content.slice(0, ciMaxLen);
+                    }
+                    ciTextarea.value = content;
+                    updateCiCounters();
+                    setCiStatus(
+                        wasTruncated
+                            ? '⚠️ ' + tr('ci_file_truncated', 'تم اقتطاع النص عند الحد الأقصى المسموح (4000 حرف). راجعه ثم احفظ.')
+                            : '✅ ' + tr('ci_file_loaded', 'تم تحميل محتوى الملف. راجعه ثم اضغط «حفظ التغييرات».'),
+                        wasTruncated ? 'error' : 'success'
+                    );
+                    ciTextarea.focus();
+                };
+                reader.onerror = function () {
+                    setCiStatus('❌ ' + tr('ci_save_failed', 'تعذر قراءة الملف المحدد.'), 'error');
+                };
+                reader.readAsText(file, 'UTF-8');
+            });
+        }
+
+        if (ciSaveBtn && ciTextarea) {
+            ciSaveBtn.addEventListener('click', async function () {
+                if (ciSaving || ciSaveBtn.disabled) return;
+                var endpoint = (typeof ajaxurl !== 'undefined') ? ajaxurl : '';
+                var nonce = ciSaveBtn.getAttribute('data-nonce') || '';
+                if (!endpoint || !nonce) return;
+
+                ciSaving = true;
+                updateCiCounters();
+                setCiStatus(tr('ci_saving', '⏳ جارٍ حفظ التعليمات المخصصة...'), 'info');
+
+                try {
+                    var res = await fetch(endpoint, {
+                        method: 'POST',
+                        headers: { 'Content-Type': 'application/x-www-form-urlencoded; charset=UTF-8' },
+                        body: new URLSearchParams({
+                            action: 'sa_save_custom_instructions',
+                            nonce: nonce,
+                            custom_instructions: ciTextarea.value
+                        })
+                    });
+                    var json = await res.json();
+                    if (!json || !json.success) {
+                        throw new Error((json && json.data && json.data.message) ? json.data.message : tr('ci_save_failed', 'تعذر حفظ التعليمات المخصصة.'));
+                    }
+                    var persistedText = (json.data && typeof json.data.custom_instructions === 'string')
+                        ? json.data.custom_instructions
+                        : ciTextarea.value;
+                    syncSavedUi(persistedText);
+                    setCiStatus((json.data && json.data.message) ? json.data.message : tr('ci_saved', '✅ تم حفظ التعليمات المخصصة وتطبيقها على المساعد.'), 'success');
+                    setTimeout(function () {
+                        if (!ciSaving) {
+                            closeCiModal();
+                        }
+                    }, 700);
+                } catch (err) {
+                    setCiStatus('❌ ' + (err && err.message ? err.message : tr('ci_save_failed', 'تعذر حفظ التعليمات المخصصة.')), 'error');
+                } finally {
+                    ciSaving = false;
+                    updateCiCounters();
+                }
+            });
+        }
+    }
 })();
+

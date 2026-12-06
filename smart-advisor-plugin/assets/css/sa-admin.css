@@ -932,3 +932,108 @@
         justify-content: space-between;
     }
 }
+
+/* Custom Instructions Card & Modal (AI Studio style) */
+.sa-ci-preview {
+    margin: 0;
+    padding: 12px 14px;
+    background: var(--sa-surface-muted);
+    border: 1px solid var(--sa-border);
+    border-radius: var(--sa-radius-sm);
+    font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Courier New", monospace;
+    font-size: 12.5px;
+    line-height: 1.65;
+    color: var(--sa-text);
+    white-space: pre-wrap;
+    word-break: break-word;
+    max-height: 180px;
+    overflow-y: auto;
+}
+
+.sa-ci-modal-panel {
+    max-width: 720px;
+}
+
+.sa-ci-subheader {
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+    align-items: flex-start;
+    justify-content: space-between;
+}
+
+.sa-ci-subtitle {
+    margin: 0;
+    font-size: 13px;
+    color: var(--sa-text-muted);
+    line-height: 1.5;
+    flex: 1 1 auto;
+}
+
+.sa-ci-file-wrap {
+    flex-shrink: 0;
+}
+
+.sa-ci-textarea {
+    width: 100%;
+    min-height: 300px;
+    padding: 12px 14px;
+    border: 1px solid var(--sa-border-strong);
+    border-radius: var(--sa-radius-sm);
+    background: var(--sa-surface-muted);
+    color: var(--sa-text);
+    font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Courier New", monospace;
+    font-size: 13px;
+    line-height: 1.65;
+    resize: vertical;
+    box-sizing: border-box;
+}
+
+.sa-ci-textarea:focus {
+    outline: none;
+    background: var(--sa-surface);
+    border-color: var(--sa-primary);
+    box-shadow: 0 0 0 2px rgba(37, 99, 235, 0.16);
+}
+
+.sa-ci-char-row {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+}
+
+.sa-ci-footer {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    padding: 12px 16px;
+    border-top: 1px solid var(--sa-border);
+    background: var(--sa-bg);
+}
+
+.sa-ci-footer-group {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 8px;
+}
+
+#sa-ci-save-btn:disabled {
+    opacity: 0.5;
+    cursor: not-allowed;
+}
+
+@media (min-width: 640px) {
+    .sa-ci-subheader {
+        flex-direction: row;
+        align-items: center;
+    }
+    .sa-ci-textarea {
+        min-height: 340px;
+    }
+}
+

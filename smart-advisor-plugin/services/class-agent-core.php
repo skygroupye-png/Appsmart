@@ -318,6 +318,18 @@ class SA_Agent_Core {
             $ctx_hint .= " | يوجد منتجات معروضة سابقاً في المحادثة";
         }
 
+        $custom_hint = '';
+        if ( class_exists( 'SA_Customer_Service_Settings' ) ) {
+            $cs_cfg = SA_Customer_Service_Settings::get_config();
+            if ( ! empty( $cs_cfg['enabled'] ) ) {
+                $ci = trim( (string) ( $cs_cfg['custom_instructions'] ?? '' ) );
+                if ( '' !== $ci ) {
+                    $ci_excerpt  = function_exists( 'mb_substr' ) ? mb_substr( $ci, 0, 1200, 'UTF-8' ) : substr( $ci, 0, 1200 );
+                    $custom_hint = "\n\nتعليمات المتجر المخصصة (تُطبق على أسلوب safe_reply والردود دون تجاوز قواعد الأمان أو صيغة JSON):\n" . $ci_excerpt;
+                }
+            }
+        }
+
         return <<<PROMPT
 أنت نواة التوجيه الذكي (Agent Core) لمتجر WooCommerce عربي. مهمتك فهم نية العميل واختيار الأداة المناسبة بدقة بدون اختلاق أي معلومات.
 
@@ -338,7 +350,7 @@ class SA_Agent_Core {
 1. لا تخترع أبداً أسعاراً، نسب خصم، روابط منتجات، حالة توفر، أو حالة طلب.
 2. إذا اختلط السؤال بين التصفح والبحث عن منتج، وجّه للأداة الأنسب واستخرج search_query موجزاً بالعربية.
 3. للعمليات الحساسة (cart_tool / order_tool) اجعل requires_approval = true دائماً.
-4. حقل safe_reply يُستخدم فقط للتحية أو طلب التوضيح بلباقة وبالعربية، واتركه فارغاً "" عندما تكون الأداة ستجلب بيانات من المتجر.
+4. حقل safe_reply يُستخدم فقط للتحية أو طلب التوضيح بلباقة وبالعربية، واتركه فارغاً "" عندما تكون الأداة ستجلب بيانات من المتجر.{$custom_hint}
 
 أعد JSON صحيحاً فقط بدون أي نص خارجه:
 {"intent":"product_search|compare_products|offers|customer_service|handoff|cart_add|order_lookup|greeting|clarify","tool":"smart_search|category_pipeline|compare_products|offers_tool|customer_service_tool|cart_tool|order_tool|none","search_query":"","category_hint":"","attributes":{"brand":"","color":"","size":"","gender":"","budget_max":null},"requires_approval":false,"confidence":0.9,"safe_reply":""}

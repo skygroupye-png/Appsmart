@@ -219,6 +219,14 @@ class SA_Admin_I18n {
             'es_syncing'                => self::t( '⏳ جارٍ إرسال طلب المزامنة إلى Meta...', '⏳ Submitting Coexistence sync request...' ),
             'es_https_required'         => self::t( 'يتطلب Meta Facebook SDK فتح لوحة التحكم عبر رابط HTTPS لتشغيل نافذة الربط.', 'Meta Facebook SDK requires HTTPS on WordPress admin to open Embedded Signup.' ),
             'es_save_first'             => self::t( 'لقد عدّلت Meta App ID أو Config ID — اضغط «حفظ إعدادات الواتساب» بالأسفل أولاً ثم اضغط زر الربط.', 'You edited Meta App ID or Config ID — save WhatsApp settings below first, then click Connect.' ),
+            'ci_saving'                 => self::t( '⏳ جارٍ حفظ التعليمات المخصصة...', '⏳ Saving custom instructions...' ),
+            'ci_saved'                  => self::t( '✅ تم حفظ التعليمات المخصصة وتطبيقها على المساعد.', '✅ Custom instructions saved and applied.' ),
+            'ci_save_failed'            => self::t( 'تعذر حفظ التعليمات المخصصة.', 'Failed to save custom instructions.' ),
+            'ci_reset_applied'          => self::t( 'تمت استعادة القالب الافتراضي. اضغط «حفظ التغييرات» لتأكيد الحفظ.', 'Default store template loaded. Click "Save changes" to apply.' ),
+            'ci_file_loaded'            => self::t( 'تم تحميل محتوى الملف. راجعه ثم اضغط «حفظ التغييرات».', 'File content loaded. Review and click "Save changes".' ),
+            'ci_file_invalid_type'      => self::t( 'يرجى اختيار ملف نصي فقط (.txt أو .md).', 'Please select a plain text file (.txt or .md).' ),
+            'ci_file_too_large'         => self::t( 'حجم الملف كبير جداً (الحد الأقصى 64 كيلوبايت).', 'File is too large (max 64 KB).' ),
+            'ci_file_truncated'         => self::t( 'تم اقتطاع النص عند الحد الأقصى المسموح (4000 حرف). راجعه ثم احفظ.', 'Text was trimmed to the 4000-character limit. Review before saving.' ),
         ];
     }
 }

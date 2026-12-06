@@ -6,6 +6,7 @@ if ( ! defined( 'ABSPATH' ) ) exit;
 
 class SA_Customer_Service_Settings {
     const OPTION = 'sa_customer_service_config';
+    const MAX_CUSTOM_INSTRUCTIONS_LEN = 4000;
 
     private static function t( $ar, $en ) {
         if ( ! class_exists( 'SA_Admin_I18n' ) && is_readable( __DIR__ . '/class-admin-i18n.php' ) ) {
@@ -25,6 +26,39 @@ class SA_Customer_Service_Settings {
         add_action( 'admin_menu', [ __CLASS__, 'menu' ], 40 );
         add_action( 'admin_post_sa_save_customer_service', [ __CLASS__, 'save' ] );
         add_action( 'wp_ajax_sa_test_customer_service', [ __CLASS__, 'test' ] );
+        add_action( 'wp_ajax_sa_save_custom_instructions', [ __CLASS__, 'ajax_save_custom_instructions' ] );
+    }
+
+    public static function default_custom_instructions() {
+        return "## 1. تحقق وافهم قبل الإجابة\n"
+            . "- اقرأ سؤال العميل وسياق المحادثة بدقة قبل صياغة الرد.\n"
+            . "- إذا كان طلب العميل يحتمل أكثر من خيار أو ينقصه تفصيل (المقاس، الميزانية، الفئة)، اسأله بوضوح ولا تخمّن.\n"
+            . "- اعتمد فقط على بيانات المتجر وسياساته الموثقة.\n\n"
+            . "## 2. اجعلها بسيطة ومباشرة\n"
+            . "- قدّم إجابة واضحة ومختصرة تخدم العميل بأقل كلام.\n"
+            . "- لا تضف وعوداً أو تفاصيل غير مطلوبة.\n\n"
+            . "## 3. التزم ببيانات المتجر فقط\n"
+            . "- لا تخترع أسعاراً أو خصومات أو كوبونات أو مدة توصيل غير مؤكدة.\n"
+            . "- لا تغيّر أو تعدّل طلبات العميل أو تدّعِ تنفيذ إجراء غير متاح برمجياً.\n\n"
+            . "## 4. حدّد الدقة وتأكد قبل التأكيد\n"
+            . "- عند غياب معلومة مؤكدة، صرّح بذلك بلباقة ووجّه العميل لفريق خدمة العملاء.";
+    }
+
+    public static function sanitize_custom_instructions( $raw ) {
+        $text = str_replace( [ "\r\n", "\r" ], "\n", (string) $raw );
+        $text = function_exists( 'sanitize_textarea_field' )
+            ? sanitize_textarea_field( $text )
+            : trim( strip_tags( $text ) );
+        $text = trim( (string) $text );
+        if ( '' !== $text ) {
+            $text = function_exists( 'mb_substr' )
+                ? mb_substr( $text, 0, self::MAX_CUSTOM_INSTRUCTIONS_LEN, 'UTF-8' )
+                : substr( $text, 0, self::MAX_CUSTOM_INSTRUCTIONS_LEN );
+        }
+        if ( class_exists( 'SA_Settings' ) ) {
+            $text = (string) SA_Settings::ensure_db_storable( $text );
+        }
+        return $text;
     }
 
     public static function defaults() {
@@ -35,6 +69,7 @@ class SA_Customer_Service_Settings {
             'verbosity' => 'balanced',
             'language' => 'auto',
             'welcome_message' => 'مرحباً بك! كيف يمكنني مساعدتك اليوم؟',
+            'custom_instructions' => self::default_custom_instructions(),
             'store_context' => '',
             'store_address' => '',
             'store_map_url' => '',
@@ -83,6 +118,9 @@ class SA_Customer_Service_Settings {
         $map_url     = class_exists( 'SA_Settings' )
             ? SA_Settings::sanitize_http_url( $raw_map_url, self::OPTION )
             : esc_url_raw( trim( (string) $raw_map_url ), [ 'http', 'https' ] );
+        $custom_instructions = array_key_exists( 'custom_instructions', $in )
+            ? self::sanitize_custom_instructions( $in['custom_instructions'] )
+            : ( array_key_exists( 'custom_instructions', $old ) ? (string) $old['custom_instructions'] : self::default_custom_instructions() );
         $clean = [
             'enabled' => isset( $in['enabled'] ) ? 1 : 0,
             'assistant_name' => sanitize_text_field( $in['assistant_name'] ?? $old['assistant_name'] ),
@@ -90,6 +128,7 @@ class SA_Customer_Service_Settings {
             'verbosity' => in_array( $in['verbosity'] ?? '', $valid_verbosity, true ) ? $in['verbosity'] : $old['verbosity'],
             'language' => in_array( $in['language'] ?? '', $valid_languages, true ) ? $in['language'] : $old['language'],
             'welcome_message' => sanitize_textarea_field( $in['welcome_message'] ?? '' ),
+            'custom_instructions' => $custom_instructions,
             'store_context' => sanitize_textarea_field( $in['store_context'] ?? '' ),
             'store_address' => sanitize_textarea_field( $in['store_address'] ?? '' ),
             'store_map_url' => $map_url,
@@ -159,6 +198,10 @@ class SA_Customer_Service_Settings {
         $mem_enabled = ! empty( $wa_cfg['memory_sync_enabled'] );
         $mem_days    = absint( $wa_cfg['memory_retention_days'] ?? 30 );
         $cs_nonce    = wp_create_nonce( 'sa_test_customer_service' );
+        $ci_nonce    = wp_create_nonce( 'sa_save_custom_instructions' );
+        $ci_text     = (string) ( $c['custom_instructions'] ?? self::default_custom_instructions() );
+        $ci_default  = self::default_custom_instructions();
+        $ci_len      = function_exists( 'mb_strlen' ) ? mb_strlen( $ci_text, 'UTF-8' ) : strlen( $ci_text );
         $lang_map    = [
             'auto' => self::t( 'تلقائي حسب العميل', 'Auto-detect customer' ),
             'ar'   => self::t( 'العربية', 'Arabic' ),
@@ -376,6 +419,22 @@ class SA_Customer_Service_Settings {
                     </div>
                 </div>
 
+                <!-- 2.5 Custom Instructions Summary Card -->
+                <div class="sa-card">
+                    <div class="sa-card-head">
+                        <div class="sa-card-title-group">
+                            <h2 class="sa-card-title"><?php echo esc_html( self::t( '📝 التعليمات المخصصة للمساعد (Custom Instructions)', '📝 Assistant Custom Instructions' ) ); ?></h2>
+                            <p class="sa-card-desc"><?php echo esc_html( self::t( 'أضف تعليمات مخصصة لمساعدك للتحكم في الأسلوب وإضافة قواعد ومعلومات محددة للمتجر دون تغيير قواعد أمان WooCommerce.', 'Add custom instructions to guide response style, store rules, and specific guidance without overriding WooCommerce safety boundaries.' ) ); ?></p>
+                        </div>
+                        <div class="sa-btn-row">
+                            <span class="sa-badge sa-badge--primary" id="sa-ci-count-badge"><?php echo (int) $ci_len; ?> / <?php echo (int) self::MAX_CUSTOM_INSTRUCTIONS_LEN; ?></span>
+                            <button type="button" class="sa-btn sa-btn--primary sa-btn--sm" id="sa-ci-open-btn"><?php echo esc_html( self::t( '✏️ تحرير التعليمات', '✏️ Edit Instructions' ) ); ?></button>
+                        </div>
+                    </div>
+                    <input type="hidden" id="sa-cs-custom-instructions-hidden" name="sa_cs[custom_instructions]" value="<?php echo esc_attr( $ci_text ); ?>">
+                    <pre id="sa-ci-preview" class="sa-ci-preview"><?php echo '' !== trim( $ci_text ) ? esc_html( $ci_text ) : esc_html( self::t( 'لا توجد تعليمات مخصصة حالياً. اضغط «تحرير التعليمات» للإضافة أو استعادة القالب الافتراضي.', 'No custom instructions set. Click "Edit Instructions" to add or load the default template.' ) ); ?></pre>
+                </div>
+
                 <div class="sa-save-bar">
                     <span class="sa-help"><?php echo esc_html( self::t( 'يتم حفظ جميع الحقول والتحقق من تخزينها وتحديث ذاكرة التوجيه المؤقتة مباشرة.', 'All fields are verified on save and composer instruction cache is cleared immediately.' ) ); ?></span>
                     <?php submit_button( self::t( '💾 حفظ إعدادات خدمة العملاء', '💾 Save Customer Service Settings' ) ); ?>
@@ -410,6 +469,39 @@ class SA_Customer_Service_Settings {
                     <pre id="sa-cs-test-output" class="sa-modal-pre" style="display:none;max-height:360px;background:#fff;"></pre>
                 </div>
             </div>
+
+            <!-- Custom Instructions Modal (AI Studio style) -->
+            <div id="sa-ci-modal" class="sa-modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="sa-ci-modal-title" aria-hidden="true">
+                <div class="sa-modal-panel sa-ci-modal-panel" dir="<?php echo esc_attr( $dir ); ?>">
+                    <div class="sa-modal-head">
+                        <h2 id="sa-ci-modal-title" style="margin:0;font-size:17px;font-weight:700;"><?php echo esc_html( self::t( 'التعليمات', 'Custom Instructions' ) ); ?></h2>
+                        <button type="button" class="sa-btn sa-btn--sm sa-ci-close" aria-label="<?php echo esc_attr( self::t( 'إغلاق', 'Close' ) ); ?>">✕</button>
+                    </div>
+                    <div class="sa-modal-body">
+                        <div class="sa-ci-subheader">
+                            <p class="sa-ci-subtitle"><?php echo esc_html( self::t( 'أضف تعليمات مخصصة لمساعدك للتحكم في الأسلوب والردود وإضافة معلومات محددة والمزيد.', 'Add custom instructions for your assistant to control tone, responses, specific store details, and more.' ) ); ?></p>
+                            <div class="sa-ci-file-wrap">
+                                <input type="file" id="sa-ci-file-input" accept=".txt,.md,text/plain,text/markdown" hidden>
+                                <button type="button" class="sa-btn sa-btn--sm" id="sa-ci-load-file-btn"><?php echo esc_html( self::t( '📄 تحميل ملف', '📄 Load file' ) ); ?></button>
+                            </div>
+                        </div>
+
+                        <textarea id="sa-ci-textarea" class="sa-ci-textarea" rows="14" maxlength="<?php echo (int) self::MAX_CUSTOM_INSTRUCTIONS_LEN; ?>" placeholder="<?php echo esc_attr( self::t( 'اكتب تعليمات المساعد هنا بصيغة نص أو Markdown...', 'Write custom assistant instructions here (plain text or Markdown)...' ) ); ?>"><?php echo esc_textarea( $ci_text ); ?></textarea>
+
+                        <div class="sa-ci-char-row">
+                            <span id="sa-ci-status" class="sa-help" aria-live="polite"></span>
+                            <span id="sa-ci-char-count" class="sa-help" dir="ltr"><?php echo (int) $ci_len; ?> / <?php echo (int) self::MAX_CUSTOM_INSTRUCTIONS_LEN; ?></span>
+                        </div>
+                    </div>
+                    <div class="sa-ci-footer">
+                        <button type="button" class="sa-btn sa-btn--sm" id="sa-ci-reset-btn" data-default="<?php echo esc_attr( $ci_default ); ?>"><?php echo esc_html( self::t( 'إعادة تعيين', 'Reset' ) ); ?></button>
+                        <div class="sa-ci-footer-group">
+                            <button type="button" class="sa-btn sa-btn--sm sa-ci-close" id="sa-ci-cancel-btn"><?php echo esc_html( self::t( 'إلغاء', 'Cancel' ) ); ?></button>
+                            <button type="button" class="sa-btn sa-btn--primary sa-btn--sm" id="sa-ci-save-btn" data-nonce="<?php echo esc_attr( $ci_nonce ); ?>" data-empty-preview="<?php echo esc_attr( self::t( 'لا توجد تعليمات مخصصة حالياً. اضغط «تحرير التعليمات» للإضافة أو استعادة القالب الافتراضي.', 'No custom instructions set. Click "Edit Instructions" to add or load the default template.' ) ); ?>" disabled><?php echo esc_html( self::t( 'حفظ التغييرات', 'Save changes' ) ); ?></button>
+                        </div>
+                    </div>
+                </div>
+            </div>
         </div>
         <?php
     }
@@ -436,7 +528,55 @@ class SA_Customer_Service_Settings {
         if ( trim( $c['handoff_keywords'] ) !== '' ) $parts[] = 'مؤشرات تستدعي طلب دعم بشري أو توضيحاً إضافياً: ' . $c['handoff_keywords'];
         if ( trim( $c['handoff_message'] ) !== '' ) $parts[] = 'صياغة مقترحة عند الحاجة لموظف: ' . $c['handoff_message'];
         $parts[] = 'الصلاحيات التنفيذية: لا تنفذ ولا تدّعِ تنفيذ أي عملية داخل المتجر. أضف للسلة أو اطلع على الطلب أو تعدّل الطلب أو تصدر كوبون فقط إذا كان التكامل البرمجي الآمن متاحاً ومفعلاً فعلياً.';
-        return "\n\nتعليمات خدمة العملاء القابلة للضبط:\n- " . implode( "\n- ", $parts );
+        $out = "\n\nتعليمات خدمة العملاء القابلة للضبط:\n- " . implode( "\n- ", $parts );
+        $custom = trim( (string) ( $c['custom_instructions'] ?? '' ) );
+        if ( '' !== $custom ) {
+            $out .= "\n\nتعليمات المتجر المخصصة (تُطبّق مع عدم تجاوز قواعد الأمان وبيانات WooCommerce الحقيقية):\n" . $custom;
+        }
+        return $out;
+    }
+
+    public static function ajax_save_custom_instructions() {
+        if ( ! current_user_can( 'manage_options' ) ) {
+            wp_send_json_error( [ 'message' => self::t( 'غير مصرح.', 'Unauthorized.' ) ], 403 );
+        }
+        check_ajax_referer( 'sa_save_custom_instructions', 'nonce' );
+
+        $raw = isset( $_POST['custom_instructions'] ) ? wp_unslash( $_POST['custom_instructions'] ) : '';
+        $clean_text = self::sanitize_custom_instructions( $raw );
+
+        $saved = get_option( self::OPTION, [] );
+        if ( ! is_array( $saved ) ) {
+            $saved = [];
+        }
+        $merged = array_merge( self::defaults(), $saved );
+        $merged['custom_instructions'] = $clean_text;
+
+        if ( class_exists( 'SA_Customer_Service_Composer' ) && method_exists( 'SA_Customer_Service_Composer', 'reset_cache' ) ) {
+            SA_Customer_Service_Composer::reset_cache();
+        }
+        if ( class_exists( 'SA_Settings' ) ) {
+            $merged = SA_Settings::ensure_db_storable( $merged );
+        }
+        update_option( self::OPTION, $merged, false );
+
+        if ( class_exists( 'SA_Settings' ) ) {
+            SA_Settings::clear_option_cache( self::OPTION );
+            $persisted = SA_Settings::verify_persisted( self::OPTION, $merged );
+        } else {
+            $persisted = ( get_option( self::OPTION ) === $merged );
+        }
+        if ( ! $persisted ) {
+            wp_send_json_error( [ 'message' => self::t( 'تعذر حفظ التعليمات المخصصة في قاعدة البيانات.', 'Failed to persist custom instructions in the database.' ) ], 500 );
+        }
+
+        $len = function_exists( 'mb_strlen' ) ? mb_strlen( $clean_text, 'UTF-8' ) : strlen( $clean_text );
+        wp_send_json_success( [
+            'custom_instructions' => $clean_text,
+            'length'              => $len,
+            'max_length'          => self::MAX_CUSTOM_INSTRUCTIONS_LEN,
+            'message'             => self::t( '✅ تم حفظ التعليمات المخصصة وتطبيقها على المساعد.', '✅ Custom instructions saved and applied.' ),
+        ] );
     }
 
     public static function test() {
