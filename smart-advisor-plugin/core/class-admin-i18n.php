@@ -207,7 +207,16 @@ class SA_Admin_I18n {
             'cs_test_failed'      => self::t( 'تعذر الاختبار', 'Test failed' ),
             'cs_done_prefix'      => self::t( '✅ اكتمل الاختبار (المسار: ', '✅ Preview complete (path: ' ),
             'cs_done_suffix'      => ')',
-            'modal_default_title' => self::t( 'تفاصيل الرسالة', 'Message Details' ),
+            'modal_default_title'       => self::t( 'تفاصيل الرسالة', 'Message Details' ),
+            'es_missing_cfg'            => self::t( 'يرجى حفظ Meta App ID وEmbedded Signup Config ID قبل بدء الربط.', 'Please save Meta App ID and Embedded Signup Config ID before launching signup.' ),
+            'es_loading_sdk'            => self::t( '⏳ جارٍ تحميل Meta Facebook SDK الآمن...', '⏳ Loading official Meta Facebook SDK...' ),
+            'es_sdk_failed'             => self::t( 'تعذر تحميل Facebook SDK من connect.facebook.net.', 'Failed to load Facebook SDK from connect.facebook.net.' ),
+            'es_popup_open'             => self::t( '🔐 نافذة Meta مفتوحة — أكمل خطوات ربط WhatsApp Business App...', '🔐 Meta popup opened — complete WhatsApp Business App onboarding...' ),
+            'es_cancelled'              => self::t( 'تم إلغاء عملية الربط من نافذة Meta.', 'Embedded Signup was cancelled.' ),
+            'es_exchanging'             => self::t( '⏳ تم استلام رمز التفويض؛ جارٍ التبادل الآمن على الخادم والتشفير (AES-256-GCM)...', '⏳ Authorization code received; completing secure server-side exchange & AES-256-GCM encryption...' ),
+            'es_connected_reload'       => self::t( '✅ تم الربط بالتعايش بنجاح! جارٍ تحديث حالة اللوحة...', '✅ Coexistence connected successfully! Refreshing dashboard status...' ),
+            'es_exchange_failed'        => self::t( 'فشل إتمام تبادل الرمز أو الربط مع Meta.', 'Failed completing Meta OAuth exchange or onboarding.' ),
+            'es_syncing'                => self::t( '⏳ جارٍ إرسال طلب المزامنة إلى Meta...', '⏳ Submitting Coexistence sync request...' ),
         ];
     }
 }

@@ -904,95 +904,149 @@ class SA_WhatsApp_Outbox {
         return false !== $updated;
     }
 
-    /**
-     * Record that merchant replied manually from WhatsApp Business app (smb_message_echoes).
-     * Closes open DRAFT_READY / QUEUED items for this recipient and marks human-echo cooldown active.
-     */
-    public static function mark_phone_echo( $recipient_phone, $echo_wamid = '', $window_minutes = 30, $cooldown_seconds = 900 ) {
-        $digits = preg_replace( '/[^0-9]/', '', (string) $recipient_phone );
-        if ( '' === $digits ) {
-            return [ 'closed_count' => 0, 'resolved_id' => 0 ];
-        }
-        $sender_hash = self::hash_sender( $digits );
+	/**
+	 * Normalize recipient identifier (phone digits primary; BSUID fallback for Meta Coexistence echoes).
+	 *
+	 * @param string $recipient_or_bsuid Phone number or bsuid: prefixed user ID.
+	 * @return string Empty string if invalid.
+	 */
+	private static function normalize_recipient_identity( $recipient_or_bsuid ) {
+		$raw = trim( (string) $recipient_or_bsuid );
+		if ( '' === $raw ) {
+			return '';
+		}
+		if ( 0 === stripos( $raw, 'bsuid:' ) ) {
+			$clean = strtolower( preg_replace( '/[^a-zA-Z0-9._\-]/', '', substr( $raw, 6 ) ) );
+			return '' !== $clean ? 'bsuid:' . substr( $clean, 0, 120 ) : '';
+		}
+		$digits = preg_replace( '/[^0-9]/', '', $raw );
+		if ( '' !== $digits ) {
+			return $digits;
+		}
+		$bsuid = strtolower( preg_replace( '/[^a-zA-Z0-9._\-]/', '', $raw ) );
+		return '' !== $bsuid ? 'bsuid:' . substr( $bsuid, 0, 120 ) : '';
+	}
 
-        // Mark human-echo cooldown so bot pauses auto-replies while merchant is actively handling chat from phone.
-        $ttl = max( 60, min( 7200, (int) $cooldown_seconds ) );
-        if ( function_exists( 'set_transient' ) ) {
-            set_transient( 'sa_wa_phone_echo_' . substr( $sender_hash, 0, 32 ), time() + $ttl, $ttl );
-        }
+	/**
+	 * Record that merchant replied manually from WhatsApp Business app (smb_message_echoes).
+	 * Closes open DRAFT_READY / QUEUED items for this recipient and marks human-echo cooldown active.
+	 */
+	public static function mark_phone_echo( $recipient_phone, $echo_wamid = '', $window_minutes = 30, $cooldown_seconds = 900, $activate_cooldown = true ) {
+		$identity = self::normalize_recipient_identity( $recipient_phone );
+		if ( '' === $identity ) {
+			return [ 'closed_count' => 0, 'resolved_id' => 0 ];
+		}
+		$sender_hash = self::hash_sender( $identity );
 
-        global $wpdb;
-        $table  = $wpdb->prefix . self::TABLE_OUTBOX;
-        $now    = gmdate( 'Y-m-d H:i:s', time() );
-        $cutoff = gmdate( 'Y-m-d H:i:s', time() - ( max( 1, (int) $window_minutes ) * 60 ) );
-        $wamid  = substr( sanitize_text_field( (string) $echo_wamid ), 0, 191 );
+		// Mark human-echo cooldown so bot pauses auto-replies while merchant is actively handling chat from phone.
+		if ( $activate_cooldown ) {
+			$ttl = max( 60, min( 7200, (int) $cooldown_seconds ) );
+			if ( function_exists( 'set_transient' ) ) {
+				set_transient( 'sa_wa_phone_echo_' . substr( $sender_hash, 0, 32 ), time() + $ttl, $ttl );
+			}
+		}
 
-        $open_rows = $wpdb->get_results( $wpdb->prepare(
-            "SELECT id, status FROM {$table}
-             WHERE sender_hash = %s
-               AND status IN (%s, %s)
-               AND updated_at >= %s
-             ORDER BY id DESC
-             LIMIT 10",
-            $sender_hash,
-            self::STATUS_DRAFT_READY,
-            self::STATUS_QUEUED,
-            $cutoff
-        ), ARRAY_A );
+		global $wpdb;
+		$table  = $wpdb->prefix . self::TABLE_OUTBOX;
+		$now    = gmdate( 'Y-m-d H:i:s', time() );
+		$cutoff = gmdate( 'Y-m-d H:i:s', time() - ( max( 1, (int) $window_minutes ) * 60 ) );
+		$wamid  = substr( sanitize_text_field( (string) $echo_wamid ), 0, 191 );
 
-        if ( ! $open_rows ) {
-            return [ 'closed_count' => 0, 'resolved_id' => 0 ];
-        }
+		$open_rows = $wpdb->get_results( $wpdb->prepare(
+			"SELECT id, status FROM {$table}
+			 WHERE sender_hash = %s
+			   AND status IN (%s, %s)
+			   AND updated_at >= %s
+			 ORDER BY id DESC
+			 LIMIT 10",
+			$sender_hash,
+			self::STATUS_DRAFT_READY,
+			self::STATUS_QUEUED,
+			$cutoff
+		), ARRAY_A );
 
-        $closed = 0;
-        $resolved_id = 0;
-        $echo_wamid_sql = '' !== $wamid ? '%s' : 'NULL';
-        foreach ( $open_rows as $idx => $open ) {
-            $id = (int) $open['id'];
-            $new_status = ( 0 === $idx ) ? self::STATUS_SENT_VIA_PHONE_ECHO : self::STATUS_SUPERSEDED_BY_PHONE;
-            $params = [ $new_status ];
-            if ( '' !== $wamid ) {
-                $params[] = $wamid;
-            }
-            $params[] = $now;
-            $params[] = $now;
-            $params[] = $id;
-            $params[] = self::STATUS_DRAFT_READY;
-            $params[] = self::STATUS_QUEUED;
+		if ( ! $open_rows ) {
+			return [ 'closed_count' => 0, 'resolved_id' => 0 ];
+		}
 
-            $res = $wpdb->query( $wpdb->prepare(
-                "UPDATE {$table}
-                 SET status = %s,
-                     echo_wamid = {$echo_wamid_sql},
-                     sent_at = COALESCE(sent_at, %s),
-                     updated_at = %s
-                 WHERE id = %d
-                   AND status IN (%s, %s)",
-                $params
-            ) );
-            if ( 1 === (int) $res ) {
-                $closed++;
-                if ( 0 === $resolved_id ) {
-                    $resolved_id = $id;
-                }
-            }
-        }
+		$closed = 0;
+		$resolved_id = 0;
+		$echo_wamid_sql = '' !== $wamid ? '%s' : 'NULL';
+		foreach ( $open_rows as $idx => $open ) {
+			$id = (int) $open['id'];
+			$new_status = ( 0 === $idx ) ? self::STATUS_SENT_VIA_PHONE_ECHO : self::STATUS_SUPERSEDED_BY_PHONE;
+			$params = [ $new_status ];
+			if ( '' !== $wamid ) {
+				$params[] = $wamid;
+			}
+			$params[] = $now;
+			$params[] = $now;
+			$params[] = $id;
+			$params[] = self::STATUS_DRAFT_READY;
+			$params[] = self::STATUS_QUEUED;
 
-        return [ 'closed_count' => $closed, 'resolved_id' => $resolved_id ];
-    }
+			$res = $wpdb->query( $wpdb->prepare(
+				"UPDATE {$table}
+				 SET status = %s,
+				     echo_wamid = {$echo_wamid_sql},
+				     sent_at = COALESCE(sent_at, %s),
+				     updated_at = %s
+				 WHERE id = %d
+				   AND status IN (%s, %s)",
+				$params
+			) );
+			if ( 1 === (int) $res ) {
+				$closed++;
+				if ( 0 === $resolved_id ) {
+					$resolved_id = $id;
+				}
+			}
+		}
 
-    /**
-     * Check whether the merchant recently replied directly from phone for this recipient.
-     */
-    public static function is_phone_echo_active( $recipient_phone ) {
-        $digits = preg_replace( '/[^0-9]/', '', (string) $recipient_phone );
-        if ( '' === $digits || ! function_exists( 'get_transient' ) ) {
-            return false;
-        }
-        $sender_hash = self::hash_sender( $digits );
-        $until = get_transient( 'sa_wa_phone_echo_' . substr( $sender_hash, 0, 32 ) );
-        return is_numeric( $until ) && (int) $until > time();
-    }
+		return [ 'closed_count' => $closed, 'resolved_id' => $resolved_id ];
+	}
+
+	/**
+	 * Check whether the merchant recently replied directly from phone for this recipient.
+	 */
+	public static function is_phone_echo_active( $recipient_phone ) {
+		return self::get_phone_echo_cooldown_remaining( $recipient_phone ) > 0;
+	}
+
+	/**
+	 * Return remaining seconds for an active phone-echo cooldown (0 when inactive).
+	 */
+	public static function get_phone_echo_cooldown_remaining( $recipient_phone ) {
+		$identity = self::normalize_recipient_identity( $recipient_phone );
+		if ( '' === $identity || ! function_exists( 'get_transient' ) ) {
+			return 0;
+		}
+		$sender_hash = self::hash_sender( $identity );
+		$until       = get_transient( 'sa_wa_phone_echo_' . substr( $sender_hash, 0, 32 ) );
+		if ( ! is_numeric( $until ) ) {
+			return 0;
+		}
+		return max( 0, (int) $until - time() );
+	}
+
+	/**
+	 * Manually clear an active phone-echo cooldown so automated replies resume immediately.
+	 */
+	public static function clear_phone_echo_cooldown( $recipient_phone ) {
+		$identity = self::normalize_recipient_identity( $recipient_phone );
+		if ( '' === $identity ) {
+			return false;
+		}
+		$sender_hash = self::hash_sender( $identity );
+		$key         = 'sa_wa_phone_echo_' . substr( $sender_hash, 0, 32 );
+		if ( function_exists( 'delete_transient' ) ) {
+			return (bool) delete_transient( $key );
+		}
+		if ( function_exists( 'set_transient' ) ) {
+			return (bool) set_transient( $key, 0, 1 );
+		}
+		return false;
+	}
 
     /**
      * Fetch Outbox rows ready for scheduled background retry or hybrid delay dispatch.

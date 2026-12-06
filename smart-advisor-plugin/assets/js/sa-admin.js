@@ -383,4 +383,246 @@
             });
         }
     }
+
+    // 12. Meta Embedded Signup & WhatsApp Business App Coexistence
+    var esCfg = window.SA_META_EMBEDDED_SIGNUP || null;
+    var ALLOWED_META_ORIGINS = [
+        'https://www.facebook.com',
+        'https://web.facebook.com',
+        'https://business.facebook.com',
+        'https://m.facebook.com'
+    ];
+    var esState = {
+        sdkLoaded: false,
+        sdkPromise: null,
+        sessionInfo: null,
+        authCode: '',
+        exchanging: false
+    };
+
+    function setEmbeddedSignupStatus(msg, tone) {
+        var box = document.getElementById('sa_embedded_signup_result');
+        if (!box) return;
+        box.textContent = msg || '';
+        box.style.color = tone === 'error'
+            ? '#b91c1c'
+            : (tone === 'success' ? '#15803d' : '#1d4ed8');
+    }
+
+    function maybeCompleteEmbeddedSignup() {
+        if (!esCfg || esState.exchanging || !esState.authCode || !esState.sessionInfo) {
+            return;
+        }
+        var info = esState.sessionInfo;
+        if (!info.phone_number_id || !info.waba_id) {
+            return;
+        }
+        var endpoint = esCfg.ajaxUrl || (typeof ajaxurl !== 'undefined' ? ajaxurl : '');
+        if (!endpoint) return;
+
+        esState.exchanging = true;
+        var launchBtn = document.getElementById('sa_launch_whatsapp_signup_btn');
+        if (launchBtn) launchBtn.disabled = true;
+        setEmbeddedSignupStatus(tr('es_exchanging', '⏳ تم استلام رمز التفويض؛ جارٍ التبادل الآمن على الخادم والتشفير (AES-256-GCM)...'), 'info');
+
+        var body = new URLSearchParams({
+            action: 'sa_meta_embedded_signup_exchange',
+            nonce: esCfg.nonce || '',
+            code: esState.authCode,
+            phone_number_id: String(info.phone_number_id),
+            waba_id: String(info.waba_id),
+            business_id: String(info.business_id || ''),
+            finish_event: String(info.finish_event || 'FINISH_WHATSAPP_BUSINESS_APP_ONBOARDING')
+        });
+
+        fetch(endpoint, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/x-www-form-urlencoded; charset=UTF-8' },
+            body: body
+        })
+            .then(function (r) { return r.json(); })
+            .then(function (json) {
+                if (json && json.success) {
+                    setEmbeddedSignupStatus(
+                        (json.data && json.data.message) ? json.data.message : tr('es_connected_reload', '✅ تم الربط بالتعايش بنجاح!'),
+                        'success'
+                    );
+                    setTimeout(function () {
+                        window.location.reload();
+                    }, 1300);
+                } else {
+                    var errMsg = (json && json.data && json.data.message) ? json.data.message : tr('es_exchange_failed', 'فشل إتمام تبادل الرمز أو الربط مع Meta.');
+                    setEmbeddedSignupStatus('❌ ' + errMsg, 'error');
+                }
+            })
+            .catch(function (err) {
+                setEmbeddedSignupStatus('❌ ' + (err && err.message ? err.message : tr('server_err', 'تعذر الاتصال بالخادم')), 'error');
+            })
+            .finally(function () {
+                esState.exchanging = false;
+                esState.authCode = '';
+                esState.sessionInfo = null;
+                if (launchBtn) launchBtn.disabled = false;
+            });
+    }
+
+    // Strict origin-validated listener for Meta WA_EMBEDDED_SIGNUP postMessage events (never '*').
+    window.addEventListener('message', function (event) {
+        if (!event || ALLOWED_META_ORIGINS.indexOf(event.origin) === -1) {
+            return;
+        }
+        var payload = null;
+        try {
+            payload = (typeof event.data === 'string') ? JSON.parse(event.data) : event.data;
+        } catch (err) {
+            return;
+        }
+        if (!payload || payload.type !== 'WA_EMBEDDED_SIGNUP') {
+            return;
+        }
+
+        if (payload.event === 'FINISH_WHATSAPP_BUSINESS_APP_ONBOARDING' || payload.event === 'FINISH') {
+            var d = payload.data || {};
+            esState.sessionInfo = {
+                phone_number_id: String(d.phone_number_id || '').replace(/[^0-9]/g, ''),
+                waba_id: String(d.waba_id || '').replace(/[^0-9]/g, ''),
+                business_id: String(d.business_id || '').replace(/[^0-9]/g, ''),
+                finish_event: String(payload.event)
+            };
+            maybeCompleteEmbeddedSignup();
+        } else if (payload.event === 'CANCEL') {
+            esState.authCode = '';
+            esState.sessionInfo = null;
+            setEmbeddedSignupStatus('⚠️ ' + tr('es_cancelled', 'تم إلغاء عملية الربط من نافذة Meta.'), 'error');
+        } else if (payload.event === 'ERROR') {
+            esState.authCode = '';
+            esState.sessionInfo = null;
+            var msg = (payload.data && payload.data.error_message) ? String(payload.data.error_message) : tr('es_exchange_failed', 'حدث خطأ أثناء الربط من Meta.');
+            setEmbeddedSignupStatus('❌ ' + msg, 'error');
+        }
+    });
+
+    function loadFacebookSdk(appId, graphVersion) {
+        if (window.FB && esState.sdkLoaded) {
+            return Promise.resolve(window.FB);
+        }
+        if (esState.sdkPromise) {
+            return esState.sdkPromise;
+        }
+        esState.sdkPromise = new Promise(function (resolve, reject) {
+            window.fbAsyncInit = function () {
+                try {
+                    window.FB.init({
+                        appId: String(appId),
+                        autoLogAppEvents: true,
+                        xfbml: true,
+                        version: String(graphVersion || 'v23.0')
+                    });
+                    esState.sdkLoaded = true;
+                    resolve(window.FB);
+                } catch (err) {
+                    reject(err);
+                }
+            };
+            if (document.getElementById('facebook-jssdk')) {
+                if (window.FB) {
+                    window.fbAsyncInit();
+                }
+                return;
+            }
+            var js = document.createElement('script');
+            js.id = 'facebook-jssdk';
+            js.async = true;
+            js.defer = true;
+            js.crossOrigin = 'anonymous';
+            js.src = (esCfg && esCfg.sdkUrl) ? esCfg.sdkUrl : 'https://connect.facebook.net/en_US/sdk.js';
+            js.onerror = function () {
+                esState.sdkPromise = null;
+                reject(new Error(tr('es_sdk_failed', 'تعذر تحميل Facebook SDK من connect.facebook.net.')));
+            };
+            document.head.appendChild(js);
+        });
+        return esState.sdkPromise;
+    }
+
+    function launchWhatsAppSignup() {
+        if (!esCfg || !esCfg.appId || !esCfg.configId) {
+            setEmbeddedSignupStatus('⚠️ ' + tr('es_missing_cfg', 'يرجى حفظ Meta App ID وEmbedded Signup Config ID قبل بدء الربط.'), 'error');
+            return;
+        }
+        var btn = document.getElementById('sa_launch_whatsapp_signup_btn');
+        if (btn && btn.disabled) return;
+
+        esState.authCode = '';
+        esState.sessionInfo = null;
+        setEmbeddedSignupStatus(tr('es_loading_sdk', '⏳ جارٍ تحميل Meta Facebook SDK الآمن...'), 'info');
+
+        loadFacebookSdk(esCfg.appId, esCfg.graphVersion || 'v23.0')
+            .then(function (FB) {
+                setEmbeddedSignupStatus(tr('es_popup_open', '🔐 نافذة Meta مفتوحة — أكمل خطوات ربط WhatsApp Business App...'), 'info');
+                FB.login(
+                    function (response) {
+                        if (response && response.authResponse && response.authResponse.code) {
+                            esState.authCode = String(response.authResponse.code);
+                            maybeCompleteEmbeddedSignup();
+                        } else {
+                            setEmbeddedSignupStatus('⚠️ ' + tr('es_cancelled', 'تم إلغاء عملية الربط من نافذة Meta.'), 'error');
+                        }
+                    },
+                    {
+                        config_id: String(esCfg.configId),
+                        response_type: 'code',
+                        override_default_response_type: true,
+                        extras: {
+                            setup: {},
+                            featureType: 'whatsapp_business_app_onboarding',
+                            sessionInfoVersion: '3'
+                        }
+                    }
+                );
+            })
+            .catch(function (err) {
+                setEmbeddedSignupStatus('❌ ' + (err && err.message ? err.message : tr('es_sdk_failed', 'تعذر تحميل Facebook SDK.')), 'error');
+            });
+    }
+
+    // Expose required function globally and attach delegated sync actions.
+    window.launchWhatsAppSignup = launchWhatsAppSignup;
+
+    document.addEventListener('click', function (e) {
+        var syncBtn = e.target.closest('.sa-coexistence-sync-btn');
+        if (!syncBtn || !esCfg) return;
+        if (syncBtn.disabled) return;
+
+        var syncType = syncBtn.getAttribute('data-sync-type') || 'history';
+        var endpoint = esCfg.ajaxUrl || (typeof ajaxurl !== 'undefined' ? ajaxurl : '');
+        if (!endpoint) return;
+
+        syncBtn.disabled = true;
+        setEmbeddedSignupStatus(tr('es_syncing', '⏳ جارٍ إرسال طلب المزامنة إلى Meta...'), 'info');
+
+        fetch(endpoint, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/x-www-form-urlencoded; charset=UTF-8' },
+            body: new URLSearchParams({
+                action: 'sa_meta_coexistence_sync',
+                nonce: esCfg.syncNonce || '',
+                sync_type: syncType
+            })
+        })
+            .then(function (r) { return r.json(); })
+            .then(function (json) {
+                if (json && json.success) {
+                    setEmbeddedSignupStatus('✅ ' + ((json.data && json.data.message) ? json.data.message : tr('meta_ok_fallback', 'تم الإرسال')), 'success');
+                } else {
+                    setEmbeddedSignupStatus('❌ ' + ((json && json.data && json.data.message) ? json.data.message : tr('es_exchange_failed', 'تعذر المزامنة')), 'error');
+                }
+            })
+            .catch(function (err) {
+                setEmbeddedSignupStatus('❌ ' + (err && err.message ? err.message : tr('server_err', 'تعذر الاتصال بالخادم')), 'error');
+            })
+            .finally(function () {
+                syncBtn.disabled = false;
+            });
+    });
 })();

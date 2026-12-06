@@ -12,6 +12,13 @@
  */
 if ( ! defined( 'ABSPATH' ) ) exit;
 
+if ( ! class_exists( 'SA_Meta_Secret_Vault' ) && is_readable( dirname( __DIR__ ) . '/core/class-meta-secret-vault.php' ) ) {
+	require_once dirname( __DIR__ ) . '/core/class-meta-secret-vault.php';
+}
+if ( ! class_exists( 'SA_Meta_Embedded_Signup' ) && is_readable( __DIR__ . '/class-meta-embedded-signup.php' ) ) {
+	require_once __DIR__ . '/class-meta-embedded-signup.php';
+}
+
 class SA_Meta_WhatsApp_Webhook {
     const REST_NAMESPACE = 'smart-advisor/v1';
     const REST_ROUTE     = '/meta-whatsapp/webhook';
@@ -70,13 +77,15 @@ class SA_Meta_WhatsApp_Webhook {
             ];
         }
 
-        $reconciled     = SA_WhatsApp_Outbox::reconcile_stale_sending_locks();
-        $rows           = SA_WhatsApp_Outbox::get_due_queued( $limit );
-        $dispatched     = 0;
-        $sent           = 0;
-        $failed         = 0;
-        $uncertain      = 0;
-        $paused_by_echo = 0;
+        $reconciled         = SA_WhatsApp_Outbox::reconcile_stale_sending_locks();
+        $rows               = SA_WhatsApp_Outbox::get_due_queued( $limit );
+        $wa_cfg             = class_exists( 'SA_WhatsApp_Settings' ) ? SA_WhatsApp_Settings::get_config() : [];
+        $echo_pause_enabled = ! array_key_exists( 'meta_phone_echo_pause_enabled', $wa_cfg ) || ! empty( $wa_cfg['meta_phone_echo_pause_enabled'] );
+        $dispatched         = 0;
+        $sent               = 0;
+        $failed             = 0;
+        $uncertain          = 0;
+        $paused_by_echo     = 0;
 
         foreach ( $rows as $row ) {
             $id        = absint( $row['id'] ?? 0 );
@@ -84,7 +93,7 @@ class SA_Meta_WhatsApp_Webhook {
             if ( ! $id ) {
                 continue;
             }
-            if ( '' !== $recipient && SA_WhatsApp_Outbox::is_phone_echo_active( $recipient ) ) {
+            if ( $echo_pause_enabled && '' !== $recipient && SA_WhatsApp_Outbox::is_phone_echo_active( $recipient ) ) {
                 $paused_by_echo++;
                 continue;
             }
@@ -336,15 +345,49 @@ class SA_Meta_WhatsApp_Webhook {
             return new WP_REST_Response( [ 'ok' => true, 'ignored' => true ], 200 );
         }
 
-        $processed        = 0;
-        $statuses_updated = 0;
-        $echoes_recorded  = 0;
-        $wa_cfg           = class_exists( 'SA_WhatsApp_Settings' ) ? SA_WhatsApp_Settings::get_config() : [];
-        $webhook_enabled  = self::is_webhook_enabled();
+        $processed                = 0;
+        $statuses_updated         = 0;
+        $echoes_recorded          = 0;
+        $state_sync_recorded      = 0;
+        $history_recorded         = 0;
+        $account_updates_recorded = 0;
+        $wa_cfg                   = class_exists( 'SA_WhatsApp_Settings' ) ? SA_WhatsApp_Settings::get_config() : [];
+        $webhook_enabled          = self::is_webhook_enabled();
 
         foreach ( (array) ( $payload['entry'] ?? [] ) as $entry ) {
             foreach ( (array) ( $entry['changes'] ?? [] ) as $change ) {
+                $field = sanitize_key( (string) ( $change['field'] ?? '' ) );
                 $value = is_array( $change['value'] ?? null ) ? $change['value'] : [];
+
+                // Coexistence: mobile contact/app state synchronization (isolated from AI & Outbox).
+                if ( 'smb_app_state_sync' === $field || ( '' === $field && ! empty( $value['state_sync'] ) && is_array( $value['state_sync'] ) ) ) {
+                    if ( self::process_smb_app_state_sync( $value ) ) {
+                        $state_sync_recorded++;
+                    }
+                    if ( 'smb_app_state_sync' === $field ) {
+                        continue;
+                    }
+                }
+
+                // Coexistence: historical chat sync chunks (strictly isolated from AI replies & Outbox!).
+                if ( 'history' === $field || ( '' === $field && ! empty( $value['history'] ) && is_array( $value['history'] ) ) ) {
+                    if ( self::process_coexistence_history( $value ) ) {
+                        $history_recorded++;
+                    }
+                    if ( 'history' === $field ) {
+                        continue;
+                    }
+                }
+
+                // Coexistence & WABA lifecycle updates (PARTNER_APP_INSTALLED, ACCOUNT_OFFBOARDED, etc.).
+                if ( 'account_update' === $field || ( '' === $field && ! empty( $value['event'] ) && empty( $value['messages'] ) && empty( $value['statuses'] ) ) ) {
+                    if ( self::process_account_update( $value ) ) {
+                        $account_updates_recorded++;
+                    }
+                    if ( 'account_update' === $field ) {
+                        continue;
+                    }
+                }
 
                 // 1) Process delivery status receipts (sent -> delivered -> read / failed).
                 foreach ( (array) ( $value['statuses'] ?? [] ) as $st ) {
@@ -353,14 +396,24 @@ class SA_Meta_WhatsApp_Webhook {
                     }
                 }
 
-                // 2) Process Coexistence phone echoes (merchant sent reply from WhatsApp Business app).
-                foreach ( (array) ( $value['smb_message_echoes'] ?? [] ) as $echo ) {
-                    if ( is_array( $echo ) && self::process_phone_echo( $echo, $wa_cfg ) ) {
+                // 2) Process Coexistence phone echoes (supports both official value.message_echoes & legacy value.smb_message_echoes).
+                $raw_echoes = [];
+                if ( ! empty( $value['message_echoes'] ) && is_array( $value['message_echoes'] ) ) {
+                    $raw_echoes = array_merge( $raw_echoes, $value['message_echoes'] );
+                }
+                if ( ! empty( $value['smb_message_echoes'] ) && is_array( $value['smb_message_echoes'] ) ) {
+                    $raw_echoes = array_merge( $raw_echoes, $value['smb_message_echoes'] );
+                }
+                foreach ( $raw_echoes as $echo ) {
+                    if ( is_array( $echo ) && self::process_phone_echo( $echo, $value, $wa_cfg ) ) {
                         $echoes_recorded++;
                     }
                 }
 
-                // 3) Process inbound customer messages (only when plugin kill-switches allow).
+                // 3) Process inbound customer messages (only for messages/default change field & when kill-switches allow).
+                if ( '' !== $field && 'messages' !== $field ) {
+                    continue;
+                }
                 if ( ! $webhook_enabled ) {
                     continue;
                 }
@@ -378,26 +431,38 @@ class SA_Meta_WhatsApp_Webhook {
             }
         }
 
-        if ( $processed > 0 || $statuses_updated > 0 || $echoes_recorded > 0 ) {
+        if ( $processed > 0 || $statuses_updated > 0 || $echoes_recorded > 0 || $state_sync_recorded > 0 || $history_recorded > 0 || $account_updates_recorded > 0 ) {
             self::record_webhook_telemetry(
                 'last_inbound',
                 true,
                 200,
-                sprintf( 'رسائل: %d | حالات: %d | صدى الهاتف: %d', $processed, $statuses_updated, $echoes_recorded ),
+                sprintf(
+                    'رسائل: %d | حالات: %d | صدى الهاتف: %d | مزامنة: %d',
+                    $processed,
+                    $statuses_updated,
+                    $echoes_recorded,
+                    $state_sync_recorded + $history_recorded + $account_updates_recorded
+                ),
                 [
-                    'processed'        => $processed,
-                    'statuses_updated' => $statuses_updated,
-                    'echoes_recorded'  => $echoes_recorded,
+                    'processed'                => $processed,
+                    'statuses_updated'         => $statuses_updated,
+                    'echoes_recorded'          => $echoes_recorded,
+                    'state_sync_recorded'      => $state_sync_recorded,
+                    'history_recorded'         => $history_recorded,
+                    'account_updates_recorded' => $account_updates_recorded,
                 ]
             );
         }
 
         return new WP_REST_Response( [
-            'ok'               => true,
-            'disabled'         => ! $webhook_enabled,
-            'processed'        => $processed,
-            'statuses_updated' => $statuses_updated,
-            'echoes_recorded'  => $echoes_recorded,
+            'ok'                       => true,
+            'disabled'                 => ! $webhook_enabled,
+            'processed'                => $processed,
+            'statuses_updated'         => $statuses_updated,
+            'echoes_recorded'          => $echoes_recorded,
+            'state_sync_recorded'      => $state_sync_recorded,
+            'history_recorded'         => $history_recorded,
+            'account_updates_recorded' => $account_updates_recorded,
         ], 200 );
     }
 
@@ -420,17 +485,47 @@ class SA_Meta_WhatsApp_Webhook {
         return SA_WhatsApp_Outbox::apply_status_webhook( $wamid, $status, $ts, $err_summary );
     }
 
-    private static function process_phone_echo( array $echo, array $wa_cfg ) {
+    private static function process_phone_echo( array $echo, array $value, array $wa_cfg ) {
         if ( ! class_exists( 'SA_WhatsApp_Outbox' ) ) {
             return false;
         }
+        $echo_id = sanitize_text_field( (string) ( $echo['id'] ?? '' ) );
+
+        // Disambiguate Cloud API self-echoes: ignore if wamid matches an outbound message sent by Smart Advisor API.
+        if ( '' !== $echo_id && SA_WhatsApp_Outbox::get_by_wamid( $echo_id ) ) {
+            return false;
+        }
+
+        // Deduplicate identical echo webhook deliveries by wamid.
+        if ( '' !== $echo_id && function_exists( 'get_transient' ) && function_exists( 'set_transient' ) ) {
+            $dedup_key = 'sa_wa_echo_seen_' . substr( hash( 'sha256', $echo_id ), 0, 32 );
+            if ( get_transient( $dedup_key ) ) {
+                return false;
+            }
+            set_transient( $dedup_key, 1, 3600 );
+        }
+
         $recipient = preg_replace( '/[^0-9]/', '', (string) ( $echo['to'] ?? $echo['recipient'] ?? '' ) );
-        $echo_id   = sanitize_text_field( (string) ( $echo['id'] ?? '' ) );
+        if ( '' === $recipient ) {
+            $bsuid = sanitize_text_field( (string) ( $echo['to_user_id'] ?? $echo['recipient_user_id'] ?? '' ) );
+            if ( '' !== $bsuid ) {
+                $recipient = 'bsuid:' . $bsuid;
+            }
+        }
         if ( '' === $recipient ) {
             return false;
         }
-        $cooldown_min = max( 1, min( 120, absint( $wa_cfg['meta_phone_echo_cooldown_min'] ?? 15 ) ) );
-        $res = SA_WhatsApp_Outbox::mark_phone_echo( $recipient, $echo_id, 30, $cooldown_min * 60 );
+
+        // Record mobile app activity so 14-day Coexistence inactivity monitor stays accurate.
+        if ( class_exists( 'SA_WhatsApp_Settings' ) && method_exists( 'SA_WhatsApp_Settings', 'update_coexistence_state' ) ) {
+            SA_WhatsApp_Settings::update_coexistence_state( [
+                'meta_last_mobile_activity_at' => time(),
+            ] );
+        }
+
+        $pause_enabled = ! array_key_exists( 'meta_phone_echo_pause_enabled', $wa_cfg ) || ! empty( $wa_cfg['meta_phone_echo_pause_enabled'] );
+        $cooldown_min  = max( 1, min( 120, absint( $wa_cfg['meta_phone_echo_cooldown_min'] ?? 15 ) ) );
+        $res           = SA_WhatsApp_Outbox::mark_phone_echo( $recipient, $echo_id, 30, $cooldown_min * 60, $pause_enabled );
 
         if ( class_exists( 'SA_Diagnostic_Logger' ) ) {
             SA_Diagnostic_Logger::log_event( [
@@ -441,9 +536,134 @@ class SA_Meta_WhatsApp_Webhook {
                 'auth_state'        => 'HMAC_VERIFIED',
                 'stage'             => 'coexistence_echo',
                 'error_code'        => '',
-                'short_description' => 'تم رصد رد التاجر من الهاتف وإغلاق ' . (int) $res['closed_count'] . ' مسودة تلقائياً',
+                'short_description' => sprintf(
+                    'تم رصد رد التاجر من الهاتف وإغلاق %d مسودة (%s)',
+                    (int) $res['closed_count'],
+                    $pause_enabled ? 'التجميد المؤقت نشط' : 'بدون تجميد'
+                ),
                 'outcome'           => 'SUCCESS',
                 'steps'             => [ 'smb_message_echoes', 'outbox_closed_' . (int) $res['closed_count'] ],
+            ] );
+        }
+        return true;
+    }
+
+    /**
+     * Handle Meta Coexistence smb_app_state_sync webhooks without exposing PII or triggering AI/Outbox.
+     */
+    private static function process_smb_app_state_sync( array $value ) {
+        $items = is_array( $value['state_sync'] ?? null ) ? $value['state_sync'] : [];
+        $count = count( $items );
+        if ( 0 === $count ) {
+            return false;
+        }
+        if ( class_exists( 'SA_WhatsApp_Settings' ) && method_exists( 'SA_WhatsApp_Settings', 'update_coexistence_state' ) ) {
+            SA_WhatsApp_Settings::update_coexistence_state( [
+                'meta_last_mobile_activity_at' => time(),
+            ] );
+        }
+        if ( class_exists( 'SA_Diagnostic_Logger' ) ) {
+            SA_Diagnostic_Logger::log_event( [
+                'operation'         => 'wp_meta_smb_app_state_sync',
+                'method'            => 'POST',
+                'path'              => '/wp-json/smart-advisor/v1/meta-whatsapp/webhook',
+                'http_status'       => 200,
+                'auth_state'        => 'HMAC_VERIFIED',
+                'stage'             => 'coexistence_state_sync',
+                'error_code'        => '',
+                'short_description' => sprintf( 'استلام تحديث مزامنة جهات الاتصال/حالة التطبيق من Meta (%d عنصر)', $count ),
+                'outcome'           => 'SUCCESS',
+                'steps'             => [ 'smb_app_state_sync', 'isolated_no_ai' ],
+            ] );
+        }
+        return true;
+    }
+
+    /**
+     * Handle Meta Coexistence history sync webhooks strictly isolated from AI replies & Outbox.
+     */
+    private static function process_coexistence_history( array $value ) {
+        $chunks       = is_array( $value['history'] ?? null ) ? $value['history'] : [];
+        $thread_count = 0;
+        $msg_count    = 0;
+        foreach ( $chunks as $chunk ) {
+            if ( ! is_array( $chunk ) ) {
+                continue;
+            }
+            $threads = is_array( $chunk['threads'] ?? null ) ? $chunk['threads'] : [];
+            $thread_count += count( $threads );
+            foreach ( $threads as $thread ) {
+                if ( is_array( $thread ) && is_array( $thread['messages'] ?? null ) ) {
+                    $msg_count += count( $thread['messages'] );
+                }
+            }
+        }
+        if ( empty( $chunks ) ) {
+            return false;
+        }
+        if ( class_exists( 'SA_WhatsApp_Settings' ) && method_exists( 'SA_WhatsApp_Settings', 'update_coexistence_state' ) ) {
+            SA_WhatsApp_Settings::update_coexistence_state( [
+                'meta_last_mobile_activity_at' => time(),
+            ] );
+        }
+        if ( class_exists( 'SA_Diagnostic_Logger' ) ) {
+            SA_Diagnostic_Logger::log_event( [
+                'operation'         => 'wp_meta_coexistence_history',
+                'method'            => 'POST',
+                'path'              => '/wp-json/smart-advisor/v1/meta-whatsapp/webhook',
+                'http_status'       => 200,
+                'auth_state'        => 'HMAC_VERIFIED',
+                'stage'             => 'coexistence_history',
+                'error_code'        => '',
+                'short_description' => sprintf( 'استلام حزمة مزامنة سجل المحادثات (%d محادثة / %d رسالة) بمعزل تام عن الرد الآلي', $thread_count, $msg_count ),
+                'outcome'           => 'SUCCESS',
+                'steps'             => [ 'coexistence_history', 'isolated_no_ai_no_outbox' ],
+            ] );
+        }
+        return true;
+    }
+
+    /**
+     * Handle Meta Coexistence & WABA account_update lifecycle events (offboarding / install / reconnect).
+     */
+    private static function process_account_update( array $value ) {
+        $event = strtoupper( sanitize_key( (string) ( $value['event'] ?? '' ) ) );
+        if ( '' === $event ) {
+            return false;
+        }
+
+        $state_patch = [];
+        if ( in_array( $event, [ 'ACCOUNT_OFFBOARDED', 'PARTNER_APP_UNINSTALLED', 'PARTNER_REMOVED' ], true ) ) {
+            $state_patch['meta_coexistence_status'] = 'needs_resync';
+        } elseif ( in_array( $event, [ 'PARTNER_APP_INSTALLED', 'ACCOUNT_RECONNECTED' ], true ) ) {
+            $state_patch['meta_coexistence_status']      = 'coexistence_connected';
+            $state_patch['meta_last_mobile_activity_at'] = time();
+        }
+
+        if ( ! empty( $state_patch ) && class_exists( 'SA_WhatsApp_Settings' ) && method_exists( 'SA_WhatsApp_Settings', 'update_coexistence_state' ) ) {
+            SA_WhatsApp_Settings::update_coexistence_state( $state_patch );
+        }
+
+        self::record_webhook_telemetry(
+            'last_account_update',
+            ! in_array( $event, [ 'ACCOUNT_OFFBOARDED', 'PARTNER_APP_UNINSTALLED', 'PARTNER_REMOVED' ], true ),
+            200,
+            'account_update: ' . $event,
+            [ 'event' => $event ]
+        );
+
+        if ( class_exists( 'SA_Diagnostic_Logger' ) ) {
+            SA_Diagnostic_Logger::log_event( [
+                'operation'         => 'wp_meta_account_update',
+                'method'            => 'POST',
+                'path'              => '/wp-json/smart-advisor/v1/meta-whatsapp/webhook',
+                'http_status'       => 200,
+                'auth_state'        => 'HMAC_VERIFIED',
+                'stage'             => 'coexistence_account_update',
+                'error_code'        => '',
+                'short_description' => 'استلام إشعار حالة حساب Meta WABA: ' . $event,
+                'outcome'           => 'SUCCESS',
+                'steps'             => [ 'account_update', strtolower( $event ) ],
             ] );
         }
         return true;
@@ -563,7 +783,8 @@ class SA_Meta_WhatsApp_Webhook {
                 $effective_mode  = class_exists( 'SA_WhatsApp_Settings' )
                     ? SA_WhatsApp_Settings::resolve_effective_delivery_mode( $wa_cfg )
                     : SA_WhatsApp_Outbox::MODE_AUTO_API;
-                $echo_paused = SA_WhatsApp_Outbox::is_phone_echo_active( $from );
+                $echo_pause_enabled = ! array_key_exists( 'meta_phone_echo_pause_enabled', $wa_cfg ) || ! empty( $wa_cfg['meta_phone_echo_pause_enabled'] );
+                $echo_paused        = $echo_pause_enabled && SA_WhatsApp_Outbox::is_phone_echo_active( $from );
                 if ( SA_WhatsApp_Outbox::STATUS_QUEUED === $existing_status
                     && SA_WhatsApp_Outbox::MODE_DRAFT_ONLY !== $effective_mode
                     && ! $echo_paused ) {
@@ -633,7 +854,8 @@ class SA_Meta_WhatsApp_Webhook {
             : 'auto_api';
 
         // If merchant replied manually from phone recently, pause auto-send and save as FREE DRAFT instead.
-        $echo_paused = class_exists( 'SA_WhatsApp_Outbox' ) && SA_WhatsApp_Outbox::is_phone_echo_active( $from );
+        $echo_pause_enabled = ! array_key_exists( 'meta_phone_echo_pause_enabled', $wa_cfg ) || ! empty( $wa_cfg['meta_phone_echo_pause_enabled'] );
+        $echo_paused        = $echo_pause_enabled && class_exists( 'SA_WhatsApp_Outbox' ) && SA_WhatsApp_Outbox::is_phone_echo_active( $from );
         if ( $echo_paused ) {
             $effective_mode = SA_WhatsApp_Outbox::MODE_DRAFT_ONLY;
         }

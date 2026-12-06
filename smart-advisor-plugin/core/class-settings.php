@@ -49,6 +49,21 @@ class SA_Settings {
             if ( class_exists( 'SA_Admin_I18n' ) && function_exists( 'wp_localize_script' ) ) {
                 wp_localize_script( 'sa-admin-ui', 'SA_ADMIN_I18N', SA_Admin_I18n::get_js_strings() );
             }
+            if ( 'sa-whatsapp' === $page && function_exists( 'wp_localize_script' ) && class_exists( 'SA_WhatsApp_Settings' ) ) {
+                $app_id    = SA_WhatsApp_Settings::get_meta_credential_value( 'app_id' );
+                $config_id = SA_WhatsApp_Settings::get_meta_credential_value( 'config_id' );
+                $graph_ver = SA_WhatsApp_Settings::get_meta_credential_value( 'graph_version', SA_WhatsApp_Settings::DEFAULT_META_GRAPH_VERSION );
+                wp_localize_script( 'sa-admin-ui', 'SA_META_EMBEDDED_SIGNUP', [
+                    'appId'         => $app_id,
+                    'configId'      => $config_id,
+                    'graphVersion'  => $graph_ver,
+                    'sdkUrl'        => 'https://connect.facebook.net/en_US/sdk.js',
+                    'ajaxUrl'       => function_exists( 'admin_url' ) ? admin_url( 'admin-ajax.php' ) : '',
+                    'nonce'         => function_exists( 'wp_create_nonce' ) ? wp_create_nonce( 'sa_meta_embedded_signup' ) : '',
+                    'syncNonce'     => function_exists( 'wp_create_nonce' ) ? wp_create_nonce( 'sa_meta_coexistence_sync' ) : '',
+                    'cooldownNonce' => function_exists( 'wp_create_nonce' ) ? wp_create_nonce( 'sa_meta_clear_cooldown' ) : '',
+                ] );
+            }
         }
     }
 

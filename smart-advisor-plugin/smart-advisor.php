@@ -24,6 +24,7 @@ $mba_files = [
     'core/class-settings.php',
     'core/class-project-type-settings.php',
     'core/class-customer-service-settings.php',
+    'core/class-meta-secret-vault.php',
     'core/class-whatsapp-settings.php',
     'core/class-whatsapp-outbox-admin.php',
     'core/class-security.php',
@@ -43,6 +44,7 @@ $mba_files = [
     'services/class-category-intent-service.php',
     'services/class-whatsapp-reply.php',
     'services/class-meta-whatsapp-webhook.php',
+    'services/class-meta-embedded-signup.php',
     'services/class-automate-integration.php',
     'services/class-whatsapp-magic-link.php',
     'services/class-whatsapp-registration.php',
@@ -127,6 +129,7 @@ add_action( 'plugins_loaded', function() {
     if ( class_exists( 'SA_WhatsApp_Settings' ) ) SA_WhatsApp_Settings::init();
     if ( class_exists( 'SA_WhatsApp_Outbox_Admin' ) ) SA_WhatsApp_Outbox_Admin::init();
     if ( class_exists( 'SA_Meta_WhatsApp_Webhook' ) ) SA_Meta_WhatsApp_Webhook::init();
+    if ( class_exists( 'SA_Meta_Embedded_Signup' ) ) SA_Meta_Embedded_Signup::init();
     if ( class_exists( 'SA_AutoMate_Integration' ) ) SA_AutoMate_Integration::init();
     if ( class_exists( 'SA_WhatsApp_Magic_Link' ) ) SA_WhatsApp_Magic_Link::init();
     if ( class_exists( 'SA_WhatsApp_Registration' ) ) SA_WhatsApp_Registration::init();
