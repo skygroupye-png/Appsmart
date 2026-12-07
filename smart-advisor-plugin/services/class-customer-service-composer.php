@@ -62,7 +62,7 @@ class SA_Customer_Service_Composer {
         $language_rule = $language === 'en' ? 'Reply in English. Translate your own short response; preserve official product/store names.' : ( $language === 'ar' ? 'أجب باللغة العربية.' : 'أجب بلغة رسالة العميل.' );
         $prompt = 'أنت مساعد خدمة عملاء لمتجر WooCommerce. أجب عن سؤال العميل الحالي بالاستناد حصراً إلى معلومات المتجر والسياسات المرفقة. ' .
             'إذا لم تتضمن المعلومات إجابة محددة، قل بوضوح إن المعلومة غير متوفرة واطلب التواصل مع الفريق؛ لا تستنتج ولا تخترع مدة أو سعراً أو منطقة تغطية أو شرطاً. ' .
-            'لا تدّعِ الاطلاع على الطلبات أو تنفيذ أي إجراء. ' . $language_rule . $rules . "\nحقائق المتجر المتاحة:" . $facts_text;
+            'لا تدّعِ الاطلاع على الطلبات أو تنفيذ أي إجراء. ' . $language_rule . "\nحقائق المتجر الموثقة (WooCommerce والصفحات المنشورة):" . $facts_text . $rules;
         $messages = [];
         foreach ( array_slice( (array) $history, -8 ) as $item ) {
             if ( ! is_array( $item ) || ! in_array( $item['role'] ?? '', [ 'user', 'assistant' ], true ) ) continue;

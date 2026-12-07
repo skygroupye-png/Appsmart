@@ -41,11 +41,13 @@ function sa_ci_assert( $condition, $message ) {
     }
 }
 
-// 1. Default preset exists and is structured around store safety.
+// 1. Default preset exists and is specialized for the WooCommerce store.
 $defaults = SA_Customer_Service_Settings::get_config();
 sa_ci_assert(
-    isset( $defaults['custom_instructions'] ) && false !== strpos( $defaults['custom_instructions'], 'تحقق وافهم قبل الإجابة' ),
-    '1. Default custom_instructions store preset is included in defaults'
+    isset( $defaults['custom_instructions'] )
+    && false !== strpos( $defaults['custom_instructions'], 'شخصية مساعد متجر أفتح يا سمسم' )
+    && false !== strpos( $defaults['custom_instructions'], 'WooCommerce' ),
+    '1. Default custom_instructions WooCommerce store preset is included in defaults'
 );
 
 // 2. Sanitization strips HTML tags, normalizes newlines, and enforces 4000 char cap.
@@ -57,28 +59,44 @@ sa_ci_assert(
     '2. sanitize_custom_instructions enforces 4000 char cap and strips HTML tags'
 );
 
-// 3. Saved custom_instructions are appended into get_prompt_rules() safely.
+// 3. get_prompt_rules( true ) enforces strict priority order: 1 Security -> 2 WooCommerce -> 3 Policies -> 4 Custom -> 5 Persona.
 $GLOBALS['sa_test_options'][ SA_Customer_Service_Settings::OPTION ] = [
     'enabled'             => 1,
-    'custom_instructions' => "## قاعدة المتجر\n- رحب بالعميل باختصار دائماً.",
+    'assistant_name'      => 'مساعد الاختبار',
+    'shipping_policy'     => 'التوصيل خلال 48 ساعة.',
+    'custom_instructions' => "- رحب بالعميل باختصار دائماً.",
 ];
 $rules = SA_Customer_Service_Settings::get_prompt_rules();
+$p1    = strpos( $rules, '1. تعليمات النظام والأمان' );
+$p2    = strpos( $rules, '2. قواعد WooCommerce' );
+$p3    = strpos( $rules, '3. سياسات ومعلومات المتجر المعتمدة' );
+$p4    = strpos( $rules, '4. التعليمات المخصصة من المدير' );
+$p5    = strpos( $rules, '5. شخصية المساعد ونبرة الرد' );
 sa_ci_assert(
-    false !== strpos( $rules, 'تعليمات المتجر المخصصة' )
-    && false !== strpos( $rules, 'رحب بالعميل باختصار دائماً' )
-    && false !== strpos( $rules, 'لا تخترع أسعاراً' ),
-    '3. get_prompt_rules() appends custom_instructions after core safety rules'
+    false !== $p1 && false !== $p2 && false !== $p3 && false !== $p4 && false !== $p5
+    && $p1 < $p2 && $p2 < $p3 && $p3 < $p4 && $p4 < $p5
+    && false !== strpos( $rules, 'رحب بالعميل باختصار دائماً' ),
+    '3. get_prompt_rules() follows exact priority order (1 Security -> 2 WooCommerce -> 3 Policies -> 4 Custom -> 5 Persona)'
 );
 
-// 4. Empty custom_instructions does not emit an empty custom section.
+// 4. get_prompt_rules( false ) isolates Conversation Analyzer from free-form custom instructions.
+$rules_no_custom = SA_Customer_Service_Settings::get_prompt_rules( false );
+sa_ci_assert(
+    false === strpos( $rules_no_custom, '4. التعليمات المخصصة من المدير' )
+    && false === strpos( $rules_no_custom, 'رحب بالعميل باختصار دائماً' )
+    && false !== strpos( $rules_no_custom, '1. تعليمات النظام والأمان' ),
+    '4. get_prompt_rules(false) keeps Conversation Analyzer product-search classification isolated'
+);
+
+// 5. Empty custom_instructions omits section 4 cleanly.
 $GLOBALS['sa_test_options'][ SA_Customer_Service_Settings::OPTION ] = [
     'enabled'             => 1,
     'custom_instructions' => '',
 ];
 $rules_empty = SA_Customer_Service_Settings::get_prompt_rules();
 sa_ci_assert(
-    false === strpos( $rules_empty, 'تعليمات المتجر المخصصة' ),
-    '4. Empty custom_instructions omits custom section cleanly'
+    false === strpos( $rules_empty, '4. التعليمات المخصصة من المدير' ),
+    '5. Empty custom_instructions omits section 4 cleanly'
 );
 
 if ( ! empty( $GLOBALS['sa_ci_failed'] ) ) {

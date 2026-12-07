@@ -784,7 +784,7 @@ class Service_Conversation_Analyzer {
             }
         }
 
-        $service_rules = class_exists( 'SA_Customer_Service_Settings' ) ? SA_Customer_Service_Settings::get_prompt_rules() : '';
+        $service_rules = class_exists( 'SA_Customer_Service_Settings' ) ? SA_Customer_Service_Settings::get_prompt_rules( false ) : '';
 
         return <<<PROMPT
 أنت محلل محادثات لمتجر إلكتروني عربي. حدّد النوع واستخرج القيم المعروفة فقط. لا تصغِ السؤال التالي.

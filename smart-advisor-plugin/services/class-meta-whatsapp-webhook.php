@@ -277,7 +277,15 @@ class SA_Meta_WhatsApp_Webhook {
         }
 
         if ( '' === $expected || 'subscribe' !== $mode || '' === $challenge || ! hash_equals( $expected, $token ) ) {
-            $reason = '' === $expected ? 'Verify Token غير مضبوط' : ( 'subscribe' !== $mode ? 'hub.mode غير صالح' : 'فشل مطابقة Verify Token' );
+            if ( '' === $expected ) {
+                $reason = 'Verify Token غير مضبوط';
+            } elseif ( 'subscribe' !== $mode ) {
+                $reason = 'hub.mode غير صالح';
+            } elseif ( '' === $challenge ) {
+                $reason = 'معامل hub.challenge مفقود أو فارغ';
+            } else {
+                $reason = 'فشل مطابقة Verify Token';
+            }
             self::record_webhook_telemetry( 'get_verify', false, 403, $reason );
             if ( class_exists( 'SA_Diagnostic_Logger' ) ) {
                 SA_Diagnostic_Logger::log_event( [
@@ -913,11 +921,11 @@ class SA_Meta_WhatsApp_Webhook {
             ],
         ] );
 
-        if ( 'db_error' === $enq['outcome'] || empty( $enq['id'] ) ) {
+        if ( 'db_error' === ( $enq['outcome'] ?? '' ) || empty( $enq['id'] ) ) {
             return new WP_Error( 'sa_outbox_db_error' );
         }
 
-        if ( 'existing' === $enq['outcome'] ) {
+        if ( 'existing' === ( $enq['outcome'] ?? '' ) ) {
             $cur_status = (string) ( $enq['row']['status'] ?? '' );
             if ( in_array( $cur_status, [
                 SA_WhatsApp_Outbox::STATUS_SENT,

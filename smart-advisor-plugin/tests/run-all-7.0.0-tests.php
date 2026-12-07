@@ -19,6 +19,7 @@ $suites = [
     'Phase 10 (Webhook Raw Challenge & Verify Token)' => __DIR__ . '/test-7.0.0-phase10-webhook-verify-token.php',
     'Phase 11 (AI Provider Fallback & Circuit Hygiene)' => __DIR__ . '/test-7.0.0-phase11-provider-fallback.php',
     'Phase 12 (Coexistence, SecretVault & Embedded Signup)' => __DIR__ . '/test-7.0.0-phase12-coexistence-embedded-signup.php',
+    'Phase 13 (Custom Instructions 7.0.2)' => __DIR__ . '/test-7.0.2-custom-instructions.php',
 ];
 
 $php_bin = defined( 'PHP_BINARY' ) && PHP_BINARY ? PHP_BINARY : 'php';
@@ -48,5 +49,5 @@ if ( $failed > 0 ) {
     fwrite( STDERR, "SUMMARY: {$failed} suite(s) failed.\n" );
     exit( 1 );
 }
-echo "SUMMARY: ALL 12 SMART ADVISOR 7.0.1 TEST SUITES PASSED!\n";
+echo 'SUMMARY: ALL ' . count( $suites ) . " SMART ADVISOR TEST SUITES PASSED!\n";
 exit( 0 );
