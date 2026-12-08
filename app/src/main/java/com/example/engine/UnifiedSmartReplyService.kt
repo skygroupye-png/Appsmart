@@ -309,12 +309,16 @@ class UnifiedSmartReplyService internal constructor(
                     val variableMsg = buildIncomingMessage(request, cleanMessage)
                     val resolvedText = VariableEngine.resolveTemplate(resolvedRule.replyText, variableMsg)
                     if (resolvedText.isNotBlank() || resolvedRule.imageUri?.isNotBlank() == true) {
-                        val hasImage = resolvedRule.replyType != ReplyRuleEntity.REPLY_TYPE_TEXT &&
+                        val isQuickReply = ReplyRuleEntity.isQuickReplyType(resolvedRule.replyType)
+                        val hasImage = ReplyRuleEntity.isImageAttachmentType(resolvedRule.replyType) &&
                             !resolvedRule.imageUri.isNullOrBlank()
-                        val cleanRuleText = resolvedText.trim().let {
-                            if (resolvedRule.replyType == ReplyRuleEntity.REPLY_TYPE_IMAGE && it == "[صورة]") "" else it
+                        val cleanRuleText = when {
+                            isQuickReply -> ReplyRuleEntity.normalizeQuickReplyCommand(resolvedText)
+                            resolvedRule.replyType == ReplyRuleEntity.REPLY_TYPE_IMAGE && resolvedText.trim() == "[صورة]" -> ""
+                            else -> resolvedText.trim()
                         }
                         val displayReply = when {
+                            isQuickReply -> "رد سريع (واتساب للأعمال): $cleanRuleText"
                             hasImage && resolvedRule.replyType == ReplyRuleEntity.REPLY_TYPE_IMAGE ->
                                 cleanRuleText.ifBlank { "رد بصورة" }
                             hasImage && resolvedRule.replyType == ReplyRuleEntity.REPLY_TYPE_BOTH ->
@@ -563,12 +567,16 @@ class UnifiedSmartReplyService internal constructor(
                 val resolvedText = VariableEngine.resolveTemplate(resolvedRule.replyText, variableMsg)
                 if (resolvedText.isNotBlank() || resolvedRule.imageUri?.isNotBlank() == true) {
                     evaluated += "القاعدة الافتراضية (*)"
-                    val hasImage = resolvedRule.replyType != ReplyRuleEntity.REPLY_TYPE_TEXT &&
+                    val isQuickReply = ReplyRuleEntity.isQuickReplyType(resolvedRule.replyType)
+                    val hasImage = ReplyRuleEntity.isImageAttachmentType(resolvedRule.replyType) &&
                         !resolvedRule.imageUri.isNullOrBlank()
-                    val cleanRuleText = resolvedText.trim().let {
-                        if (resolvedRule.replyType == ReplyRuleEntity.REPLY_TYPE_IMAGE && it == "[صورة]") "" else it
+                    val cleanRuleText = when {
+                        isQuickReply -> ReplyRuleEntity.normalizeQuickReplyCommand(resolvedText)
+                        resolvedRule.replyType == ReplyRuleEntity.REPLY_TYPE_IMAGE && resolvedText.trim() == "[صورة]" -> ""
+                        else -> resolvedText.trim()
                     }
                     val displayReply = when {
+                        isQuickReply -> "رد سريع (واتساب للأعمال): $cleanRuleText"
                         hasImage && resolvedRule.replyType == ReplyRuleEntity.REPLY_TYPE_IMAGE ->
                             cleanRuleText.ifBlank { "رد بصورة" }
                         hasImage && resolvedRule.replyType == ReplyRuleEntity.REPLY_TYPE_BOTH ->
@@ -844,7 +852,7 @@ class UnifiedSmartReplyService internal constructor(
         resolved: ResolvedRuleContent
     ): String? {
         val rawText = resolved.replyText.trim()
-        val hasImage = resolved.replyType != ReplyRuleEntity.REPLY_TYPE_TEXT && !resolved.imageUri.isNullOrBlank()
+        val hasImage = ReplyRuleEntity.isImageAttachmentType(resolved.replyType) && !resolved.imageUri.isNullOrBlank()
         if (rawText.isBlank() && !hasImage) {
             return "تمت مطابقة الكلمة المفتاحية (${rule.keyword}) بدون نص رد ثابت."
         }

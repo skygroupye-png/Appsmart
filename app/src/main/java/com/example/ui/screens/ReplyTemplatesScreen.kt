@@ -374,7 +374,30 @@ private fun TemplateCard(
                 )
             }
 
-            if (template.replyType != ReplyRuleEntity.REPLY_TYPE_TEXT || !template.imageUri.isNullOrBlank()) {
+            if (template.replyType == ReplyRuleEntity.REPLY_TYPE_QUICK_REPLY) {
+                Surface(
+                    color = MaterialTheme.colorScheme.tertiaryContainer.copy(alpha = 0.7f),
+                    shape = MaterialTheme.shapes.small
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.AutoAwesome,
+                            contentDescription = "رد سريع لواتساب للأعمال",
+                            tint = MaterialTheme.colorScheme.onTertiaryContainer,
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Text(
+                            text = "رد سريع (واتساب للأعمال)",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.onTertiaryContainer
+                        )
+                    }
+                }
+            } else if (ReplyRuleEntity.isImageAttachmentType(template.replyType) || !template.imageUri.isNullOrBlank()) {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(10.dp)
@@ -578,7 +601,8 @@ fun TemplateEditorDialog(
                     listOf(
                         ReplyRuleEntity.REPLY_TYPE_TEXT to "نص",
                         ReplyRuleEntity.REPLY_TYPE_IMAGE to "صورة",
-                        ReplyRuleEntity.REPLY_TYPE_BOTH to "نص + صورة"
+                        ReplyRuleEntity.REPLY_TYPE_BOTH to "نص + صورة",
+                        ReplyRuleEntity.REPLY_TYPE_QUICK_REPLY to "رد سريع (/)"
                     ).forEach { (typeKey, label) ->
                         FilterChip(
                             selected = replyType == typeKey,
@@ -588,7 +612,7 @@ fun TemplateEditorDialog(
                     }
                 }
 
-                if (replyType != ReplyRuleEntity.REPLY_TYPE_TEXT) {
+                if (ReplyRuleEntity.isImageAttachmentType(replyType)) {
                     if (!imageUri.isNullOrBlank()) {
                         Row(
                             modifier = Modifier.fillMaxWidth(),
@@ -669,53 +693,83 @@ fun TemplateEditorDialog(
                 }
 
                 if (replyType != ReplyRuleEntity.REPLY_TYPE_IMAGE) {
+                    val isQuickReplyMode = replyType == ReplyRuleEntity.REPLY_TYPE_QUICK_REPLY
                     OutlinedTextField(
                         value = body,
                         onValueChange = { body = it },
-                        label = { Text("نص القالب") },
-                        minLines = 3,
+                        label = {
+                            Text(
+                                if (isQuickReplyMode) {
+                                    "اختصار الرد السريع في واتساب للأعمال"
+                                } else {
+                                    "نص القالب"
+                                }
+                            )
+                        },
+                        placeholder = if (isQuickReplyMode) {
+                            { Text("مثال: /لحافتتركي") }
+                        } else {
+                            null
+                        },
+                        singleLine = isQuickReplyMode,
+                        minLines = if (isQuickReplyMode) 1 else 3,
                         modifier = Modifier
                             .fillMaxWidth()
                             .testTag("template_body_input")
                     )
 
-                    Text(
-                        text = "إدراج متغيرات تلقائية",
-                        style = MaterialTheme.typography.labelMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                    FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        TEMPLATE_VARIABLE_HINTS.forEach { (token, label) ->
-                            AssistChip(
-                                onClick = {
-                                    val sep = if (body.isNotEmpty() && !body.endsWith(" ") && !body.endsWith("\n")) " " else ""
-                                    body = "$body$sep$token"
-                                },
-                                label = { Text(label) }
-                            )
-                        }
-                    }
-
-                    if (samplePreview.isNotBlank()) {
+                    if (isQuickReplyMode) {
                         Surface(
-                            color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
+                            color = MaterialTheme.colorScheme.tertiaryContainer.copy(alpha = 0.5f),
                             shape = MaterialTheme.shapes.small,
                             modifier = Modifier.fillMaxWidth()
                         ) {
-                            Column(
-                                modifier = Modifier.padding(10.dp),
-                                verticalArrangement = Arrangement.spacedBy(4.dp)
+                            Text(
+                                text = "يفتح هذا الاختصار قائمة «ردود سريعة» في واتساب للأعمال وينتظر اكتمال تحميل الصور قبل الإرسال.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onTertiaryContainer,
+                                modifier = Modifier.padding(10.dp)
+                            )
+                        }
+                    } else {
+                        Text(
+                            text = "إدراج متغيرات تلقائية",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            TEMPLATE_VARIABLE_HINTS.forEach { (token, label) ->
+                                AssistChip(
+                                    onClick = {
+                                        val sep = if (body.isNotEmpty() && !body.endsWith(" ") && !body.endsWith("\n")) " " else ""
+                                        body = "$body$sep$token"
+                                    },
+                                    label = { Text(label) }
+                                )
+                            }
+                        }
+
+                        if (samplePreview.isNotBlank()) {
+                            Surface(
+                                color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
+                                shape = MaterialTheme.shapes.small,
+                                modifier = Modifier.fillMaxWidth()
                             ) {
-                                Text(
-                                    text = "معاينة تجريبية:",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = MaterialTheme.colorScheme.primary
-                                )
-                                Text(
-                                    text = samplePreview,
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurface
-                                )
+                                Column(
+                                    modifier = Modifier.padding(10.dp),
+                                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                                ) {
+                                    Text(
+                                        text = "معاينة تجريبية:",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.primary
+                                    )
+                                    Text(
+                                        text = samplePreview,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurface
+                                    )
+                                }
                             }
                         }
                     }
@@ -726,14 +780,18 @@ fun TemplateEditorDialog(
             val isValidContent = when (replyType) {
                 ReplyRuleEntity.REPLY_TYPE_IMAGE -> !imageUri.isNullOrBlank()
                 ReplyRuleEntity.REPLY_TYPE_BOTH -> body.isNotBlank() && !imageUri.isNullOrBlank()
+                ReplyRuleEntity.REPLY_TYPE_QUICK_REPLY ->
+                    ReplyRuleEntity.extractQuickReplyShortcut(body).isNotBlank()
                 else -> body.isNotBlank()
             }
             Button(
                 onClick = {
-                    val finalBody = if (replyType == ReplyRuleEntity.REPLY_TYPE_IMAGE) {
-                        body.trim().let { if (it == "[صورة]") "" else it }
-                    } else {
-                        body.trim()
+                    val finalBody = when (replyType) {
+                        ReplyRuleEntity.REPLY_TYPE_IMAGE ->
+                            body.trim().let { if (it == "[صورة]") "" else it }
+                        ReplyRuleEntity.REPLY_TYPE_QUICK_REPLY ->
+                            ReplyRuleEntity.normalizeQuickReplyCommand(body)
+                        else -> body.trim()
                     }
                     val entity = (initialTemplate ?: ReplyTemplateEntity(
                         title = title.trim(),
@@ -744,7 +802,7 @@ fun TemplateEditorDialog(
                         category = category,
                         body = finalBody,
                         replyType = replyType,
-                        imageUri = if (replyType == ReplyRuleEntity.REPLY_TYPE_TEXT) null else imageUri
+                        imageUri = if (ReplyRuleEntity.isImageAttachmentType(replyType)) imageUri else null
                     )
                     onSave(entity)
                 },

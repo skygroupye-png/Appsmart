@@ -426,10 +426,13 @@ class UnifiedReplyTester internal constructor(
                 rawLower.contains("[ai]") ||
                 rawLower.contains("{{ai_context}}") ||
                 rawLower.contains("{{ai_assist}}")
-            val cleanBody = resolvedBody.trim().let {
-                if (resolved.replyType == ReplyRuleEntity.REPLY_TYPE_IMAGE && it == "[صورة]") "" else it
+            val cleanBody = when {
+                ReplyRuleEntity.isQuickReplyType(resolved.replyType) && resolvedBody.isNotBlank() ->
+                    "رد سريع (واتساب للأعمال): ${ReplyRuleEntity.normalizeQuickReplyCommand(resolvedBody)}"
+                resolved.replyType == ReplyRuleEntity.REPLY_TYPE_IMAGE && resolvedBody.trim() == "[صورة]" -> ""
+                else -> resolvedBody.trim()
             }
-            val effectiveImg = if (resolved.replyType != ReplyRuleEntity.REPLY_TYPE_TEXT) {
+            val effectiveImg = if (ReplyRuleEntity.isImageAttachmentType(resolved.replyType)) {
                 resolved.imageUri?.takeIf { it.isNotBlank() }
             } else {
                 null

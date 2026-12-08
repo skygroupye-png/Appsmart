@@ -426,6 +426,18 @@ class AutoReplyEngine internal constructor(
                 directSendInvoker = incoming.directSendInvoker,
                 contentSendInvoker = incoming.contentSendInvoker
             )
+        } else if (ruleReplyType == ReplyRuleEntity.REPLY_TYPE_QUICK_REPLY && cleanRuleText.isNotBlank()) {
+            val quickCommand = ReplyRuleEntity.normalizeQuickReplyCommand(cleanRuleText)
+            finalOutcome = replyDispatcher.dispatchQuickReply(
+                msgKey = incoming.msgKey,
+                targetPackage = incoming.packageName,
+                senderName = incoming.senderName,
+                quickReplyCommand = quickCommand,
+                contentIntent = incoming.contentIntent,
+                useAccessibilityFallback = settings.useAccessibilityFallback,
+                accessibilityQuickReplyMethodLabel = "Accessibility-QuickReply",
+                contentSendInvoker = incoming.contentSendInvoker
+            )
         } else if (cleanRuleText.isNotBlank()) {
             finalOutcome = replyDispatcher.dispatchReply(
                 msgKey = incoming.msgKey,
@@ -473,6 +485,8 @@ class AutoReplyEngine internal constructor(
                         decision.displayReplyText.ifBlank { "[صورة تصنيف]\n$textContent".trim() }
                     ruleReplyType == ReplyRuleEntity.REPLY_TYPE_IMAGE ->
                         cleanRuleText.ifBlank { "[صورة]" }
+                    ruleReplyType == ReplyRuleEntity.REPLY_TYPE_QUICK_REPLY ->
+                        "رد سريع: ${ReplyRuleEntity.normalizeQuickReplyCommand(cleanRuleText)}"
                     else -> cleanRuleText
                 }
                 val safeLoggedReply = SensitiveDataRedactor.scrub(rawReply, secretVault)

@@ -596,6 +596,7 @@ class WordPressRestClient internal constructor(
             return when (raw.trim().uppercase()) {
                 ReplyRuleEntity.REPLY_TYPE_IMAGE -> ReplyRuleEntity.REPLY_TYPE_IMAGE
                 ReplyRuleEntity.REPLY_TYPE_BOTH -> ReplyRuleEntity.REPLY_TYPE_BOTH
+                ReplyRuleEntity.REPLY_TYPE_QUICK_REPLY -> ReplyRuleEntity.REPLY_TYPE_QUICK_REPLY
                 else -> ReplyRuleEntity.REPLY_TYPE_TEXT
             }
         }

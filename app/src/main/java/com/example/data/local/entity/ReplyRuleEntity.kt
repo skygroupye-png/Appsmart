@@ -30,5 +30,24 @@ data class ReplyRuleEntity(
         const val REPLY_TYPE_TEXT = "TEXT"
         const val REPLY_TYPE_IMAGE = "IMAGE"
         const val REPLY_TYPE_BOTH = "BOTH"
+        const val REPLY_TYPE_QUICK_REPLY = "QUICK_REPLY"
+
+        fun isImageAttachmentType(replyType: String): Boolean {
+            return replyType == REPLY_TYPE_IMAGE || replyType == REPLY_TYPE_BOTH
+        }
+
+        fun isQuickReplyType(replyType: String): Boolean {
+            return replyType == REPLY_TYPE_QUICK_REPLY
+        }
+
+        fun normalizeQuickReplyCommand(raw: String): String {
+            val clean = raw.trim().lines().firstOrNull().orEmpty().trim()
+            if (clean.isEmpty()) return ""
+            return if (clean.startsWith("/")) clean else "/$clean"
+        }
+
+        fun extractQuickReplyShortcut(raw: String): String {
+            return normalizeQuickReplyCommand(raw).removePrefix("/").trim()
+        }
     }
 }

@@ -8,6 +8,7 @@ import android.content.Intent
 import android.os.Bundle
 import android.util.Log
 import com.example.data.local.entity.DedupKeyEntity
+import com.example.data.local.entity.ReplyRuleEntity
 import com.example.media.ProductImageCacheManager
 import com.example.network.HttpTransport
 import dagger.hilt.android.qualifiers.ApplicationContext
@@ -599,6 +600,116 @@ class ReplyDispatcher private constructor(
         }
     }
 
+    suspend fun dispatchQuickReply(
+        msgKey: String,
+        targetPackage: String,
+        senderName: String,
+        quickReplyCommand: String,
+        contentIntent: PendingIntent?,
+        useAccessibilityFallback: Boolean,
+        accessibilityQuickReplyMethodLabel: String = "Accessibility-QuickReply",
+        contentSendInvoker: ((PendingIntent) -> Unit)? = null
+    ): SendOutcome {
+        if (msgKey.isNotBlank()) {
+            val existing = idempotencyGuard.getEntry(msgKey)
+            if (existing != null) {
+                if (existing.sendState == DedupKeyEntity.SEND_DELIVERY_UNKNOWN ||
+                    existing.state == DedupKeyEntity.STATE_DELIVERY_UNKNOWN
+                ) {
+                    pendingReplyCoordinator.removeByMsgKey(msgKey)
+                    pendingReplyCoordinator.recordDeliveryState(msgKey, ImageDeliveryState.DELIVERY_UNKNOWN)
+                    return SendOutcome.DeliveryUnknown("حظر إعادة الإرسال: حالة التسليم غير معروفة")
+                }
+                if (existing.sendState == DedupKeyEntity.SEND_SENT) {
+                    pendingReplyCoordinator.recordDeliveryState(msgKey, ImageDeliveryState.SENT)
+                    return SendOutcome.Sent(accessibilityQuickReplyMethodLabel)
+                }
+            }
+        }
+
+        val normalizedCommand = ReplyRuleEntity.normalizeQuickReplyCommand(quickReplyCommand)
+        val shortcut = ReplyRuleEntity.extractQuickReplyShortcut(normalizedCommand)
+        if (shortcut.isBlank()) {
+            pendingReplyCoordinator.recordDeliveryState(msgKey, ImageDeliveryState.FAILED)
+            if (msgKey.isNotBlank()) {
+                idempotencyGuard.updateSendState(msgKey, DedupKeyEntity.SEND_FAILED_CONFIRMED)
+            }
+            return SendOutcome.FailedConfirmed("اختصار الرد السريع غير صالح")
+        }
+
+        if (targetPackage != WHATSAPP_BUSINESS_PACKAGE) {
+            pendingReplyCoordinator.recordDeliveryState(msgKey, ImageDeliveryState.FAILED)
+            if (msgKey.isNotBlank()) {
+                idempotencyGuard.updateSendState(msgKey, DedupKeyEntity.SEND_FAILED_CONFIRMED)
+            }
+            return SendOutcome.FailedConfirmed("الرد السريع (/) متاح فقط في واتساب للأعمال (WhatsApp Business)")
+        }
+
+        if (!useAccessibilityFallback || contentIntent == null) {
+            pendingReplyCoordinator.recordDeliveryState(msgKey, ImageDeliveryState.FAILED)
+            if (msgKey.isNotBlank()) {
+                idempotencyGuard.updateSendState(msgKey, DedupKeyEntity.SEND_FAILED_CONFIRMED)
+            }
+            return SendOutcome.FailedConfirmed("تشغيل الرد السريع لواتساب للأعمال يتطلب تفعيل خدمة إمكانية الوصول")
+        }
+
+        pendingReplyCoordinator.recordDeliveryState(msgKey, ImageDeliveryState.QUEUED)
+        if (msgKey.isNotBlank()) {
+            idempotencyGuard.updateSendState(msgKey, DedupKeyEntity.SEND_IN_FLIGHT)
+        }
+
+        val pendingQuickReply = PendingAccessibilityReply(
+            msgKey = msgKey,
+            targetPackage = targetPackage,
+            senderName = senderName,
+            replyText = normalizedCommand,
+            responseType = ResponseType.TEXT_MESSAGE,
+            deliveryState = ImageDeliveryState.QUEUED,
+            isQuickReply = true
+        )
+        pendingReplyCoordinator.enqueue(pendingQuickReply)
+
+        val handoffResult = runCatching {
+            if (contentSendInvoker != null) {
+                contentSendInvoker.invoke(contentIntent)
+            } else {
+                contentIntent.send()
+            }
+        }
+
+        if (handoffResult.isSuccess) {
+            if (msgKey.isNotBlank()) {
+                idempotencyGuard.updateSendState(msgKey, DedupKeyEntity.SEND_HANDOFF)
+            }
+            runCatching { pendingReplyCoordinator.markServiceActivity() }
+            return SendOutcome.Sent(accessibilityQuickReplyMethodLabel, isHandoff = true)
+        }
+
+        if (msgKey.isNotBlank()) {
+            pendingReplyCoordinator.removeByMsgKey(msgKey)
+        }
+        pendingReplyCoordinator.consumeAtomic(pendingQuickReply.id)
+
+        val handoffErr = handoffResult.exceptionOrNull()!!
+        return if (isConfirmedSendFailure(handoffErr)) {
+            pendingReplyCoordinator.recordDeliveryState(msgKey, ImageDeliveryState.FAILED)
+            if (msgKey.isNotBlank()) {
+                idempotencyGuard.updateSendState(msgKey, DedupKeyEntity.SEND_FAILED_CONFIRMED)
+            }
+            SendOutcome.FailedConfirmed(
+                handoffErr.message ?: handoffErr::class.java.simpleName
+            )
+        } else {
+            pendingReplyCoordinator.recordDeliveryState(msgKey, ImageDeliveryState.DELIVERY_UNKNOWN)
+            if (msgKey.isNotBlank()) {
+                idempotencyGuard.markDeliveryUnknown(msgKey)
+            }
+            SendOutcome.DeliveryUnknown(
+                handoffErr.message ?: handoffErr::class.java.simpleName
+            )
+        }
+    }
+
     suspend fun dispatchReply(
         msgKey: String,
         targetPackage: String,
@@ -738,6 +849,7 @@ class ReplyDispatcher private constructor(
 
     companion object {
         private const val TAG = "ReplyDispatcher"
+        const val WHATSAPP_BUSINESS_PACKAGE = "com.whatsapp.w4b"
 
         fun isConfirmedSendFailure(error: Throwable): Boolean {
             return error is PendingIntent.CanceledException ||

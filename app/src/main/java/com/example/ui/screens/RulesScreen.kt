@@ -619,7 +619,30 @@ private fun RuleCard(
                 )
             }
 
-            if (displayType != ReplyRuleEntity.REPLY_TYPE_TEXT || !displayImageUri.isNullOrBlank()) {
+            if (displayType == ReplyRuleEntity.REPLY_TYPE_QUICK_REPLY) {
+                Surface(
+                    color = MaterialTheme.colorScheme.tertiaryContainer.copy(alpha = 0.7f),
+                    shape = MaterialTheme.shapes.small
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.AutoAwesome,
+                            contentDescription = "رد سريع لواتساب للأعمال",
+                            tint = MaterialTheme.colorScheme.onTertiaryContainer,
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Text(
+                            text = "رد سريع (واتساب للأعمال) • يتحقق من تحميل الصور قبل الإرسال",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.onTertiaryContainer
+                        )
+                    }
+                }
+            } else if (ReplyRuleEntity.isImageAttachmentType(displayType) || !displayImageUri.isNullOrBlank()) {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(10.dp)
@@ -902,17 +925,19 @@ private fun RuleEditorDialog(
                         listOf(
                             ReplyRuleEntity.REPLY_TYPE_TEXT to "نص",
                             ReplyRuleEntity.REPLY_TYPE_IMAGE to "صورة",
-                            ReplyRuleEntity.REPLY_TYPE_BOTH to "نص + صورة"
+                            ReplyRuleEntity.REPLY_TYPE_BOTH to "نص + صورة",
+                            ReplyRuleEntity.REPLY_TYPE_QUICK_REPLY to "رد سريع (/)"
                         ).forEach { (typeKey, label) ->
                             FilterChip(
                                 selected = replyType == typeKey,
                                 onClick = { replyType = typeKey },
-                                label = { Text(label) }
+                                label = { Text(label) },
+                                modifier = Modifier.testTag("rule_type_chip_${typeKey.lowercase()}")
                             )
                         }
                     }
 
-                    if (replyType != ReplyRuleEntity.REPLY_TYPE_TEXT) {
+                    if (ReplyRuleEntity.isImageAttachmentType(replyType)) {
                         if (!imageUri.isNullOrBlank()) {
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
@@ -974,25 +999,77 @@ private fun RuleEditorDialog(
                     }
 
                     if (replyType != ReplyRuleEntity.REPLY_TYPE_IMAGE) {
+                        val isQuickReplyMode = replyType == ReplyRuleEntity.REPLY_TYPE_QUICK_REPLY
                         OutlinedTextField(
                             value = replyText,
                             onValueChange = { replyText = it },
-                            label = { Text("نص الرد التلقائي") },
-                            minLines = 3,
+                            label = {
+                                Text(
+                                    if (isQuickReplyMode) {
+                                        "اختصار الرد السريع في واتساب للأعمال"
+                                    } else {
+                                        "نص الرد التلقائي"
+                                    }
+                                )
+                            },
+                            placeholder = if (isQuickReplyMode) {
+                                { Text("مثال: /لحافتتركي") }
+                            } else {
+                                null
+                            },
+                            singleLine = isQuickReplyMode,
+                            minLines = if (isQuickReplyMode) 1 else 3,
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .testTag("rule_reply_input")
                         )
 
-                        FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                            TEMPLATE_VARIABLE_HINTS.forEach { (token, label) ->
-                                AssistChip(
-                                    onClick = {
-                                        val sep = if (replyText.isNotEmpty() && !replyText.endsWith(" ") && !replyText.endsWith("\n")) " " else ""
-                                        replyText = "$replyText$sep$token"
-                                    },
-                                    label = { Text(label) }
+                        val looksLikeQuickCommand = !isQuickReplyMode &&
+                            replyType == ReplyRuleEntity.REPLY_TYPE_TEXT &&
+                            replyText.trim().let {
+                                it.startsWith("/") && it.length > 1 && !it.contains(" ") && !it.contains("\n")
+                            }
+                        if (looksLikeQuickCommand) {
+                            AssistChip(
+                                onClick = { replyType = ReplyRuleEntity.REPLY_TYPE_QUICK_REPLY },
+                                leadingIcon = {
+                                    Icon(
+                                        imageVector = Icons.Filled.AutoAwesome,
+                                        contentDescription = "تفعيل وضع الرد السريع",
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                },
+                                label = { Text("يبدو كاختصار واتساب للأعمال — تفعيل «رد سريع (/)»") },
+                                modifier = Modifier
+                                    .minimumInteractiveComponentSize()
+                                    .testTag("rule_convert_quick_reply_chip")
+                            )
+                        }
+
+                        if (isQuickReplyMode) {
+                            Surface(
+                                color = MaterialTheme.colorScheme.tertiaryContainer.copy(alpha = 0.5f),
+                                shape = MaterialTheme.shapes.small,
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Text(
+                                    text = "سيكتب التطبيق الاختصار داخل واتساب للأعمال، يختاره من قائمة «ردود سريعة»، وينتظر التحقق من اكتمال تحميل الصور قبل الضغط على إرسال. يتطلب تفعيل خدمة إمكانية الوصول.",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onTertiaryContainer,
+                                    modifier = Modifier.padding(10.dp)
                                 )
+                            }
+                        } else {
+                            FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                TEMPLATE_VARIABLE_HINTS.forEach { (token, label) ->
+                                    AssistChip(
+                                        onClick = {
+                                            val sep = if (replyText.isNotEmpty() && !replyText.endsWith(" ") && !replyText.endsWith("\n")) " " else ""
+                                            replyText = "$replyText$sep$token"
+                                        },
+                                        label = { Text(label) }
+                                    )
+                                }
                             }
                         }
                     }
@@ -1055,6 +1132,8 @@ private fun RuleEditorDialog(
                 when (effectiveReplyType) {
                     ReplyRuleEntity.REPLY_TYPE_IMAGE -> !effectiveImageUri.isNullOrBlank()
                     ReplyRuleEntity.REPLY_TYPE_BOTH -> effectiveReplyText.isNotBlank() && !effectiveImageUri.isNullOrBlank()
+                    ReplyRuleEntity.REPLY_TYPE_QUICK_REPLY ->
+                        ReplyRuleEntity.extractQuickReplyShortcut(effectiveReplyText).isNotBlank()
                     else -> effectiveReplyText.isNotBlank()
                 }
             }
@@ -1065,10 +1144,12 @@ private fun RuleEditorDialog(
             }
             Button(
                 onClick = {
-                    val finalReplyText = if (effectiveReplyType == ReplyRuleEntity.REPLY_TYPE_IMAGE) {
-                        effectiveReplyText.trim().let { if (it == "[صورة]") "" else it }
-                    } else {
-                        effectiveReplyText.trim()
+                    val finalReplyText = when (effectiveReplyType) {
+                        ReplyRuleEntity.REPLY_TYPE_IMAGE ->
+                            effectiveReplyText.trim().let { if (it == "[صورة]") "" else it }
+                        ReplyRuleEntity.REPLY_TYPE_QUICK_REPLY ->
+                            ReplyRuleEntity.normalizeQuickReplyCommand(effectiveReplyText)
+                        else -> effectiveReplyText.trim()
                     }
                     val entity = (initialRule ?: ReplyRuleEntity(
                         keyword = keyword.trim(),
@@ -1079,7 +1160,11 @@ private fun RuleEditorDialog(
                         matchType = matchType,
                         priority = priority,
                         replyType = effectiveReplyType,
-                        imageUri = if (effectiveReplyType == ReplyRuleEntity.REPLY_TYPE_TEXT) null else effectiveImageUri,
+                        imageUri = if (ReplyRuleEntity.isImageAttachmentType(effectiveReplyType)) {
+                            effectiveImageUri
+                        } else {
+                            null
+                        },
                         templateId = linkedTemplate?.id
                     )
                     onSave(entity)
@@ -1131,7 +1216,7 @@ private fun RuleEditorDialog(
                 category = ReplyTemplateEntity.CATEGORY_GENERAL,
                 body = replyText.trim(),
                 replyType = replyType,
-                imageUri = if (replyType == ReplyRuleEntity.REPLY_TYPE_TEXT) null else imageUri
+                imageUri = if (ReplyRuleEntity.isImageAttachmentType(replyType)) imageUri else null
             ),
             onDismiss = { showSaveTemplateDialog = false },
             onSave = { newTemplate ->

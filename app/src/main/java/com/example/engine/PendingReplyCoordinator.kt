@@ -21,6 +21,7 @@ data class PendingAccessibilityReply(
     val mediaStoreUri: String? = null,
     val fallbackTextReply: String = "",
     val requireCaptionBeforeSend: Boolean = false,
+    val isQuickReply: Boolean = false,
     val onPreSendImageFailure: (suspend () -> Unit)? = null
 )
 
@@ -72,7 +73,7 @@ class PendingReplyCoordinator internal constructor(
         synchronized(queueLock) {
             pruneExpiredLocked()
             queue.addLast(reply)
-            if (reply.msgKey.isNotBlank() && reply.imageUri != null) {
+            if (reply.msgKey.isNotBlank() && (reply.imageUri != null || reply.isQuickReply)) {
                 imageDeliveryStates[reply.msgKey.trim()] = reply.deliveryState
             }
         }
