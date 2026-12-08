@@ -202,22 +202,35 @@ class SA_Settings {
         $raw_api_key     = ! empty( $input['api_key'] ) ? ( function_exists( 'wp_unslash' ) ? wp_unslash( $input['api_key'] ) : $input['api_key'] ) : '';
         $raw_gateway_key = ! empty( $input['gateway_key'] ) ? ( function_exists( 'wp_unslash' ) ? wp_unslash( $input['gateway_key'] ) : $input['gateway_key'] ) : '';
 
+        $ret_days = isset( $input['receipt_retention_days'] )
+            ? absint( $input['receipt_retention_days'] )
+            : ( isset( $old['receipt_retention_days'] ) ? absint( $old['receipt_retention_days'] ) : 14 );
+        if ( $ret_days < 1 ) {
+            $ret_days = 14;
+        } elseif ( $ret_days > 90 ) {
+            $ret_days = 90;
+        }
+
         $result = [
-            'provider'         => in_array( sanitize_key( $input['provider'] ?? ( $old['provider'] ?? 'gateway' ) ), [ 'gateway', 'gemini', 'ollama' ], true ) ? sanitize_key( $input['provider'] ?? ( $old['provider'] ?? 'gateway' ) ) : 'gateway',
-            'api_key'          => $clear_api ? '' : ( '' !== $raw_api_key ? trim( sanitize_text_field( $raw_api_key ) ) : ( $old['api_key'] ?? '' ) ),
-            'gateway_url'      => $gateway_url,
-            'gateway_key'      => $clear_gateway ? '' : ( '' !== $raw_gateway_key ? trim( sanitize_text_field( $raw_gateway_key ) ) : ( $old['gateway_key'] ?? '' ) ),
-            'model'            => trim( sanitize_text_field( $input['model'] ?? ( $old['model'] ?? 'smart-advisor' ) ) ),
-            'ollama_url'       => $ollama_url,
-            'ollama_model'     => trim( sanitize_text_field( $input['ollama_model'] ?? ( $old['ollama_model'] ?? 'qwen2.5:1.5b' ) ) ),
-            'icon_color'       => sanitize_hex_color( $input['icon_color'] ?? ( $old['icon_color'] ?? '#e91e63' ) ) ?: '#e91e63',
-            'icon_symbol'      => $symbol,
-            'position'         => in_array( $position, [ 'bottom-right', 'bottom-left' ], true ) ? $position : 'bottom-right',
-            'display_mode'     => in_array( $mode, [ 'all', 'home', 'shop', 'product', 'pages', 'except_pages' ], true ) ? $mode : 'all',
-            'display_page_ids' => implode( ',', array_unique( $ids ) ),
+            'provider'               => in_array( sanitize_key( $input['provider'] ?? ( $old['provider'] ?? 'gateway' ) ), [ 'gateway', 'gemini', 'ollama' ], true ) ? sanitize_key( $input['provider'] ?? ( $old['provider'] ?? 'gateway' ) ) : 'gateway',
+            'api_key'                => $clear_api ? '' : ( '' !== $raw_api_key ? trim( sanitize_text_field( $raw_api_key ) ) : ( $old['api_key'] ?? '' ) ),
+            'gateway_url'            => $gateway_url,
+            'gateway_key'            => $clear_gateway ? '' : ( '' !== $raw_gateway_key ? trim( sanitize_text_field( $raw_gateway_key ) ) : ( $old['gateway_key'] ?? '' ) ),
+            'model'                  => trim( sanitize_text_field( $input['model'] ?? ( $old['model'] ?? 'smart-advisor' ) ) ),
+            'ollama_url'             => $ollama_url,
+            'ollama_model'           => trim( sanitize_text_field( $input['ollama_model'] ?? ( $old['ollama_model'] ?? 'qwen2.5:1.5b' ) ) ),
+            'ollama_vision_model'    => array_key_exists( 'ollama_vision_model', $input )
+                ? trim( sanitize_text_field( (string) $input['ollama_vision_model'] ) )
+                : (string) ( $old['ollama_vision_model'] ?? 'qwen2.5vl:3b' ),
+            'receipt_retention_days' => $ret_days,
+            'icon_color'             => sanitize_hex_color( $input['icon_color'] ?? ( $old['icon_color'] ?? '#e91e63' ) ) ?: '#e91e63',
+            'icon_symbol'            => $symbol,
+            'position'               => in_array( $position, [ 'bottom-right', 'bottom-left' ], true ) ? $position : 'bottom-right',
+            'display_mode'           => in_array( $mode, [ 'all', 'home', 'shop', 'product', 'pages', 'except_pages' ], true ) ? $mode : 'all',
+            'display_page_ids'       => implode( ',', array_unique( $ids ) ),
             // Missing keys default to enabled for backward compatibility; hidden inputs submit explicit 0.
-            'display_to_guests' => isset( $input['display_to_guests'] ) ? ( '1' === (string) $input['display_to_guests'] ) : ( array_key_exists( 'display_to_guests', $old ) ? (bool) $old['display_to_guests'] : true ),
-            'display_to_logged_in' => isset( $input['display_to_logged_in'] ) ? ( '1' === (string) $input['display_to_logged_in'] ) : ( array_key_exists( 'display_to_logged_in', $old ) ? (bool) $old['display_to_logged_in'] : true ),
+            'display_to_guests'      => isset( $input['display_to_guests'] ) ? ( '1' === (string) $input['display_to_guests'] ) : ( array_key_exists( 'display_to_guests', $old ) ? (bool) $old['display_to_guests'] : true ),
+            'display_to_logged_in'   => isset( $input['display_to_logged_in'] ) ? ( '1' === (string) $input['display_to_logged_in'] ) : ( array_key_exists( 'display_to_logged_in', $old ) ? (bool) $old['display_to_logged_in'] : true ),
         ];
         $result = self::ensure_db_storable( $result );
         self::record_pending_write( self::OPTION, $result );
@@ -777,7 +790,17 @@ class SA_Settings {
                                     </div>
                                     <div class="sa-field-control">
                                         <input id="sa_ollama_model" type="text" name="<?php echo esc_attr( self::OPTION ); ?>[ollama_model]" value="<?php echo esc_attr( $c['ollama_model'] ?? 'qwen2.5:1.5b' ); ?>" class="regular-text" dir="ltr" placeholder="qwen2.5:1.5b">
-                                        <p class="sa-help"><?php echo esc_html( self::t( 'مثال:', 'Example:' ) ); ?> <code>qwen2.5:1.5b</code> / <code>llama3.2:3b</code></p>
+                                        <p class="sa-help"><?php echo esc_html( self::t( 'نموذج الدردشة النصية السريعة. مثال:', 'Fast text chat model. Example:' ) ); ?> <code>qwen2.5:1.5b</code> / <code>llama3.2:3b</code></p>
+                                    </div>
+                                </div>
+
+                                <div class="sa-field">
+                                    <div class="sa-field-top">
+                                        <label class="sa-field-label" for="sa_ollama_vision_model">Ollama Vision Model</label>
+                                    </div>
+                                    <div class="sa-field-control">
+                                        <input id="sa_ollama_vision_model" type="text" name="<?php echo esc_attr( self::OPTION ); ?>[ollama_vision_model]" value="<?php echo esc_attr( array_key_exists( 'ollama_vision_model', $c ) ? $c['ollama_vision_model'] : 'qwen2.5vl:3b' ); ?>" class="regular-text" dir="ltr" placeholder="qwen2.5vl:3b">
+                                        <p class="sa-help"><?php echo esc_html( self::t( 'نموذج قراءة الصور وإيصالات التحويل عبر نفس رابط Ollama (دون إبطاء النص). الافتراضي:', 'Vision model used only when customers send product or receipt images over the same Ollama URL. Default:' ) ); ?> <code>qwen2.5vl:3b</code></p>
                                     </div>
                                 </div>
                             </div>
@@ -842,6 +865,138 @@ class SA_Settings {
                         </div>
                     </div>
                 </details>
+
+                <!-- Vision Features & Protected Receipts Archive (Feature 1 + Feature 3) -->
+                <?php
+                $retention_days = isset( $c['receipt_retention_days'] ) ? max( 1, min( 90, absint( $c['receipt_retention_days'] ) ) ) : 14;
+                $receipt_records = class_exists( 'SA_Vision_Media_Service' ) ? SA_Vision_Media_Service::get_receipt_records() : [];
+                $receipt_nonce   = wp_create_nonce( 'sa_receipt_admin' );
+                $ajax_endpoint   = admin_url( 'admin-ajax.php' );
+                ?>
+                <div class="sa-card" style="margin-top:16px;">
+                    <div class="sa-card-head">
+                        <div class="sa-card-title-group">
+                            <h2 class="sa-card-title"><?php echo esc_html( self::t( '📷 البحث بالصور وإيصالات التحويل المحمية (Qwen 2.5 VL)', '📷 Visual Product Search & Protected Receipts (Qwen 2.5 VL)' ) ); ?></h2>
+                            <p class="sa-card-desc"><?php echo esc_html( self::t( 'صور البحث عن المنتجات تُحلَّل في الذاكرة وتُحذف فوراً دون تخزين على القرص. أما إيصالات التحويل فتُحفظ في مجلد محمي بصلاحية المشرف فقط مع حذف تلقائي.', 'Product-search photos are processed in RAM with zero disk storage. Transfer receipts are stored in an admin-only locked folder with scheduled auto-purge.' ) ); ?></p>
+                        </div>
+                        <span class="sa-badge sa-badge--primary"><?php echo esc_html( (string) count( $receipt_records ) ); ?> <?php echo esc_html( self::t( 'إيصال محفوظ', 'Saved Receipts' ) ); ?></span>
+                    </div>
+
+                    <div class="sa-two-col">
+                        <div class="sa-field">
+                            <div class="sa-field-top">
+                                <label class="sa-field-label" for="sa_receipt_retention_days"><?php echo esc_html( self::t( 'مدة الاحتفاظ بإيصالات التحويل (بالأيام)', 'Receipt Retention Period (Days)' ) ); ?></label>
+                            </div>
+                            <div class="sa-field-control">
+                                <input id="sa_receipt_retention_days" type="number" min="1" max="90" name="<?php echo esc_attr( self::OPTION ); ?>[receipt_retention_days]" value="<?php echo esc_attr( (string) $retention_days ); ?>" style="max-width:140px;">
+                                <p class="sa-help"><?php echo esc_html( self::t( 'المدة من 1 إلى 90 يوماً (الافتراضي: 14 يوماً). يتم حذف الإيصالات المنتهية تلقائياً عبر مهمة الكرون كل ساعة.', 'Between 1 and 90 days (default: 14 days). Expired receipts are removed automatically by hourly cron.' ) ); ?></p>
+                            </div>
+                        </div>
+
+                        <div class="sa-field">
+                            <div class="sa-field-top">
+                                <span class="sa-field-label"><?php echo esc_html( self::t( 'حالة الحماية والأرشفة', 'Security & Storage Status' ) ); ?></span>
+                                <button type="button" class="sa-btn sa-btn--sm" id="sa-purge-expired-receipts" data-nonce="<?php echo esc_attr( $receipt_nonce ); ?>"><?php echo esc_html( self::t( '🧹 تنظيف المنتهية الآن', '🧹 Purge Expired Now' ) ); ?></button>
+                            </div>
+                            <div class="sa-field-control">
+                                <p class="sa-help">
+                                    <code>wp-content/uploads/sa-receipts-private/</code> —
+                                    <?php echo esc_html( self::t( 'محمي بملفات .htaccess و index.php و web.config (الوصول المباشر من الويب مرفوض تماماً، والعرض مقتصر على المشرف).', 'Locked with .htaccess, index.php, and web.config (direct web access denied; admin-only signed viewing).' ) ); ?>
+                                </p>
+                            </div>
+                        </div>
+                    </div>
+
+                    <?php if ( ! empty( $receipt_records ) ) : ?>
+                        <div style="margin-top:14px;overflow-x:auto;">
+                            <table class="widefat striped" style="border-radius:8px;">
+                                <thead>
+                                    <tr>
+                                        <th><?php echo esc_html( self::t( 'التاريخ', 'Date' ) ); ?></th>
+                                        <th><?php echo esc_html( self::t( 'الجهة / المبلغ / المرجع', 'Bank / Amount / Ref' ) ); ?></th>
+                                        <th><?php echo esc_html( self::t( 'الطلب', 'Order' ) ); ?></th>
+                                        <th><?php echo esc_html( self::t( 'الحذف التلقائي', 'Expires' ) ); ?></th>
+                                        <th><?php echo esc_html( self::t( 'إجراءات المشرف', 'Admin Actions' ) ); ?></th>
+                                    </tr>
+                                </thead>
+                                <tbody>
+                                    <?php foreach ( array_slice( $receipt_records, 0, 15 ) as $rec ) :
+                                        $rid   = (string) ( $rec['id'] ?? '' );
+                                        $ocr   = is_array( $rec['ocr'] ?? null ) ? $rec['ocr'] : [];
+                                        $view_url = add_query_arg( [
+                                            'action'     => 'sa_view_receipt',
+                                            'receipt_id' => $rid,
+                                            'nonce'      => $receipt_nonce,
+                                        ], $ajax_endpoint );
+                                        $ord_id = absint( $rec['order_id'] ?? $rec['claimed_order_id'] ?? 0 );
+                                    ?>
+                                        <tr data-receipt-row="<?php echo esc_attr( $rid ); ?>">
+                                            <td><?php echo esc_html( date_i18n( 'Y-m-d H:i', (int) ( $rec['created_at'] ?? time() ) ) ); ?></td>
+                                            <td>
+                                                <strong><?php echo esc_html( trim( (string) ( $ocr['amount'] ?? '' ) . ' ' . (string) ( $ocr['currency'] ?? '' ) ) ?: '—' ); ?></strong>
+                                                <?php if ( ! empty( $ocr['provider'] ) ) : ?> — <?php echo esc_html( (string) $ocr['provider'] ); ?><?php endif; ?>
+                                                <?php if ( ! empty( $ocr['reference'] ) ) : ?><br><small dir="ltr">Ref: <?php echo esc_html( (string) $ocr['reference'] ); ?></small><?php endif; ?>
+                                            </td>
+                                            <td>
+                                                <?php if ( $ord_id > 0 ) : ?>
+                                                    <a href="<?php echo esc_url( admin_url( 'post.php?post=' . $ord_id . '&action=edit' ) ); ?>" target="_blank">#<?php echo esc_html( (string) $ord_id ); ?></a>
+                                                    <?php echo ! empty( $rec['order_linked'] ) ? '✅' : '📝'; ?>
+                                                <?php else : ?>
+                                                    —
+                                                <?php endif; ?>
+                                            </td>
+                                            <td><?php echo esc_html( date_i18n( 'Y-m-d', (int) ( $rec['expires_at'] ?? time() ) ) ); ?></td>
+                                            <td style="white-space:nowrap;">
+                                                <a class="sa-btn sa-btn--sm" href="<?php echo esc_url( $view_url ); ?>" target="_blank" rel="noopener"><?php echo esc_html( self::t( '👁️ عرض', '👁️ View' ) ); ?></a>
+                                                <button type="button" class="sa-btn sa-btn--sm sa-delete-receipt-btn" data-id="<?php echo esc_attr( $rid ); ?>" data-nonce="<?php echo esc_attr( $receipt_nonce ); ?>"><?php echo esc_html( self::t( '🗑️ حذف', '🗑️ Delete' ) ); ?></button>
+                                            </td>
+                                        </tr>
+                                    <?php endforeach; ?>
+                                </tbody>
+                            </table>
+                        </div>
+                    <?php endif; ?>
+                    <script>
+                    (function(){
+                        var ajaxUrl = <?php echo wp_json_encode( $ajax_endpoint ); ?>;
+                        var purgeBtn = document.getElementById('sa-purge-expired-receipts');
+                        if (purgeBtn) {
+                            purgeBtn.addEventListener('click', function(){
+                                purgeBtn.disabled = true;
+                                var fd = new FormData();
+                                fd.append('action', 'sa_purge_receipts');
+                                fd.append('nonce', purgeBtn.getAttribute('data-nonce') || '');
+                                fetch(ajaxUrl, { method: 'POST', credentials: 'same-origin', body: fd })
+                                    .then(function(r){ return r.json(); })
+                                    .then(function(){ window.location.reload(); })
+                                    .catch(function(){ purgeBtn.disabled = false; });
+                            });
+                        }
+                        document.querySelectorAll('.sa-delete-receipt-btn').forEach(function(btn){
+                            btn.addEventListener('click', function(){
+                                var id = btn.getAttribute('data-id') || '';
+                                if (!id) return;
+                                btn.disabled = true;
+                                var fd = new FormData();
+                                fd.append('action', 'sa_delete_receipt');
+                                fd.append('receipt_id', id);
+                                fd.append('nonce', btn.getAttribute('data-nonce') || '');
+                                fetch(ajaxUrl, { method: 'POST', credentials: 'same-origin', body: fd })
+                                    .then(function(r){ return r.json(); })
+                                    .then(function(res){
+                                        if (res && res.success) {
+                                            var row = document.querySelector('[data-receipt-row="' + id + '"]');
+                                            if (row) row.remove();
+                                        } else {
+                                            btn.disabled = false;
+                                        }
+                                    })
+                                    .catch(function(){ btn.disabled = false; });
+                            });
+                        });
+                    })();
+                    </script>
+                </div>
 
                 <!-- Widget Design & Audience/Visibility -->
                 <div class="sa-two-col">

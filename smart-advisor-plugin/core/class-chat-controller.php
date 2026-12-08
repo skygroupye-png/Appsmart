@@ -75,6 +75,11 @@ class Core_Chat_Controller {
                 'callback'            => [ __CLASS__, 'handle_clarify' ],
                 'permission_callback' => [ __CLASS__, 'chat_permission' ],
             ] );
+            register_rest_route( 'smart-advisor/v1', '/chat/media', [
+                'methods'             => 'POST',
+                'callback'            => [ __CLASS__, 'handle_media' ],
+                'permission_callback' => [ __CLASS__, 'chat_permission' ],
+            ] );
             register_rest_route( 'smart-advisor/v1', '/session', [
                 'methods'             => 'GET',
                 'callback'            => [ __CLASS__, 'session' ],
@@ -157,6 +162,100 @@ class Core_Chat_Controller {
         $response->header( 'Cache-Control', 'no-store, no-cache, must-revalidate, private' );
         $response->header( 'Pragma', 'no-cache' );
         return $response;
+    }
+
+    /**
+     * Handle storefront chat image turns (Feature 1 Product Search & Feature 3 Transfer Receipt OCR)
+     * via POST /smart-advisor/v1/chat/media.
+     */
+    public static function handle_media( WP_REST_Request $request ) {
+        if ( function_exists( 'set_time_limit' ) ) {
+            @set_time_limit( self::SERVER_MAX_EXECUTION );
+        }
+        if ( ! self::rate_limit_check() ) {
+            return new WP_REST_Response(
+                [ 'error' => 'تم تجاوز عدد الطلبات المسموح به. يرجى المحاولة بعد دقيقة.' ],
+                429
+            );
+        }
+
+        if ( ! class_exists( 'SA_Vision_Media_Service' ) ) {
+            return new WP_REST_Response( [ 'error' => 'خدمة تحليل الصور غير متاحة حالياً.' ], 503 );
+        }
+
+        $image_data = (string) $request->get_param( 'image_data' );
+        if ( '' === trim( $image_data ) ) {
+            return new WP_REST_Response( [ 'error' => 'لم يتم إرفاق أي صورة.' ], 400 );
+        }
+
+        $caption = sanitize_textarea_field( (string) $request->get_param( 'message' ) );
+        $caption = function_exists( 'mb_substr' )
+            ? mb_substr( $caption, 0, self::MAX_MESSAGE_LEN, 'UTF-8' )
+            : substr( $caption, 0, self::MAX_MESSAGE_LEN );
+
+        $media_mode    = sanitize_key( (string) $request->get_param( 'media_mode' ) );
+        $mime_type     = sanitize_text_field( (string) $request->get_param( 'mime_type' ) );
+        $order_id_hint = absint( $request->get_param( 'order_id' ) );
+
+        $raw_known = $request->get_param( 'known_context' );
+        $known_ctx = [
+            'type'  => ( is_array( $raw_known ) && is_string( $raw_known['type'] ?? null ) ) ? sanitize_text_field( $raw_known['type'] ) : null,
+            'known' => ( is_array( $raw_known ) && is_array( $raw_known['known'] ?? null ) ) ? $raw_known['known'] : [],
+        ];
+
+        $conv_state = class_exists( 'Service_Conversation_Analyzer' )
+            ? Service_Conversation_Analyzer::sanitize_conversation_state( $request->get_param( 'conversation_state' ) )
+            : [];
+
+        $actor_seed = is_user_logged_in() ? 'u:' . get_current_user_id() : 'ip:' . self::get_client_ip();
+        self::$current_request_meta = [
+            'request_id'      => 'req_' . substr( hash( 'sha256', microtime( true ) . '|' . $actor_seed ), 0, 12 ),
+            'idempotency_key' => '',
+            'conversation_id' => class_exists( 'SA_QTM_Channel_Adapter' ) ? SA_QTM_Channel_Adapter::opaque_conversation_id( $actor_seed ) : '',
+        ];
+
+        try {
+            $res = SA_Vision_Media_Service::process_chat_media( [
+                'image_data'         => $image_data,
+                'mime_type'          => $mime_type,
+                'caption'            => $caption,
+                'media_mode'         => $media_mode ?: 'auto',
+                'order_id'           => $order_id_hint,
+                'known_context'      => $known_ctx,
+                'conversation_state' => $conv_state,
+            ] );
+
+            if ( is_wp_error( $res ) ) {
+                $err_code = $res->get_error_code();
+                $status   = in_array( $err_code, [ 'empty_image', 'invalid_image_data', 'image_too_large', 'unsupported_image_type' ], true ) ? 400 : 503;
+                return new WP_REST_Response( [
+                    'error'      => $res->get_error_message(),
+                    'error_code' => $err_code,
+                ], $status );
+            }
+
+            $formatted_products = ! empty( $res['raw_products'] )
+                ? self::format_products( array_slice( (array) $res['raw_products'], 0, 3 ) )
+                : [];
+
+            $extra = [
+                'vision_meta' => $res['vision_meta'] ?? null,
+            ];
+            if ( ! empty( $res['category_card'] ) && is_array( $res['category_card'] ) ) {
+                $extra['category_card']      = $res['category_card'];
+                $extra['show_category_card'] = true;
+            }
+
+            return self::chat_response(
+                (string) ( $res['reply'] ?? '' ),
+                $formatted_products,
+                $res['known_context'] ?? $known_ctx,
+                $res['conversation_state'] ?? $conv_state,
+                $extra
+            );
+        } finally {
+            self::$current_request_meta = [];
+        }
     }
 
     // -------------------------------------------------------------------------

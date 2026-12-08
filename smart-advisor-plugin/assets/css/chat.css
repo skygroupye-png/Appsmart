@@ -253,3 +253,120 @@
 #sa-panel .sa-quick-reply-btn:active {
     transform: scale(0.97);
 }
+
+/* Visual Product Search & Receipt Upload UI */
+#sa-attach {
+    width: 40px;
+    height: 40px;
+    flex-shrink: 0;
+    border-radius: 50%;
+    border: 1px solid #ddd;
+    background: #f8f9fb;
+    color: #444;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    cursor: pointer;
+    padding: 0;
+    transition: background-color .15s ease, color .15s ease, border-color .15s ease;
+}
+#sa-attach:hover,
+#sa-attach:focus-visible,
+#sa-attach.has-media {
+    background: #fdf2f6;
+    border-color: var(--sa-color, #e91e63);
+    color: var(--sa-color, #e91e63);
+}
+#sa-attach:disabled {
+    opacity: .5;
+    cursor: wait;
+}
+.sa-media-bar {
+    background: #fafafa;
+    border-top: 1px solid #ececef;
+    padding: 8px 10px;
+    flex-shrink: 0;
+}
+.sa-media-bar[hidden] {
+    display: none !important;
+}
+.sa-media-preview-row {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+}
+#sa-media-thumb {
+    width: 48px;
+    height: 48px;
+    object-fit: cover;
+    border-radius: 8px;
+    border: 1px solid #ddd;
+    flex-shrink: 0;
+    background: #fff;
+}
+.sa-media-controls {
+    flex: 1;
+    min-width: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 5px;
+}
+.sa-media-modes {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 4px;
+}
+.sa-media-mode-btn {
+    padding: 4px 8px;
+    font-size: 11px;
+    font-weight: 600;
+    border-radius: 999px;
+    border: 1px solid #d7dbe2;
+    background: #fff;
+    color: #444;
+    cursor: pointer;
+}
+.sa-media-mode-btn.is-active {
+    background: var(--sa-color, #e91e63);
+    border-color: var(--sa-color, #e91e63);
+    color: #fff;
+}
+#sa-media-order-id {
+    width: 100%;
+    padding: 4px 8px;
+    font-size: 12px;
+    border: 1px solid #d7dbe2;
+    border-radius: 6px;
+    background: #fff;
+    color: #222;
+    box-sizing: border-box;
+}
+#sa-media-order-id[hidden] {
+    display: none !important;
+}
+#sa-media-clear {
+    width: 30px;
+    height: 30px;
+    flex-shrink: 0;
+    border: 0;
+    border-radius: 50%;
+    background: #eee;
+    color: #444;
+    font-size: 18px;
+    line-height: 1;
+    cursor: pointer;
+}
+#sa-media-clear:hover {
+    background: #ffe3e6;
+    color: #b42335;
+}
+.sa-msg-thumb {
+    display: block;
+    max-width: 190px;
+    max-height: 170px;
+    border-radius: 10px;
+    object-fit: cover;
+    margin-bottom: 6px;
+    background: rgba(255,255,255,0.2);
+}
+

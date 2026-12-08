@@ -55,16 +55,18 @@ class SA_Frontend {
             'sa-chat',
             'SA_CHAT_CONFIG',
             array(
-                'endpoint'        => self::get_safe_url( rest_url( 'smart-advisor/v1/chat' ) ),
-                'answerEndpoint'  => self::get_safe_url( rest_url( 'smart-advisor/v1/chat/answer' ) ),
-                'clarifyEndpoint' => self::get_safe_url( rest_url( 'smart-advisor/v1/chat/clarify' ) ),
+                'endpoint'         => self::get_safe_url( rest_url( 'smart-advisor/v1/chat' ) ),
+                'answerEndpoint'   => self::get_safe_url( rest_url( 'smart-advisor/v1/chat/answer' ) ),
+                'clarifyEndpoint'  => self::get_safe_url( rest_url( 'smart-advisor/v1/chat/clarify' ) ),
+                'mediaEndpoint'    => self::get_safe_url( rest_url( 'smart-advisor/v1/chat/media' ) ),
+                'maxImageBytes'    => class_exists( 'SA_Vision_Media_Service' ) ? SA_Vision_Media_Service::MAX_IMAGE_BYTES : 2097152,
                 'projectsEndpoint' => is_user_logged_in() ? self::get_safe_url( rest_url( 'smart-advisor/v1/profile/projects' ) ) : '',
-                'session'         => self::get_safe_url( rest_url( 'smart-advisor/v1/session' ) ),
-                'nonce'           => wp_create_nonce( 'wp_rest' ),
-                'position'        => $position,
-                'color'           => $color,
-                'assistantName'   => sanitize_text_field( $cs['assistant_name'] ?? 'مساعد المتجر' ),
-                'welcomeMessage'  => sanitize_text_field( $cs['welcome_message'] ?? '' ),
+                'session'          => self::get_safe_url( rest_url( 'smart-advisor/v1/session' ) ),
+                'nonce'            => wp_create_nonce( 'wp_rest' ),
+                'position'         => $position,
+                'color'            => $color,
+                'assistantName'    => sanitize_text_field( $cs['assistant_name'] ?? 'مساعد المتجر' ),
+                'welcomeMessage'   => sanitize_text_field( $cs['welcome_message'] ?? '' ),
             )
         );
         wp_add_inline_style( 'sa-chat', ':root{--sa-color:' . esc_attr( $color ) . ';}' );
@@ -402,8 +404,29 @@ class SA_Frontend {
     <div id="sa-msgs" aria-live="polite" aria-relevant="additions"></div>
     <?php if ( is_user_logged_in() ) : ?><label class="sa-project-chat-label" style="display:block;padding:6px 12px;font-size:12px">المشروع المرتبط بالمحادثة <select id="sa-chat-project" style="width:100%;padding:7px;border:1px solid #ddd;border-radius:7px"><option value="">محادثة عامة — دون ربط مشروع</option></select></label><?php endif; ?>
     <p class="sa-privacy-note">الرسائل تُرسل إلى مزود ذكاء اصطناعي خارجي لتوليد الردود. لا تشارك بيانات شخصية حساسة.</p>
+    <div id="sa-media-bar" class="sa-media-bar" hidden>
+        <div class="sa-media-preview-row">
+            <img id="sa-media-thumb" src="" alt="معاينة الصورة المرفقة">
+            <div class="sa-media-controls">
+                <div class="sa-media-modes" role="group" aria-label="نوع الصورة">
+                    <button type="button" class="sa-media-mode-btn is-active" data-mode="auto">تلقائي</button>
+                    <button type="button" class="sa-media-mode-btn" data-mode="product">بحث بمنتج</button>
+                    <button type="button" class="sa-media-mode-btn" data-mode="receipt">إيصال تحويل</button>
+                </div>
+                <input type="number" id="sa-media-order-id" placeholder="رقم الطلب (اختياري للإيصال)" min="1" hidden>
+            </div>
+            <button type="button" id="sa-media-clear" aria-label="إزالة الصورة المرفقة">×</button>
+        </div>
+    </div>
     <form id="sa-form">
-        <input type="text" id="sa-input" placeholder="اكتب سؤالك..." autocomplete="off" maxlength="500" aria-label="اكتب سؤالك">
+        <input type="file" id="sa-file" accept="image/jpeg,image/png,image/webp" hidden>
+        <button type="button" id="sa-attach" aria-label="إرفاق صورة منتج أو إيصال تحويل" title="إرفاق صورة منتج أو إيصال">
+            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="M23 19a2 2 0 0 1-2 2H3a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h4l2-3h6l2 3h4a2 2 0 0 1 2 2z"></path>
+                <circle cx="12" cy="13" r="4"></circle>
+            </svg>
+        </button>
+        <input type="text" id="sa-input" placeholder="اكتب سؤالك أو أرفق صورة..." autocomplete="off" maxlength="500" aria-label="اكتب سؤالك">
         <button type="submit" id="sa-send">إرسال</button>
     </form>
 </div>

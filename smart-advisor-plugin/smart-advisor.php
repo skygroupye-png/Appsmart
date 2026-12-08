@@ -67,6 +67,7 @@ $mba_files = [
     'services/class-project-planner.php',
     'services/class-project-progress.php',
     'services/class-kitchen-cart.php',
+    'services/class-vision-media-service.php',
     'core/class-chat-controller.php',
     'core/class-qtm-rest-controller.php',
     'core/class-qtm-admin.php',
@@ -136,6 +137,7 @@ add_action( 'plugins_loaded', function() {
     if ( class_exists( 'SA_Agent_Commerce_Tools' ) ) SA_Agent_Commerce_Tools::init();
     if ( class_exists( 'SA_Advisor_Skills' ) ) SA_Advisor_Skills::init();
     if ( class_exists( 'SA_QTM_WooCommerce_Reader' ) ) SA_QTM_WooCommerce_Reader::init();
+    if ( class_exists( 'SA_Vision_Media_Service' ) ) SA_Vision_Media_Service::init();
     if ( class_exists( 'Core_Chat_Controller' ) ) Core_Chat_Controller::init();
     if ( class_exists( 'SA_QTM_REST_Controller' ) ) SA_QTM_REST_Controller::init();
     if ( class_exists( 'SA_QTM_Admin' ) ) SA_QTM_Admin::init();
@@ -155,5 +157,8 @@ add_action( 'sa_refresh_customer_prefs', function() {
     }
     if ( class_exists( 'SA_QTM_Database' ) ) {
         SA_QTM_Database::purge_expired_suggestion_sessions();
+    }
+    if ( class_exists( 'SA_Vision_Media_Service' ) ) {
+        SA_Vision_Media_Service::purge_expired_receipts();
     }
 }, 20 );

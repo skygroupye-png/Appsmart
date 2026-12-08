@@ -11,6 +11,15 @@
     var form = document.getElementById('sa-form');
     var input = document.getElementById('sa-input');
     var sendBtn = document.getElementById('sa-send');
+    var fileInput = document.getElementById('sa-file');
+    var attachBtn = document.getElementById('sa-attach');
+    var mediaBar = document.getElementById('sa-media-bar');
+    var mediaThumb = document.getElementById('sa-media-thumb');
+    var mediaClear = document.getElementById('sa-media-clear');
+    var mediaOrderInput = document.getElementById('sa-media-order-id');
+    var mediaModeBtns = panel ? panel.querySelectorAll('.sa-media-mode-btn') : [];
+    var pendingMedia = null; // { dataUri, mimeType, mode }
+    var activeMediaMode = 'auto';
     var projectSelect = document.getElementById('sa-chat-project');
     var activeProjectId = '';
     if (projectSelect && cfg.projectsEndpoint) {
@@ -56,7 +65,7 @@
     }
     var MAX_WISHLIST = 100;
     var dragging = false, moved = false, startX = 0, startY = 0, origX = 0, origY = 0, pointerId = null;
-    var requestController = null, requestTimeout = null, REQUEST_TIMEOUT = 45000;
+    var requestController = null, requestTimeout = null, REQUEST_TIMEOUT = 45000, MEDIA_TIMEOUT = 65000;
 
     function safeURL(value) {
         try {
@@ -618,14 +627,14 @@
         });
     }
 
-    function sendTurnRequest(endpointUrl, extraBody) {
+    function sendTurnRequest(endpointUrl, extraBody, timeoutMs) {
         if (!endpointUrl || !safeURL(endpointUrl)) {
             addText('bot', 'عنوان خدمة المستشار غير صالح.');
             return Promise.reject(new Error('INVALID_ENDPOINT'));
         }
         if (typeof AbortController !== 'undefined') {
             requestController = new AbortController();
-            requestTimeout = setTimeout(function(){ requestController.abort(); }, REQUEST_TIMEOUT);
+            requestTimeout = setTimeout(function(){ requestController.abort(); }, timeoutMs || REQUEST_TIMEOUT);
         }
 
         return postChatPayload(endpointUrl, extraBody)
@@ -692,11 +701,216 @@
         .finally(function(){ sendBtn.disabled = false; input.disabled = false; input.focus(); });
     }
 
+    function setPendingMedia(dataUri, mimeType) {
+        pendingMedia = { dataUri: dataUri, mimeType: mimeType };
+        if (mediaThumb) mediaThumb.src = dataUri;
+        if (mediaBar) mediaBar.hidden = false;
+        if (attachBtn) attachBtn.classList.add('has-media');
+        placePanel();
+    }
+
+    function clearPendingMedia() {
+        pendingMedia = null;
+        if (fileInput) fileInput.value = '';
+        if (mediaThumb) mediaThumb.src = '';
+        if (mediaBar) mediaBar.hidden = true;
+        if (attachBtn) attachBtn.classList.remove('has-media');
+        if (mediaOrderInput) mediaOrderInput.value = '';
+    }
+
+    function compressImageFile(file) {
+        return new Promise(function(resolve, reject){
+            if (!file || !/^image\/(jpeg|jpg|png|webp)$/i.test(file.type || '')) {
+                reject(new Error('UNSUPPORTED_TYPE'));
+                return;
+            }
+            var maxBytes = cfg.maxImageBytes || 2097152;
+            var reader = new FileReader();
+            reader.onerror = function(){ reject(new Error('READ_ERROR')); };
+            reader.onload = function(){
+                var src = String(reader.result || '');
+                var img = new Image();
+                img.onload = function(){
+                    var maxDim = 1024;
+                    var w = img.naturalWidth || img.width || 0;
+                    var h = img.naturalHeight || img.height || 0;
+                    if (!w || !h) { reject(new Error('INVALID_DIM')); return; }
+                    var scale = Math.min(1, maxDim / Math.max(w, h));
+                    var tw = Math.max(1, Math.round(w * scale));
+                    var th = Math.max(1, Math.round(h * scale));
+                    var canvas = document.createElement('canvas');
+                    canvas.width = tw;
+                    canvas.height = th;
+                    var ctx = canvas.getContext('2d');
+                    if (!ctx) { resolve({ dataUri: src, mimeType: file.type }); return; }
+                    ctx.drawImage(img, 0, 0, tw, th);
+                    var quality = 0.84;
+                    var out = canvas.toDataURL('image/jpeg', quality);
+                    while (out.length * 0.75 > maxBytes && quality > 0.45) {
+                        quality -= 0.12;
+                        out = canvas.toDataURL('image/jpeg', quality);
+                    }
+                    if (out.length * 0.75 > maxBytes) {
+                        reject(new Error('TOO_LARGE'));
+                        return;
+                    }
+                    resolve({ dataUri: out, mimeType: 'image/jpeg' });
+                };
+                img.onerror = function(){ reject(new Error('DECODE_ERROR')); };
+                img.src = src;
+            };
+            reader.readAsDataURL(file);
+        });
+    }
+
+    function addMediaUserBubble(dataUri, caption) {
+        var el = document.createElement('div');
+        el.className = 'sa-msg user';
+        var img = document.createElement('img');
+        img.className = 'sa-msg-thumb';
+        img.src = dataUri;
+        img.alt = 'صورة مرفقة';
+        el.appendChild(img);
+        if (caption) {
+            var span = document.createElement('div');
+            span.textContent = caption;
+            el.appendChild(span);
+        }
+        msgs.appendChild(el);
+        msgs.scrollTop = msgs.scrollHeight;
+        return el;
+    }
+
+    function handleSelectedFile(file) {
+        if (!file || sendBtn.disabled) return;
+        compressImageFile(file).then(function(res){
+            setPendingMedia(res.dataUri, res.mimeType);
+            if (input) input.focus();
+        }).catch(function(err){
+            var code = err && err.message ? err.message : '';
+            if (code === 'UNSUPPORTED_TYPE') addText('bot', 'يرجى اختيار صورة بصيغة JPG أو PNG أو WebP فقط.');
+            else if (code === 'TOO_LARGE') addText('bot', 'حجم الصورة كبير جداً. يرجى اختيار صورة أصغر.');
+            else addText('bot', 'تعذر قراءة الصورة المختارة. حاول بصورة أخرى.');
+        });
+    }
+
+    if (attachBtn && fileInput) {
+        attachBtn.addEventListener('click', function(){
+            if (!sendBtn.disabled) fileInput.click();
+        });
+        fileInput.addEventListener('change', function(){
+            if (fileInput.files && fileInput.files[0]) handleSelectedFile(fileInput.files[0]);
+        });
+    }
+    if (mediaClear) {
+        mediaClear.addEventListener('click', clearPendingMedia);
+    }
+    if (mediaModeBtns && mediaModeBtns.length) {
+        mediaModeBtns.forEach(function(btn){
+            btn.addEventListener('click', function(){
+                activeMediaMode = btn.getAttribute('data-mode') || 'auto';
+                mediaModeBtns.forEach(function(b){ b.classList.toggle('is-active', b === btn); });
+                if (mediaOrderInput) mediaOrderInput.hidden = (activeMediaMode !== 'receipt');
+            });
+        });
+    }
+    input.addEventListener('paste', function(e){
+        var items = e.clipboardData && e.clipboardData.items ? e.clipboardData.items : [];
+        for (var i = 0; i < items.length; i++) {
+            if (items[i].type && items[i].type.indexOf('image/') === 0) {
+                var pastedFile = items[i].getAsFile();
+                if (pastedFile) {
+                    e.preventDefault();
+                    handleSelectedFile(pastedFile);
+                    break;
+                }
+            }
+        }
+    });
+
+    function resolveMediaEndpoint() {
+        if (cfg.mediaEndpoint && safeURL(cfg.mediaEndpoint)) return cfg.mediaEndpoint;
+        if (cfg.endpoint && /\/chat\/?$/.test(cfg.endpoint)) {
+            var derived = cfg.endpoint.replace(/\/chat\/?$/, '/chat/media');
+            if (safeURL(derived)) return derived;
+        }
+        return '';
+    }
+
+    function submitMediaTurn(mediaObj, captionText, mode, orderId) {
+        var mediaEndpoint = resolveMediaEndpoint();
+        if (!mediaEndpoint) {
+            addText('bot', 'خدمة تحليل الصور غير مفعّلة حالياً.');
+            return;
+        }
+        clearQuickReplies();
+        var modeLabel = mode === 'receipt' ? 'إيصال تحويل' : (mode === 'product' ? 'صورة منتج' : 'صورة');
+        var historyText = captionText ? ('[' + modeLabel + '] ' + captionText) : ('[' + modeLabel + ']');
+        addMediaUserBubble(mediaObj.dataUri, captionText || (mode === 'receipt' ? 'إيصال تحويل مرفق' : 'ابحث لي عن هذا المنتج'));
+        clearPendingMedia();
+
+        var waiting = addText('bot', 'جارٍ تحليل الصورة وقراءة التفاصيل...');
+        waiting.classList.add('typing');
+        sendBtn.disabled = true; input.disabled = true;
+        if (attachBtn) attachBtn.disabled = true;
+
+        sendTurnRequest(mediaEndpoint, {
+            image_data: mediaObj.dataUri,
+            mime_type: mediaObj.mimeType,
+            message: captionText || '',
+            media_mode: mode || 'auto',
+            order_id: orderId || 0
+        }, MEDIA_TIMEOUT)
+        .then(function(data){
+            waiting.remove();
+            if (data.error) { addText('bot', 'عذراً: ' + String(data.error)); return; }
+            if (data.known_context && typeof data.known_context === 'object') {
+                knownContext = { type: data.known_context.type || null, known: data.known_context.known || {} };
+            }
+            if (data.conversation_state && typeof data.conversation_state === 'object') {
+                conversationState = data.conversation_state;
+            }
+            var reply = String(data.reply || data.message || 'تم تحليل الصورة');
+            addText('bot', reply);
+            var displayProducts = (Array.isArray(data.products) && data.products.length) ? data.products : [];
+            if (displayProducts.length) addProducts(displayProducts);
+            if (data.category_card && typeof data.category_card === 'object') {
+                addCategoryCard(data.category_card, false);
+            }
+            if (data.question && typeof data.question === 'object') {
+                addQuickReplies(data.question);
+            }
+            addHistory(historyText, reply);
+        })
+        .catch(function(err){
+            waiting.remove();
+            if (err.name === 'AbortError') addText('bot', 'استغرق تحليل الصورة وقتاً أطول من المتوقع. حاول مرة أخرى.');
+            else if (err.status === 429) addText('bot', 'تم تجاوز عدد الطلبات المسموح به. يرجى المحاولة لاحقاً.');
+            else if (err.status === 400) addText('bot', 'صيغة الصورة غير مدعومة أو حجمها كبير.');
+            else addText('bot', 'تعذر تحليل الصورة حالياً. تأكد من الاتصال وحاول مجدداً.');
+        })
+        .finally(function(){
+            sendBtn.disabled = false;
+            input.disabled = false;
+            if (attachBtn) attachBtn.disabled = false;
+            input.focus();
+        });
+    }
+
     form.addEventListener('submit', function(e){
         e.preventDefault();
+        if (sendBtn.disabled) return;
         var message = input.value.trim();
-        if (!message || sendBtn.disabled) return;
         if (message.length > 500) { addText('bot', 'الرسالة طويلة جداً. الحد الأقصى 500 حرف.'); return; }
+        if (pendingMedia) {
+            var orderIdVal = (mediaOrderInput && !mediaOrderInput.hidden) ? (parseInt(mediaOrderInput.value, 10) || 0) : 0;
+            var mediaCopy = pendingMedia;
+            var modeCopy = activeMediaMode;
+            input.value = '';
+            submitMediaTurn(mediaCopy, message, modeCopy, orderIdVal);
+            return;
+        }
+        if (!message) return;
         input.value = '';
         submitTurn(message, { message: message }, cfg.endpoint);
     });
