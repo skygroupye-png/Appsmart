@@ -4,6 +4,7 @@ import com.example.data.local.entity.ReplyRuleEntity
 import com.example.engine.ImageDeliveryState
 import com.example.engine.PendingAccessibilityReply
 import com.example.engine.PendingReplyCoordinator
+import com.example.engine.ReplyDispatcher
 import com.example.network.wordpress.WordPressRestClient
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -13,6 +14,16 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class QuickReplyFlowTest {
+
+    @Test
+    fun `isWhatsAppQuickReplyPackage accepts Business, standard, and modded WhatsApp packages`() {
+        assertTrue(ReplyDispatcher.isWhatsAppQuickReplyPackage("com.whatsapp.w4b"))
+        assertTrue(ReplyDispatcher.isWhatsAppQuickReplyPackage("com.whatsapp"))
+        assertTrue(ReplyDispatcher.isWhatsAppQuickReplyPackage("com.gbwhatsapp"))
+        assertFalse(ReplyDispatcher.isWhatsAppQuickReplyPackage("org.telegram.messenger"))
+        assertFalse(ReplyDispatcher.isWhatsAppQuickReplyPackage("com.facebook.orca"))
+        assertFalse(ReplyDispatcher.isWhatsAppQuickReplyPackage(""))
+    }
 
     @Test
     fun `normalizeQuickReplyCommand ensures single leading slash and trims extras`() {

@@ -639,12 +639,12 @@ class ReplyDispatcher private constructor(
             return SendOutcome.FailedConfirmed("اختصار الرد السريع غير صالح")
         }
 
-        if (targetPackage != WHATSAPP_BUSINESS_PACKAGE) {
+        if (!isWhatsAppQuickReplyPackage(targetPackage)) {
             pendingReplyCoordinator.recordDeliveryState(msgKey, ImageDeliveryState.FAILED)
             if (msgKey.isNotBlank()) {
                 idempotencyGuard.updateSendState(msgKey, DedupKeyEntity.SEND_FAILED_CONFIRMED)
             }
-            return SendOutcome.FailedConfirmed("الرد السريع (/) متاح فقط في واتساب للأعمال (WhatsApp Business)")
+            return SendOutcome.FailedConfirmed("الرد السريع (/) متاح فقط في واتساب (الحزمة: $targetPackage)")
         }
 
         if (!useAccessibilityFallback || contentIntent == null) {
@@ -864,7 +864,17 @@ class ReplyDispatcher private constructor(
 
     companion object {
         private const val TAG = "ReplyDispatcher"
+        const val WHATSAPP_PACKAGE = "com.whatsapp"
         const val WHATSAPP_BUSINESS_PACKAGE = "com.whatsapp.w4b"
+
+        fun isWhatsAppQuickReplyPackage(packageName: String): Boolean {
+            val clean = packageName.trim().lowercase()
+            if (clean.isEmpty()) return false
+            return clean == WHATSAPP_BUSINESS_PACKAGE ||
+                clean == WHATSAPP_PACKAGE ||
+                clean.startsWith("$WHATSAPP_PACKAGE.") ||
+                clean.contains("whatsapp")
+        }
 
         fun isConfirmedSendFailure(error: Throwable): Boolean {
             return error is PendingIntent.CanceledException ||

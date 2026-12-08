@@ -783,7 +783,10 @@ class AutoReplyAccessibilityService : AccessibilityService() {
         }
 
         if (!popupClicked) {
-            return failQuickReply("لم تظهر قائمة الردود السريعة للاختصار $command", latestRoots)
+            return failQuickReply(
+                "لم تظهر قائمة الردود السريعة للاختصار $command في التطبيق (${pending.targetPackage})",
+                latestRoots
+            )
         }
 
         recordState(ImageDeliveryState.QUICK_REPLY_SELECTED)
@@ -1264,8 +1267,8 @@ class AutoReplyAccessibilityService : AccessibilityService() {
                 val clickable = clickableActionableSelfOrParent(match) ?: continue
                 if (!clickable.isVisibleToUser || !clickable.isEnabled) continue
                 if (containsEditableChild(clickable)) continue
-                if (hasAnyIdFragment(match, QUICK_REPLY_EXCLUDED_IDS) ||
-                    hasAnyIdFragment(clickable, QUICK_REPLY_EXCLUDED_IDS)
+                if (isExcludedQuickReplyNode(match) ||
+                    isExcludedQuickReplyNode(clickable)
                 ) {
                     continue
                 }
@@ -1344,10 +1347,11 @@ class AutoReplyAccessibilityService : AccessibilityService() {
         return false
     }
 
-    private fun hasAnyIdFragment(node: AccessibilityNodeInfo, fragments: List<String>): Boolean {
+    private fun isExcludedQuickReplyNode(node: AccessibilityNodeInfo): Boolean {
         val viewId = node.viewIdResourceName?.lowercase().orEmpty()
-        if (viewId.isEmpty()) return false
-        return fragments.any { viewId.contains(it) }
+        if (viewId.isEmpty() || viewId.contains("quick_repl")) return false
+        if (viewId.endsWith(":id/entry") || viewId.endsWith(":id/send")) return true
+        return QUICK_REPLY_EXCLUDED_IDS.any { viewId.contains(it) }
     }
 
     private fun isInsideQuickReplyContainer(
@@ -1458,7 +1462,7 @@ class AutoReplyAccessibilityService : AccessibilityService() {
         private const val TAG = "AutoReplyAccessibility"
         private const val QUICK_REPLY_POLL_INTERVAL_MS = 200L
         private const val QUICK_REPLY_POPUP_TIMEOUT_MS = 4_500L
-        private const val QUICK_REPLY_LOAD_TIMEOUT_MS = 10_000L
+        private const val QUICK_REPLY_LOAD_TIMEOUT_MS = 15_000L
         private const val QUICK_REPLY_STABLE_CHECKS = 2
 
         @Volatile
@@ -1491,9 +1495,7 @@ class AutoReplyAccessibilityService : AccessibilityService() {
             "date_wrapper",
             "quoted",
             "conversation_contact_name",
-            "toolbar_title",
-            "entry",
-            "send"
+            "toolbar_title"
         )
         private val MEDIA_COMPOSER_ID_FRAGMENTS = listOf(
             "caption",
