@@ -1,10 +1,12 @@
 package com.example.engine
 
+import android.app.ActivityOptions
 import android.app.Notification
 import android.app.PendingIntent
 import android.app.RemoteInput
 import android.content.Context
 import android.content.Intent
+import android.os.Build
 import android.os.Bundle
 import android.util.Log
 import com.example.data.local.entity.DedupKeyEntity
@@ -673,7 +675,7 @@ class ReplyDispatcher private constructor(
             if (contentSendInvoker != null) {
                 contentSendInvoker.invoke(contentIntent)
             } else {
-                contentIntent.send()
+                sendContentIntentSafely(contentIntent)
             }
         }
 
@@ -682,6 +684,7 @@ class ReplyDispatcher private constructor(
                 idempotencyGuard.updateSendState(msgKey, DedupKeyEntity.SEND_HANDOFF)
             }
             runCatching { pendingReplyCoordinator.markServiceActivity() }
+            com.example.service.AutoReplyAccessibilityService.activeInstance?.triggerPendingCheck(targetPackage)
             return SendOutcome.Sent(accessibilityQuickReplyMethodLabel, isHandoff = true)
         }
 
@@ -812,7 +815,7 @@ class ReplyDispatcher private constructor(
             if (contentSendInvoker != null) {
                 contentSendInvoker.invoke(contentIntent)
             } else {
-                contentIntent.send()
+                sendContentIntentSafely(contentIntent)
             }
         }
 
@@ -844,6 +847,18 @@ class ReplyDispatcher private constructor(
             SendOutcome.DeliveryUnknown(
                 fallbackErr.message ?: fallbackErr::class.java.simpleName
             )
+        }
+    }
+
+    private fun sendContentIntentSafely(contentIntent: PendingIntent) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+            val options = ActivityOptions.makeBasic()
+                .setPendingIntentBackgroundActivityStartMode(
+                    ActivityOptions.MODE_BACKGROUND_ACTIVITY_START_ALLOWED
+                )
+            contentIntent.send(context, 0, null, null, null, null, options.toBundle())
+        } else {
+            contentIntent.send()
         }
     }
 

@@ -1,20 +1,26 @@
 package com.example.service
 
 import android.accessibilityservice.AccessibilityService
+import android.accessibilityservice.GestureDescription
 import android.content.Intent
+import android.graphics.Path
+import android.graphics.Rect
 import android.net.Uri
 import android.os.Bundle
 import android.util.Log
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
 import com.example.data.local.entity.DedupKeyEntity
+import com.example.data.local.entity.ReplyLogEntity
 import com.example.data.local.entity.ReplyRuleEntity
+import com.example.data.repository.AutoMateRepository
 import com.example.engine.ConversationMemoryManager
 import com.example.engine.IdempotencyGuard
 import com.example.engine.ImageDeliveryState
 import com.example.engine.PendingAccessibilityReply
 import com.example.engine.PendingReplyCoordinator
 import com.example.media.ProductImageCacheManager
+import com.example.worker.MessageQueueWorker
 import dagger.hilt.EntryPoint
 import dagger.hilt.InstallIn
 import dagger.hilt.android.EntryPointAccessors
@@ -25,6 +31,11 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.coroutines.withTimeoutOrNull
+import java.util.Collections
+import java.util.concurrent.ConcurrentHashMap
+import kotlin.coroutines.resume
 
 class AutoReplyAccessibilityService : AccessibilityService() {
 
@@ -35,6 +46,7 @@ class AutoReplyAccessibilityService : AccessibilityService() {
         fun idempotencyGuard(): IdempotencyGuard
         fun conversationMemoryManager(): ConversationMemoryManager
         fun productImageCacheManager(): ProductImageCacheManager
+        fun autoMateRepository(): AutoMateRepository
     }
 
     internal enum class PostSendStatus {
@@ -66,7 +78,12 @@ class AutoReplyAccessibilityService : AccessibilityService() {
         runCatching { entryPoint.productImageCacheManager() }.getOrNull()
     }
 
+    private val repository: AutoMateRepository? by lazy {
+        runCatching { entryPoint.autoMateRepository() }.getOrNull()
+    }
+
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+    private val activePendingIds: MutableSet<Long> = Collections.newSetFromMap(ConcurrentHashMap())
 
     override fun onServiceConnected() {
         super.onServiceConnected()
@@ -87,10 +104,29 @@ class AutoReplyAccessibilityService : AccessibilityService() {
         // No-op
     }
 
+    fun triggerPendingCheck(packageName: String) {
+        serviceScope.launch {
+            val delays = listOf(350L, 950L, 1800L)
+            for (waitMs in delays) {
+                delay(waitMs)
+                if (coordinator.peekValidForPackage(packageName) == null) return@launch
+                val currentRoot = runCatching { rootInActiveWindow }.getOrNull() ?: continue
+                val handled = handleEventInternal(
+                    eventPackage = packageName,
+                    rootNode = currentRoot
+                )
+                if (handled || coordinator.peekValidForPackage(packageName) == null) {
+                    return@launch
+                }
+            }
+        }
+    }
+
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
         if (event == null) return
         val pkg = event.packageName?.toString()?.trim() ?: return
-        if (coordinator.peekValidForPackage(pkg) == null) return
+        val pending = coordinator.peekValidForPackage(pkg) ?: return
+        if (pending.id in activePendingIds) return
         val rootNode = rootInActiveWindow ?: return
         val eventTitle = event.text?.firstOrNull()
 
@@ -162,25 +198,33 @@ class AutoReplyAccessibilityService : AccessibilityService() {
         }
 
         if (pending.isQuickReply) {
-            if (!coordinatorOverride.consumeAtomic(pending.id)) return false
-            return performQuickReplyFlow(
-                pending = pending,
-                initialRoot = root,
-                coordinatorOverride = coordinatorOverride,
-                idempotencyGuardOverride = idempotencyGuardOverride,
-                memoryManagerOverride = resolvedMemoryManager,
-                clockMs = clockMs,
-                pollIntervalMs = quickReplyPollIntervalMs,
-                popupWaitTimeoutMs = quickReplyPopupTimeoutMs,
-                mediaLoadTimeoutMs = quickReplyLoadTimeoutMs,
-                stableReadyChecksRequired = quickReplyStableChecks,
-                postSendVerifyDelayMs = postSendVerifyDelayMs,
-                rootProvider = rootProvider ?: { runCatching { rootInActiveWindow }.getOrNull() },
-                windowsProvider = windowsProvider ?: {
-                    runCatching { windows.mapNotNull { it.root } }.getOrDefault(emptyList())
-                },
-                postSendVerifier = postSendVerifier
-            )
+            if (!activePendingIds.add(pending.id)) return false
+            if (!coordinatorOverride.consumeAtomic(pending.id)) {
+                activePendingIds.remove(pending.id)
+                return false
+            }
+            return try {
+                performQuickReplyFlow(
+                    pending = pending,
+                    initialRoot = root,
+                    coordinatorOverride = coordinatorOverride,
+                    idempotencyGuardOverride = idempotencyGuardOverride,
+                    memoryManagerOverride = resolvedMemoryManager,
+                    clockMs = clockMs,
+                    pollIntervalMs = quickReplyPollIntervalMs,
+                    popupWaitTimeoutMs = quickReplyPopupTimeoutMs,
+                    mediaLoadTimeoutMs = quickReplyLoadTimeoutMs,
+                    stableReadyChecksRequired = quickReplyStableChecks,
+                    postSendVerifyDelayMs = postSendVerifyDelayMs,
+                    rootProvider = rootProvider ?: { runCatching { rootInActiveWindow }.getOrNull() },
+                    windowsProvider = windowsProvider ?: {
+                        runCatching { windows.mapNotNull { it.root } }.getOrDefault(emptyList())
+                    },
+                    postSendVerifier = postSendVerifier
+                )
+            } finally {
+                activePendingIds.remove(pending.id)
+            }
         }
 
         val pendingUri = pending.imageUri
@@ -542,6 +586,93 @@ class AutoReplyAccessibilityService : AccessibilityService() {
             return out
         }
 
+        suspend fun performRobustClick(node: AccessibilityNodeInfo): Boolean {
+            val directClicked = runCatching {
+                node.performAction(AccessibilityNodeInfo.ACTION_CLICK)
+            }.getOrDefault(false)
+            if (directClicked) return true
+
+            if (activeInstance !== this@AutoReplyAccessibilityService) return false
+            val rect = Rect()
+            runCatching { node.getBoundsInScreen(rect) }
+            if (rect.isEmpty || rect.width() <= 0 || rect.height() <= 0) return false
+
+            val tapPath = Path().apply {
+                moveTo(rect.exactCenterX(), rect.exactCenterY())
+            }
+            val gesture = GestureDescription.Builder()
+                .addStroke(GestureDescription.StrokeDescription(tapPath, 0L, 60L))
+                .build()
+
+            return withTimeoutOrNull(1_000L) {
+                suspendCancellableCoroutine<Boolean> { cont ->
+                    val dispatched = runCatching {
+                        dispatchGesture(
+                            gesture,
+                            object : GestureResultCallback() {
+                                override fun onCompleted(gestureDescription: GestureDescription?) {
+                                    if (cont.isActive) cont.resume(true)
+                                }
+
+                                override fun onCancelled(gestureDescription: GestureDescription?) {
+                                    if (cont.isActive) cont.resume(false)
+                                }
+                            },
+                            null
+                        )
+                    }.getOrDefault(false)
+                    if (!dispatched && cont.isActive) {
+                        cont.resume(false)
+                    }
+                }
+            } ?: false
+        }
+
+        suspend fun enterQuickReplyCommand(
+            targetNode: AccessibilityNodeInfo,
+            useSlashWarmup: Boolean
+        ): Boolean {
+            runCatching { targetNode.performAction(AccessibilityNodeInfo.ACTION_FOCUS) }
+            runCatching { targetNode.performAction(AccessibilityNodeInfo.ACTION_CLICK) }
+
+            if (useSlashWarmup) {
+                val slashArgs = Bundle().apply {
+                    putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, "/")
+                }
+                val slashApplied = runCatching {
+                    targetNode.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, slashArgs)
+                }.getOrDefault(false)
+                if (slashApplied) {
+                    val slashSel = Bundle().apply {
+                        putInt(AccessibilityNodeInfo.ACTION_ARGUMENT_SELECTION_START_INT, 1)
+                        putInt(AccessibilityNodeInfo.ACTION_ARGUMENT_SELECTION_END_INT, 1)
+                    }
+                    runCatching { targetNode.performAction(AccessibilityNodeInfo.ACTION_SET_SELECTION, slashSel) }
+                    delay(120L)
+                }
+            }
+
+            val latestEditNode = runCatching { rootProvider() }.getOrNull()
+                ?.let { findEditableInputNode(it) }
+                ?: targetNode
+            runCatching { latestEditNode.performAction(AccessibilityNodeInfo.ACTION_FOCUS) }
+
+            val textArgs = Bundle().apply {
+                putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, command)
+            }
+            val applied = runCatching {
+                latestEditNode.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, textArgs)
+            }.getOrDefault(false)
+            if (!applied) return false
+
+            val selArgs = Bundle().apply {
+                putInt(AccessibilityNodeInfo.ACTION_ARGUMENT_SELECTION_START_INT, command.length)
+                putInt(AccessibilityNodeInfo.ACTION_ARGUMENT_SELECTION_END_INT, command.length)
+            }
+            runCatching { latestEditNode.performAction(AccessibilityNodeInfo.ACTION_SET_SELECTION, selArgs) }
+            return true
+        }
+
         fun clearRawCommandFromInputs(roots: List<AccessibilityNodeInfo>) {
             val normalizedCmd = normalizeTitle(command)
             roots.forEach { r ->
@@ -567,6 +698,28 @@ class AutoReplyAccessibilityService : AccessibilityService() {
                 )
             }
             memoryManagerOverride?.discardPendingHandoffTurn(pending.msgKey)
+            val repo = repository
+            if (repo != null) {
+                serviceScope.launch {
+                    runCatching {
+                        repo.recordReplyLog(
+                            ReplyLogEntity(
+                                senderName = pending.senderName,
+                                packageName = pending.targetPackage,
+                                incomingMessage = command,
+                                sentReply = "فشل الرد السريع ($command): $reason",
+                                isGroup = false,
+                                deliveryMethod = "FAILED_QUICK_REPLY",
+                                timestamp = clockMs(),
+                                msgKey = pending.msgKey,
+                                conversationKey = "",
+                                sourceCategory = "QUICK_REPLY",
+                                matchedRuleKeyword = command
+                            )
+                        )
+                    }
+                }
+            }
             runCatching { pending.onPreSendImageFailure?.invoke() }
             return false
         }
@@ -580,21 +733,13 @@ class AutoReplyAccessibilityService : AccessibilityService() {
             ?: return failQuickReply("تعذر العثور على حقل الكتابة لإدخال الرد السريع", listOf(initialRoot))
 
         recordState(ImageDeliveryState.TYPING_QUICK_REPLY)
-        runCatching { editNode.performAction(AccessibilityNodeInfo.ACTION_FOCUS) }
-        val textArgs = Bundle().apply {
-            putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, command)
-        }
-        val textApplied = runCatching {
-            editNode.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, textArgs)
-        }.getOrDefault(false)
+        val textApplied = enterQuickReplyCommand(
+            targetNode = editNode,
+            useSlashWarmup = pollIntervalMs > 0L
+        )
         if (!textApplied) {
             return failQuickReply("فشل إدخال اختصار الرد السريع ($command)", listOf(initialRoot))
         }
-        val selArgs = Bundle().apply {
-            putInt(AccessibilityNodeInfo.ACTION_ARGUMENT_SELECTION_START_INT, command.length)
-            putInt(AccessibilityNodeInfo.ACTION_ARGUMENT_SELECTION_END_INT, command.length)
-        }
-        runCatching { editNode.performAction(AccessibilityNodeInfo.ACTION_SET_SELECTION, selArgs) }
 
         // Step 2: Poll until the WhatsApp Business "ردود سريعة" popup item appears, then tap it
         recordState(ImageDeliveryState.WAITING_QUICK_REPLY_POPUP)
@@ -614,16 +759,24 @@ class AutoReplyAccessibilityService : AccessibilityService() {
                 delay(minOf(effectiveIntervalMs, 150L))
             }
 
+            if (attempt == 5 && effectiveIntervalMs > 0L) {
+                val retypeTarget = latestRoots.firstNotNullOfOrNull { findEditableInputNode(it) }
+                    ?: runCatching { rootProvider() }.getOrNull()?.let { findEditableInputNode(it) }
+                if (retypeTarget != null) {
+                    val clearArgs = Bundle().apply {
+                        putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, "")
+                    }
+                    runCatching { retypeTarget.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, clearArgs) }
+                    delay(80L)
+                    enterQuickReplyCommand(targetNode = retypeTarget, useSlashWarmup = true)
+                }
+            }
+
             latestRoots = collectRoots(initialRoot)
             val popupItem = findQuickReplyPopupItem(latestRoots, shortcut)
-            if (popupItem != null) {
-                val clicked = runCatching {
-                    popupItem.performAction(AccessibilityNodeInfo.ACTION_CLICK)
-                }.getOrDefault(false)
-                if (clicked) {
-                    popupClicked = true
-                    break
-                }
+            if (popupItem != null && performRobustClick(popupItem)) {
+                popupClicked = true
+                break
             }
 
             if (clockMs() >= popupDeadline) break
@@ -652,21 +805,41 @@ class AutoReplyAccessibilityService : AccessibilityService() {
             }
 
             latestRoots = collectRoots(initialRoot)
-            val rawCommandStillInInput = hasEditableWithExactText(latestRoots, command)
-            val popupStillVisible = hasQuickReplyPopupHeader(latestRoots) ||
-                findQuickReplyPopupItem(latestRoots, shortcut) != null
-            val mediaLoadingInProgress = hasVisibleLoadingIndicator(latestRoots)
-            val candidateSend = findReadySendButtonNode(latestRoots)
+            val foregroundRoot = runCatching { rootProvider() }.getOrNull() ?: latestRoots.firstOrNull()
+            val stage3Roots = if (foregroundRoot != null) listOf(foregroundRoot) else latestRoots
+            val inMediaComposer = foregroundRoot != null &&
+                (nodeHasMediaComposerMarker(foregroundRoot) ||
+                    !matchesOpenConversation(foregroundRoot, pending.senderName))
+
+            val rawCommandStillInInput = hasEditableWithExactText(stage3Roots, command)
+            val popupStillVisible = if (inMediaComposer) {
+                false
+            } else {
+                hasQuickReplyPopupHeader(latestRoots) ||
+                    findQuickReplyPopupItem(latestRoots, shortcut) != null
+            }
+
+            val candidateSend = collectReadySendButtons(stage3Roots).lastOrNull()
+                ?: if (!inMediaComposer) collectReadySendButtons(latestRoots).lastOrNull() else null
+            val mediaLoadingInProgress = hasVisibleLoadingIndicator(
+                roots = stage3Roots,
+                sendReady = candidateSend != null
+            )
+            val contentExpanded = if (inMediaComposer) {
+                true
+            } else {
+                hasExpandedQuickReplyContent(
+                    roots = stage3Roots,
+                    command = command,
+                    senderName = pending.senderName
+                )
+            }
 
             val contentConfirmedReady = candidateSend != null &&
                 !rawCommandStillInInput &&
                 !popupStillVisible &&
                 !mediaLoadingInProgress &&
-                hasExpandedQuickReplyContent(
-                    roots = latestRoots,
-                    command = command,
-                    senderName = pending.senderName
-                )
+                contentExpanded
 
             if (contentConfirmedReady) {
                 consecutiveReady++
@@ -686,7 +859,7 @@ class AutoReplyAccessibilityService : AccessibilityService() {
 
         recordState(ImageDeliveryState.SENDING)
         val clickAttempt = runCatching {
-            finalSendNode.performAction(AccessibilityNodeInfo.ACTION_CLICK)
+            performRobustClick(finalSendNode)
         }
         if (clickAttempt.isFailure) {
             return handleAmbiguousImageSend(
@@ -764,10 +937,22 @@ class AutoReplyAccessibilityService : AccessibilityService() {
             return false
         }
 
+        val expectedDigits = expected.filter { it.isDigit() }
         return normalizedCandidates.any { candidate ->
-            candidate == expected ||
+            if (candidate == expected ||
                 candidate.contains(expected) ||
                 expected.contains(candidate)
+            ) {
+                true
+            } else {
+                val candidateDigits = candidate.filter { it.isDigit() }
+                if (expectedDigits.length >= 7 && candidateDigits.length >= 7) {
+                    val suffixLen = minOf(9, minOf(expectedDigits.length, candidateDigits.length))
+                    candidateDigits.takeLast(suffixLen) == expectedDigits.takeLast(suffixLen)
+                } else {
+                    false
+                }
+            }
         }
     }
 
@@ -892,41 +1077,61 @@ class AutoReplyAccessibilityService : AccessibilityService() {
     }
 
     private fun findSendButtonNode(node: AccessibilityNodeInfo): AccessibilityNodeInfo? {
+        return collectSendButtonNodes(node).firstOrNull()
+    }
+
+    private fun collectSendButtonNodes(root: AccessibilityNodeInfo): List<AccessibilityNodeInfo> {
+        val out = mutableListOf<AccessibilityNodeInfo>()
+        collectSendButtonNodesRecursive(root, out)
+        return out
+    }
+
+    private fun collectSendButtonNodesRecursive(
+        node: AccessibilityNodeInfo,
+        out: MutableList<AccessibilityNodeInfo>
+    ) {
         val viewId = node.viewIdResourceName?.lowercase().orEmpty()
         val desc = node.contentDescription?.toString()?.lowercase().orEmpty()
         val text = node.text?.toString()?.lowercase().orEmpty()
 
         val matchesKnownSendId = viewId.endsWith(":id/send") ||
+            viewId.endsWith(":id/send_btn") ||
             viewId.endsWith(":id/chat_send_button") ||
             viewId.contains("send_button") ||
-            viewId.contains("btn_send")
+            viewId.contains("btn_send") ||
+            viewId.contains("send_media")
 
         val matchesSendLabel = desc.contains("send") ||
             desc.contains("إرسال") ||
             desc.contains("ارسال") ||
             text == "send" ||
-            text == "إرسال"
+            text == "إرسال" ||
+            text == "ارسال"
 
-        if (node.isClickable && node.isVisibleToUser && (matchesKnownSendId || matchesSendLabel)) {
-            return node
+        if (node.isVisibleToUser && (matchesKnownSendId || matchesSendLabel)) {
+            clickableActionableSelfOrParent(node)?.let { clickable ->
+                if (clickable.isVisibleToUser && out.none { it === clickable }) {
+                    out += clickable
+                }
+            }
         }
 
         for (i in 0 until node.childCount) {
             val child = node.getChild(i) ?: continue
-            val found = findSendButtonNode(child)
-            if (found != null) return found
+            collectSendButtonNodesRecursive(child, out)
         }
-        return null
     }
 
-    private fun findReadySendButtonNode(roots: List<AccessibilityNodeInfo>): AccessibilityNodeInfo? {
+    private fun collectReadySendButtons(roots: List<AccessibilityNodeInfo>): List<AccessibilityNodeInfo> {
+        val out = mutableListOf<AccessibilityNodeInfo>()
         for (root in roots) {
-            val candidate = findSendButtonNode(root)
-            if (candidate != null && candidate.isEnabled && candidate.isClickable && candidate.isVisibleToUser) {
-                return candidate
+            for (candidate in collectSendButtonNodes(root)) {
+                if (candidate.isEnabled && candidate.isVisibleToUser && out.none { it === candidate }) {
+                    out += candidate
+                }
             }
         }
-        return null
+        return out
     }
 
     private fun hasEditableWithExactText(
@@ -954,30 +1159,56 @@ class AutoReplyAccessibilityService : AccessibilityService() {
         return false
     }
 
-    private fun hasVisibleLoadingIndicator(roots: List<AccessibilityNodeInfo>): Boolean {
-        return roots.any { nodeHasLoadingIndicator(it) }
+    private fun hasVisibleLoadingIndicator(
+        roots: List<AccessibilityNodeInfo>,
+        sendReady: Boolean = false
+    ): Boolean {
+        return roots.any { nodeHasLoadingIndicator(it, sendReady) }
     }
 
-    private fun nodeHasLoadingIndicator(node: AccessibilityNodeInfo): Boolean {
+    private fun nodeHasLoadingIndicator(
+        node: AccessibilityNodeInfo,
+        sendReady: Boolean
+    ): Boolean {
         if (node.isVisibleToUser) {
             val className = node.className?.toString()?.lowercase().orEmpty()
             val viewId = node.viewIdResourceName?.lowercase().orEmpty()
             val text = node.text?.toString()?.lowercase().orEmpty()
             val desc = node.contentDescription?.toString()?.lowercase().orEmpty()
-            if (className.contains("progressbar") ||
-                viewId.contains("progress") ||
-                viewId.contains("loading_spinner") ||
+
+            val explicitLoading = viewId.contains("loading_spinner") ||
+                viewId.contains("media_loading") ||
                 text.contains("جاري التحميل") ||
                 desc.contains("جاري التحميل") ||
+                text.contains("جاري التجهيز") ||
+                desc.contains("جاري التجهيز") ||
                 text.contains("loading media") ||
-                desc.contains("loading media")
-            ) {
+                desc.contains("loading media") ||
+                text.contains("preparing") ||
+                desc.contains("preparing")
+            if (explicitLoading) {
                 return true
+            }
+
+            val isScrubberOrSeek = className.contains("seekbar") ||
+                viewId.contains("seek") ||
+                viewId.contains("trim") ||
+                viewId.contains("scrubber") ||
+                viewId.contains("audio") ||
+                viewId.contains("voice")
+
+            if (!isScrubberOrSeek) {
+                if (className.contains("progressbar")) {
+                    return true
+                }
+                if (viewId.contains("progress") && (!sendReady || viewId.contains("loading"))) {
+                    return true
+                }
             }
         }
         for (i in 0 until node.childCount) {
             val child = node.getChild(i) ?: continue
-            if (nodeHasLoadingIndicator(child)) return true
+            if (nodeHasLoadingIndicator(child, sendReady)) return true
         }
         return false
     }
@@ -993,9 +1224,11 @@ class AutoReplyAccessibilityService : AccessibilityService() {
             val desc = normalizeTitle(node.contentDescription?.toString().orEmpty())
             if (viewId.contains("quick_repl") ||
                 text.contains("ردود سريعة") ||
+                text.contains("الردود السريعة") ||
                 text.contains("quick replies") ||
                 text.contains("quick reply") ||
                 desc.contains("ردود سريعة") ||
+                desc.contains("الردود السريعة") ||
                 desc.contains("quick replies")
             ) {
                 return true
@@ -1016,13 +1249,19 @@ class AutoReplyAccessibilityService : AccessibilityService() {
         if (expected.isEmpty()) return null
 
         val hasPopupHeader = hasQuickReplyPopupHeader(roots)
+        val editRect = Rect()
+        for (root in roots) {
+            val edit = findEditableInputNode(root) ?: continue
+            runCatching { edit.getBoundsInScreen(editRect) }
+            if (!editRect.isEmpty) break
+        }
         var fallbackCandidate: AccessibilityNodeInfo? = null
 
         for (root in roots) {
             val matches = mutableListOf<AccessibilityNodeInfo>()
             collectQuickReplyTextMatches(root, expected, matches)
             for (match in matches) {
-                val clickable = clickableSelfOrParent(match) ?: continue
+                val clickable = clickableActionableSelfOrParent(match) ?: continue
                 if (!clickable.isVisibleToUser || !clickable.isEnabled) continue
                 if (containsEditableChild(clickable)) continue
                 if (hasAnyIdFragment(match, QUICK_REPLY_EXCLUDED_IDS) ||
@@ -1035,6 +1274,15 @@ class AutoReplyAccessibilityService : AccessibilityService() {
                 }
                 if (hasPopupHeader && fallbackCandidate == null) {
                     fallbackCandidate = clickable
+                } else if (!editRect.isEmpty && fallbackCandidate == null) {
+                    val itemRect = Rect()
+                    runCatching { clickable.getBoundsInScreen(itemRect) }
+                    if (!itemRect.isEmpty &&
+                        itemRect.bottom <= editRect.top + 32 &&
+                        itemRect.top >= 120
+                    ) {
+                        fallbackCandidate = clickable
+                    }
                 }
             }
         }
@@ -1066,8 +1314,23 @@ class AutoReplyAccessibilityService : AccessibilityService() {
         if (candidate.isEmpty()) return false
         val stripped = candidate.removePrefix("/").trim()
         if (stripped == expectedShortcut) return true
-        return stripped.startsWith("$expectedShortcut ") ||
-            stripped.startsWith("$expectedShortcut\n")
+        return QUICK_REPLY_LABEL_SEPARATORS.any { sep ->
+            stripped.startsWith("$expectedShortcut$sep")
+        }
+    }
+
+    private fun clickableActionableSelfOrParent(node: AccessibilityNodeInfo): AccessibilityNodeInfo? {
+        var current: AccessibilityNodeInfo? = node
+        while (current != null) {
+            val supportsActionClick = runCatching {
+                current.actionList?.any { it.id == AccessibilityNodeInfo.ACTION_CLICK } == true
+            }.getOrDefault(false)
+            if (current.isClickable || supportsActionClick) {
+                return current
+            }
+            current = current.parent
+        }
+        return null
     }
 
     private fun containsEditableChild(node: AccessibilityNodeInfo): Boolean {
@@ -1093,23 +1356,34 @@ class AutoReplyAccessibilityService : AccessibilityService() {
     ): Boolean {
         var cur: AccessibilityNodeInfo? = matchNode
         var steps = 0
-        while (cur != null && steps < 5) {
+        while (cur != null && steps < 12) {
             val viewId = cur.viewIdResourceName?.lowercase().orEmpty()
             val cls = cur.className?.toString()?.lowercase().orEmpty()
             if (viewId.contains("quick_repl") ||
+                viewId.contains("autocomplete") ||
+                viewId.contains("mention") ||
+                viewId.contains("bottom_sheet") ||
+                viewId.contains("popup") ||
                 cls.contains("recyclerview") ||
-                cls.contains("listview")
+                cls.contains("listview") ||
+                cls.contains("scrollview") ||
+                cls.contains("composeview")
             ) {
                 return true
             }
             if (cur === clickableNode) {
-                // Also inspect parent container of clickable row
                 val parent = cur.parent
                 val parentId = parent?.viewIdResourceName?.lowercase().orEmpty()
                 val parentCls = parent?.className?.toString()?.lowercase().orEmpty()
                 if (parentId.contains("quick_repl") ||
+                    parentId.contains("autocomplete") ||
+                    parentId.contains("mention") ||
+                    parentId.contains("bottom_sheet") ||
+                    parentId.contains("popup") ||
                     parentCls.contains("recyclerview") ||
-                    parentCls.contains("listview")
+                    parentCls.contains("listview") ||
+                    parentCls.contains("scrollview") ||
+                    parentCls.contains("composeview")
                 ) {
                     return true
                 }
@@ -1231,6 +1505,9 @@ class AutoReplyAccessibilityService : AccessibilityService() {
             "media_pager",
             "thumbnail_recycler",
             "photo_pager"
+        )
+        private val QUICK_REPLY_LABEL_SEPARATORS = listOf(
+            " ", "\n", ",", "،", ":", "•", "-", "|", "/"
         )
         private val BIDI_CONTROL_REGEX = Regex("[\u200E\u200F\u202A-\u202E\u2066-\u2069]")
         private val WHITESPACE_REGEX = Regex("\\s+")
