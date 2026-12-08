@@ -1,8 +1,10 @@
 package com.example.ui.screens
 
+import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -21,12 +23,14 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.BookmarkAdded
+import androidx.compose.material.icons.filled.Clear
 import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Edit
@@ -55,16 +59,23 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import coil.compose.SubcomposeAsyncImage
 import com.example.data.local.entity.ReplyRuleEntity
 import com.example.data.local.entity.ReplyTemplateEntity
 import com.example.engine.IncomingMessage
 import com.example.engine.VariableEngine
+import com.example.media.ProductImageCacheManager
+import kotlinx.coroutines.launch
 
 internal val TEMPLATE_VARIABLE_HINTS = listOf(
     "{{sender_name}}" to "اسم المرسل",
@@ -352,23 +363,53 @@ private fun TemplateCard(
                 }
             }
 
-            Text(
-                text = template.body,
-                style = MaterialTheme.typography.bodyLarge,
-                color = MaterialTheme.colorScheme.onSurface
-            )
+            val shownTemplateBody = template.body.trim().let {
+                if (template.replyType == ReplyRuleEntity.REPLY_TYPE_IMAGE && it == "[صورة]") "" else it
+            }
+            if (shownTemplateBody.isNotBlank()) {
+                Text(
+                    text = shownTemplateBody,
+                    style = MaterialTheme.typography.bodyLarge,
+                    color = MaterialTheme.colorScheme.onSurface
+                )
+            }
 
             if (template.replyType != ReplyRuleEntity.REPLY_TYPE_TEXT || !template.imageUri.isNullOrBlank()) {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
-                    Icon(
-                        imageVector = Icons.Filled.Image,
-                        contentDescription = "مرفق صورة",
-                        tint = MaterialTheme.colorScheme.primary,
-                        modifier = Modifier.size(16.dp)
-                    )
+                    if (!template.imageUri.isNullOrBlank()) {
+                        Box(
+                            modifier = Modifier
+                                .size(52.dp)
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(MaterialTheme.colorScheme.surfaceVariant),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            SubcomposeAsyncImage(
+                                model = template.imageUri,
+                                contentDescription = "صورة القالب",
+                                contentScale = ContentScale.Crop,
+                                modifier = Modifier.fillMaxSize(),
+                                error = {
+                                    Icon(
+                                        imageVector = Icons.Filled.Image,
+                                        contentDescription = "صورة غير متاحة",
+                                        tint = MaterialTheme.colorScheme.error,
+                                        modifier = Modifier.size(20.dp)
+                                    )
+                                }
+                            )
+                        }
+                    } else {
+                        Icon(
+                            imageVector = Icons.Filled.Image,
+                            contentDescription = "مرفق صورة",
+                            tint = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(18.dp)
+                        )
+                    }
                     Text(
                         text = when (template.replyType) {
                             ReplyRuleEntity.REPLY_TYPE_IMAGE -> "صورة فقط"
@@ -439,17 +480,38 @@ fun TemplateEditorDialog(
     var category by remember(initialTemplate) {
         mutableStateOf(initialTemplate?.category ?: ReplyTemplateEntity.CATEGORY_GENERAL)
     }
-    var body by remember(initialTemplate) { mutableStateOf(initialTemplate?.body ?: "") }
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    var body by remember(initialTemplate) {
+        val raw = initialTemplate?.body ?: ""
+        mutableStateOf(
+            if (initialTemplate?.replyType == ReplyRuleEntity.REPLY_TYPE_IMAGE && raw.trim() == "[صورة]") "" else raw
+        )
+    }
     var replyType by remember(initialTemplate) {
         mutableStateOf(initialTemplate?.replyType ?: ReplyRuleEntity.REPLY_TYPE_TEXT)
     }
     var imageUri by remember(initialTemplate) { mutableStateOf(initialTemplate?.imageUri) }
+    var isPersistingImage by remember { mutableStateOf(false) }
 
     val imagePickerLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.PickVisualMedia()
     ) { uri ->
         if (uri != null) {
-            imageUri = uri.toString()
+            scope.launch {
+                isPersistingImage = true
+                val persisted = ProductImageCacheManager.persistPickedImage(context, uri)
+                isPersistingImage = false
+                if (persisted != null) {
+                    imageUri = persisted
+                } else {
+                    Toast.makeText(
+                        context,
+                        "تعذر حفظ الصورة المختارة؛ جرّب صورة بصيغة JPG أو PNG",
+                        Toast.LENGTH_SHORT
+                    ).show()
+                }
+            }
         }
     }
 
@@ -527,12 +589,65 @@ fun TemplateEditorDialog(
                 }
 
                 if (replyType != ReplyRuleEntity.REPLY_TYPE_TEXT) {
+                    if (!imageUri.isNullOrBlank()) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(64.dp)
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .background(MaterialTheme.colorScheme.surfaceVariant),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                SubcomposeAsyncImage(
+                                    model = imageUri,
+                                    contentDescription = "معاينة صورة القالب",
+                                    contentScale = ContentScale.Crop,
+                                    modifier = Modifier.fillMaxSize(),
+                                    error = {
+                                        Icon(
+                                            imageVector = Icons.Filled.Image,
+                                            contentDescription = "صورة غير متاحة",
+                                            tint = MaterialTheme.colorScheme.error
+                                        )
+                                    }
+                                )
+                            }
+                            Text(
+                                text = if (imageUri!!.startsWith("content://media/picker")) {
+                                    "صورة مؤقتة — اضغط تغيير لتثبيتها"
+                                } else {
+                                    "الصورة جاهزة للإرسال"
+                                },
+                                style = MaterialTheme.typography.labelMedium,
+                                color = if (imageUri!!.startsWith("content://media/picker")) {
+                                    MaterialTheme.colorScheme.error
+                                } else {
+                                    MaterialTheme.colorScheme.primary
+                                },
+                                modifier = Modifier.weight(1f)
+                            )
+                            IconButton(
+                                onClick = { imageUri = null },
+                                modifier = Modifier.minimumInteractiveComponentSize()
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Filled.Clear,
+                                    contentDescription = "إزالة الصورة"
+                                )
+                            }
+                        }
+                    }
                     OutlinedButton(
                         onClick = {
                             imagePickerLauncher.launch(
                                 PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
                             )
                         },
+                        enabled = !isPersistingImage,
                         modifier = Modifier
                             .fillMaxWidth()
                             .minimumInteractiveComponentSize()
@@ -543,7 +658,13 @@ fun TemplateEditorDialog(
                             modifier = Modifier.size(18.dp)
                         )
                         Spacer(modifier = Modifier.width(6.dp))
-                        Text(if (imageUri.isNullOrBlank()) "اختر صورة من المعرض" else "تغيير الصورة المختارة ✓")
+                        Text(
+                            when {
+                                isPersistingImage -> "جاري تجهيز الصورة..."
+                                imageUri.isNullOrBlank() -> "اختر صورة من المعرض"
+                                else -> "تغيير الصورة المختارة ✓"
+                            }
+                        )
                     }
                 }
 
@@ -610,7 +731,7 @@ fun TemplateEditorDialog(
             Button(
                 onClick = {
                     val finalBody = if (replyType == ReplyRuleEntity.REPLY_TYPE_IMAGE) {
-                        body.trim().ifBlank { "[صورة]" }
+                        body.trim().let { if (it == "[صورة]") "" else it }
                     } else {
                         body.trim()
                     }

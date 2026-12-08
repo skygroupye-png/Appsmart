@@ -409,6 +409,196 @@ class ReplyDispatcher private constructor(
         }
     }
 
+    suspend fun dispatchRuleImageReply(
+        msgKey: String,
+        targetPackage: String,
+        senderName: String,
+        imageUri: String,
+        captionText: String,
+        fallbackTextReply: String,
+        replyAction: Notification.Action?,
+        contentIntent: PendingIntent?,
+        useAccessibilityFallback: Boolean,
+        directMethodLabel: String = "DirectReply",
+        accessibilityTextMethodLabel: String = "Accessibility",
+        accessibilityImageMethodLabel: String = "Accessibility-RuleImage",
+        directSendInvoker: ((Notification.Action, String) -> Unit)? = null,
+        contentSendInvoker: ((PendingIntent) -> Unit)? = null
+    ): SendOutcome {
+        if (msgKey.isNotBlank()) {
+            val existing = idempotencyGuard.getEntry(msgKey)
+            if (existing != null) {
+                if (existing.sendState == DedupKeyEntity.SEND_DELIVERY_UNKNOWN ||
+                    existing.state == DedupKeyEntity.STATE_DELIVERY_UNKNOWN
+                ) {
+                    pendingReplyCoordinator.removeByMsgKey(msgKey)
+                    pendingReplyCoordinator.recordDeliveryState(msgKey, ImageDeliveryState.DELIVERY_UNKNOWN)
+                    return SendOutcome.DeliveryUnknown("حظر إعادة الإرسال: حالة التسليم غير معروفة")
+                }
+                if (existing.sendState == DedupKeyEntity.SEND_SENT) {
+                    pendingReplyCoordinator.recordDeliveryState(msgKey, ImageDeliveryState.SENT)
+                    return SendOutcome.Sent(accessibilityImageMethodLabel)
+                }
+            }
+        }
+
+        val cleanCaption = captionText.trim().let { if (it == "[صورة]") "" else it }
+        val resolvedTextFallback = fallbackTextReply.trim()
+            .let { if (it == "[صورة]") "" else it }
+            .ifBlank { cleanCaption }
+
+        if (!useAccessibilityFallback || contentIntent == null) {
+            if (resolvedTextFallback.isNotBlank()) {
+                return dispatchReply(
+                    msgKey = msgKey,
+                    targetPackage = targetPackage,
+                    senderName = senderName,
+                    replyText = resolvedTextFallback,
+                    replyAction = replyAction,
+                    contentIntent = contentIntent,
+                    useAccessibilityFallback = useAccessibilityFallback,
+                    directMethodLabel = "$directMethodLabel-TextFallback",
+                    accessibilityMethodLabel = "$accessibilityTextMethodLabel-TextFallback",
+                    directSendInvoker = directSendInvoker,
+                    contentSendInvoker = contentSendInvoker
+                )
+            }
+            if (msgKey.isNotBlank()) {
+                idempotencyGuard.updateSendState(msgKey, DedupKeyEntity.SEND_FAILED_CONFIRMED)
+            }
+            return SendOutcome.FailedConfirmed("إرسال الصور التلقائي عبر واتساب يتطلب تفعيل إمكانية الوصول")
+        }
+
+        val cacheManager = productImageCacheManager
+            ?: ProductImageCacheManager(context, HttpTransport.defaultClient())
+
+        pendingReplyCoordinator.recordDeliveryState(msgKey, ImageDeliveryState.QUEUED)
+        pendingReplyCoordinator.recordDeliveryState(msgKey, ImageDeliveryState.DOWNLOADING_IMAGE)
+
+        val cacheResult = cacheManager.resolveForLocalOrRemoteUri(imageUri)
+        if (cacheResult !is ProductImageCacheManager.CacheResult.Ready) {
+            pendingReplyCoordinator.recordDeliveryState(msgKey, ImageDeliveryState.FAILED)
+            val errReason = (cacheResult as? ProductImageCacheManager.CacheResult.Rejected)?.reason
+                ?: "تعذر قراءة الصورة المختارة"
+            Log.w(TAG, "Rule image unavailable pre-send: $errReason")
+            if (resolvedTextFallback.isNotBlank()) {
+                return dispatchReply(
+                    msgKey = msgKey,
+                    targetPackage = targetPackage,
+                    senderName = senderName,
+                    replyText = resolvedTextFallback,
+                    replyAction = replyAction,
+                    contentIntent = contentIntent,
+                    useAccessibilityFallback = useAccessibilityFallback,
+                    directMethodLabel = "$directMethodLabel-TextFallback",
+                    accessibilityMethodLabel = "$accessibilityTextMethodLabel-TextFallback",
+                    directSendInvoker = directSendInvoker,
+                    contentSendInvoker = contentSendInvoker
+                )
+            }
+            if (msgKey.isNotBlank()) {
+                idempotencyGuard.updateSendState(msgKey, DedupKeyEntity.SEND_FAILED_CONFIRMED)
+            }
+            return SendOutcome.FailedConfirmed(errReason)
+        }
+
+        pendingReplyCoordinator.recordDeliveryState(msgKey, ImageDeliveryState.IMAGE_READY)
+        val stagedMediaUri = cacheManager.stageForGalleryPicker(cacheResult)
+
+        if (msgKey.isNotBlank()) {
+            idempotencyGuard.updateSendState(msgKey, DedupKeyEntity.SEND_IN_FLIGHT)
+        }
+
+        val pendingImageReply = PendingAccessibilityReply(
+            msgKey = msgKey,
+            targetPackage = targetPackage,
+            senderName = senderName,
+            replyText = cleanCaption,
+            imageUri = cacheResult.fileProviderUri.toString(),
+            mediaStoreUri = stagedMediaUri?.toString(),
+            responseType = ResponseType.TEXT_MESSAGE,
+            deliveryState = ImageDeliveryState.IMAGE_READY,
+            fallbackTextReply = resolvedTextFallback,
+            requireCaptionBeforeSend = cleanCaption.isNotBlank(),
+            onPreSendImageFailure = {
+                cacheManager.cleanupStagedMedia(stagedMediaUri?.toString())
+                if (resolvedTextFallback.isNotBlank()) {
+                    dispatchReply(
+                        msgKey = msgKey,
+                        targetPackage = targetPackage,
+                        senderName = senderName,
+                        replyText = resolvedTextFallback,
+                        replyAction = replyAction,
+                        contentIntent = contentIntent,
+                        useAccessibilityFallback = useAccessibilityFallback,
+                        directMethodLabel = "$directMethodLabel-TextFallback",
+                        accessibilityMethodLabel = "$accessibilityTextMethodLabel-TextFallback",
+                        directSendInvoker = directSendInvoker,
+                        contentSendInvoker = contentSendInvoker
+                    )
+                }
+            }
+        )
+        pendingReplyCoordinator.enqueue(pendingImageReply)
+
+        val handoffResult = runCatching {
+            if (contentSendInvoker != null) {
+                contentSendInvoker.invoke(contentIntent)
+            } else {
+                contentIntent.send()
+            }
+        }
+
+        if (handoffResult.isSuccess) {
+            if (msgKey.isNotBlank()) {
+                idempotencyGuard.updateSendState(msgKey, DedupKeyEntity.SEND_HANDOFF)
+            }
+            runCatching { pendingReplyCoordinator.markServiceActivity() }
+            return SendOutcome.Sent(accessibilityImageMethodLabel, isHandoff = true)
+        }
+
+        if (msgKey.isNotBlank()) {
+            pendingReplyCoordinator.removeByMsgKey(msgKey)
+        }
+        pendingReplyCoordinator.consumeAtomic(pendingImageReply.id)
+        cacheManager.cleanupStagedMedia(stagedMediaUri?.toString())
+
+        val handoffErr = handoffResult.exceptionOrNull()!!
+        return if (isConfirmedSendFailure(handoffErr)) {
+            pendingReplyCoordinator.recordDeliveryState(msgKey, ImageDeliveryState.FAILED)
+            if (msgKey.isNotBlank()) {
+                idempotencyGuard.updateSendState(msgKey, DedupKeyEntity.SEND_FAILED_CONFIRMED)
+            }
+            if (resolvedTextFallback.isNotBlank()) {
+                dispatchReply(
+                    msgKey = msgKey,
+                    targetPackage = targetPackage,
+                    senderName = senderName,
+                    replyText = resolvedTextFallback,
+                    replyAction = replyAction,
+                    contentIntent = contentIntent,
+                    useAccessibilityFallback = false,
+                    directMethodLabel = "$directMethodLabel-TextFallback",
+                    accessibilityMethodLabel = "$accessibilityTextMethodLabel-TextFallback",
+                    directSendInvoker = directSendInvoker,
+                    contentSendInvoker = contentSendInvoker
+                )
+            } else {
+                SendOutcome.FailedConfirmed(
+                    handoffErr.message ?: handoffErr::class.java.simpleName
+                )
+            }
+        } else {
+            pendingReplyCoordinator.recordDeliveryState(msgKey, ImageDeliveryState.DELIVERY_UNKNOWN)
+            if (msgKey.isNotBlank()) {
+                idempotencyGuard.markDeliveryUnknown(msgKey)
+            }
+            SendOutcome.DeliveryUnknown(
+                handoffErr.message ?: handoffErr::class.java.simpleName
+            )
+        }
+    }
+
     suspend fun dispatchReply(
         msgKey: String,
         targetPackage: String,

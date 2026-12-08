@@ -181,6 +181,119 @@ class ProductImageCacheManager internal constructor(
     }
 
     /**
+     * Resolves an HTTPS product/category/rule URL OR a local file:// / content:// URI into
+     * a validated [CacheResult.Ready] ready for FileProvider and MediaStore gallery staging.
+     */
+    suspend fun resolveForLocalOrRemoteUri(
+        imageUri: String?,
+        maxBytes: Long = MAX_IMAGE_BYTES
+    ): CacheResult = withContext(Dispatchers.IO) {
+        val raw = imageUri?.trim().orEmpty()
+        if (raw.isEmpty()) {
+            return@withContext CacheResult.Rejected("مسار الصورة فارغ")
+        }
+        val parsed = runCatching { Uri.parse(raw) }.getOrNull()
+            ?: return@withContext CacheResult.Rejected("رابط أو مسار الصورة غير صالح")
+        val scheme = parsed.scheme?.lowercase().orEmpty()
+        if (scheme == "https") {
+            return@withContext getOrDownload(raw, maxBytes)
+        }
+        if (scheme == "http") {
+            return@withContext CacheResult.Rejected("رابط الصورة غير مشفر (HTTPS مطلوب)")
+        }
+
+        val dir = ensureCacheDir()
+        cleanupExpiredLocked(dir)
+
+        if (scheme == "file" || scheme.isEmpty()) {
+            val sourcePath = parsed.path ?: raw
+            val sourceFile = File(sourcePath)
+            val validation = validateCachedImageFile(sourceFile, maxBytes)
+                ?: return@withContext CacheResult.Rejected("ملف الصورة المحلية غير موجود أو غير مدعوم")
+            val cacheKey = sha256(raw)
+            val ext = extensionForMime(validation.mimeType)
+            val targetFile = File(dir, "$cacheKey.$ext")
+            runCatching {
+                if (sourceFile.canonicalPath != targetFile.canonicalPath) {
+                    sourceFile.copyTo(targetFile, overwrite = true)
+                }
+                targetFile.setLastModified(clockMs())
+            }.getOrElse { err ->
+                return@withContext CacheResult.Rejected(err.message ?: "تعذر تجهيز ملف الصورة", err)
+            }
+            return@withContext CacheResult.Ready(
+                file = targetFile,
+                fileProviderUri = resolveFileProviderUri(targetFile),
+                mediaStoreUri = null,
+                mimeType = validation.mimeType,
+                width = validation.width,
+                height = validation.height,
+                byteSize = targetFile.length(),
+                fromCache = false
+            )
+        }
+
+        if (scheme == "content") {
+            val cacheKey = sha256(raw)
+            val tmpFile = File(dir, "$cacheKey.tmp")
+            return@withContext runCatching {
+                val inputStream = context.contentResolver.openInputStream(parsed)
+                    ?: return@runCatching CacheResult.Rejected("انتهت صلاحية الوصول للصورة؛ يرجى إعادة اختيارها من المعرض")
+                var totalRead = 0L
+                inputStream.use { input ->
+                    FileOutputStream(tmpFile).use { output ->
+                        val buffer = ByteArray(DEFAULT_BUFFER_SIZE)
+                        while (true) {
+                            val read = input.read(buffer)
+                            if (read == -1) break
+                            totalRead += read
+                            if (totalRead > maxBytes) {
+                                throw IllegalStateException("حجم الصورة يتجاوز الحد الأقصى المسموح")
+                            }
+                            output.write(buffer, 0, read)
+                        }
+                    }
+                }
+                if (totalRead <= 0L) {
+                    tmpFile.delete()
+                    return@runCatching CacheResult.Rejected("ملف الصورة فارغ")
+                }
+                val validation = validateCachedImageFile(tmpFile, maxBytes)
+                if (validation == null) {
+                    tmpFile.delete()
+                    return@runCatching CacheResult.Rejected("ملف الصورة تالف أو صيغته غير مدعومة")
+                }
+                val ext = extensionForMime(validation.mimeType)
+                val targetFile = File(dir, "$cacheKey.$ext")
+                if (targetFile.exists()) targetFile.delete()
+                if (!tmpFile.renameTo(targetFile)) {
+                    tmpFile.copyTo(targetFile, overwrite = true)
+                    tmpFile.delete()
+                }
+                targetFile.setLastModified(clockMs())
+                CacheResult.Ready(
+                    file = targetFile,
+                    fileProviderUri = resolveFileProviderUri(targetFile),
+                    mediaStoreUri = null,
+                    mimeType = validation.mimeType,
+                    width = validation.width,
+                    height = validation.height,
+                    byteSize = targetFile.length(),
+                    fromCache = false
+                )
+            }.getOrElse { err ->
+                tmpFile.delete()
+                CacheResult.Rejected(
+                    "تعذر قراءة الصورة المختارة — يرجى إعادة اختيارها من المعرض",
+                    err
+                )
+            }
+        }
+
+        return@withContext CacheResult.Rejected("نوع رابط الصورة غير مدعوم: $scheme")
+    }
+
+    /**
      * Stages the validated cache image into MediaStore (API 29+, zero permissions required)
      * so WhatsApp's in-app Gallery picker immediately shows it as the newest image.
      */
@@ -311,8 +424,80 @@ class ProductImageCacheManager internal constructor(
 
     companion object {
         const val CACHE_SUBDIR = "product_images"
+        const val RULE_IMAGES_SUBDIR = "rule_images"
         const val MAX_IMAGE_BYTES = 10L * 1024L * 1024L
         const val CACHE_TTL_MS = 24L * 60L * 60_000L
+
+        /**
+         * Copies a Photo Picker (`PickVisualMedia`) or SAF `content://` image into
+         * permanent app internal storage (`filesDir/rule_images/`) so background
+         * services and future app sessions never lose read permission.
+         */
+        suspend fun persistPickedImage(
+            context: Context,
+            uri: Uri,
+            maxBytes: Long = MAX_IMAGE_BYTES
+        ): String? = withContext(Dispatchers.IO) {
+            runCatching {
+                val ruleDir = File(context.filesDir, RULE_IMAGES_SUBDIR)
+                if (!ruleDir.exists()) ruleDir.mkdirs()
+
+                val tempFile = File(ruleDir, "picked_${System.nanoTime()}.tmp")
+                var totalRead = 0L
+                val opened = context.contentResolver.openInputStream(uri) ?: return@withContext null
+                opened.use { input ->
+                    FileOutputStream(tempFile).use { output ->
+                        val buffer = ByteArray(DEFAULT_BUFFER_SIZE)
+                        while (true) {
+                            val read = input.read(buffer)
+                            if (read == -1) break
+                            totalRead += read
+                            if (totalRead > maxBytes) {
+                                throw IllegalStateException("حجم الصورة يتجاوز الحد الأقصى المسموح")
+                            }
+                            output.write(buffer, 0, read)
+                        }
+                    }
+                }
+                if (totalRead <= 12L) {
+                    tempFile.delete()
+                    return@withContext null
+                }
+
+                val header = ByteArray(16)
+                val headerRead = FileInputStream(tempFile).use { it.read(header) }
+                val mimeType = detectMagicMime(header, headerRead)
+                val options = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                runCatching { BitmapFactory.decodeFile(tempFile.absolutePath, options) }
+                val decodedMime = options.outMimeType?.lowercase()
+                val effectiveMime = decodedMime ?: mimeType
+                if (effectiveMime == null || !effectiveMime.startsWith("image/")) {
+                    tempFile.delete()
+                    return@withContext null
+                }
+
+                val digestBytes = FileInputStream(tempFile).use { stream ->
+                    val md = MessageDigest.getInstance("SHA-256")
+                    val buf = ByteArray(DEFAULT_BUFFER_SIZE)
+                    while (true) {
+                        val n = stream.read(buf)
+                        if (n == -1) break
+                        md.update(buf, 0, n)
+                    }
+                    md.digest()
+                }
+                val hashName = digestBytes.joinToString("") { "%02x".format(it) }.take(40)
+                val ext = extensionForMime(effectiveMime)
+                val finalFile = File(ruleDir, "$hashName.$ext")
+                if (finalFile.exists() && finalFile.length() > 12L) {
+                    tempFile.delete()
+                } else if (!tempFile.renameTo(finalFile)) {
+                    tempFile.copyTo(finalFile, overwrite = true)
+                    tempFile.delete()
+                }
+                Uri.fromFile(finalFile).toString()
+            }.getOrNull()
+        }
 
         internal fun detectMagicMime(bytes: ByteArray, length: Int): String? {
             if (length < 12) return null

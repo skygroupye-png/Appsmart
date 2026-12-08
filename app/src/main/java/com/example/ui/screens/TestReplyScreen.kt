@@ -82,10 +82,12 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
@@ -98,8 +100,10 @@ import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.ui.platform.LocalContext
 import android.widget.Toast
+import coil.compose.SubcomposeAsyncImage
 import com.example.R
 import com.example.engine.AiPreviewStatus
 import com.example.engine.KeywordRulesAiSimulationResult
@@ -749,11 +753,23 @@ private fun KeywordMatchInspectionCard(
                                 }
                             }
                         }
+                        val hasImage = !winner.imageUri.isNullOrBlank()
+                        val displayRuleText = when {
+                            winner.resolvedReplyText.isNotBlank() -> winner.resolvedReplyText
+                            hasImage -> "(قاعدة رد بصورة بدون نص إضافي)"
+                            else -> "(قاعدة بدون نص — قد تحتوي على توجيه للذكاء الاصطناعي)"
+                        }
                         Text(
-                            text = winner.resolvedReplyText.ifBlank { "(قاعدة بدون نص — قد تحتوي على صورة أو توجيه للذكاء الاصطناعي)" },
+                            text = displayRuleText,
                             style = MaterialTheme.typography.bodyMedium,
                             color = MaterialTheme.colorScheme.onSurface
                         )
+                        if (hasImage) {
+                            RuleAttachedImageCard(
+                                imageUri = winner.imageUri!!,
+                                modifier = Modifier.padding(top = 4.dp)
+                            )
+                        }
                     }
                 }
 
@@ -1097,11 +1113,18 @@ private fun ChatMessageBubble(
                     )
                 }
 
-                Text(
-                    text = message.text,
-                    style = MaterialTheme.typography.bodyLarge,
-                    color = textColor
-                )
+                val hasAttachedRuleImage = !message.isFromUser && !message.isWelcome &&
+                    !message.imageUri.isNullOrBlank() &&
+                    message.productMessage == null &&
+                    message.categoryCard == null
+
+                if (message.text.isNotBlank() && !(hasAttachedRuleImage && message.text.trim() == "رد بصورة")) {
+                    Text(
+                        text = message.text,
+                        style = MaterialTheme.typography.bodyLarge,
+                        color = textColor
+                    )
+                }
 
                 if (!message.isFromUser && !message.isWelcome) {
                     if (message.productMessage != null) {
@@ -1110,30 +1133,7 @@ private fun ChatMessageBubble(
                             onCopyUrl = copyWithToast
                         )
                     } else if (!message.imageUri.isNullOrBlank() && message.categoryCard == null) {
-                        Surface(
-                            color = MaterialTheme.colorScheme.surface.copy(alpha = 0.55f),
-                            shape = RoundedCornerShape(8.dp)
-                        ) {
-                            Row(
-                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(6.dp)
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Filled.Image,
-                                    contentDescription = "صورة مرفقة",
-                                    tint = MaterialTheme.colorScheme.primary,
-                                    modifier = Modifier.size(16.dp)
-                                )
-                                Text(
-                                    text = message.imageUri,
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                            }
-                        }
+                        RuleAttachedImageCard(imageUri = message.imageUri)
                     }
 
                     if (message.categoryCard != null) {
@@ -1344,6 +1344,66 @@ private fun ChatMessageBubble(
                 }
             }
         }
+    }
+}
+
+@Composable
+private fun RuleAttachedImageCard(
+    imageUri: String,
+    modifier: Modifier = Modifier
+) {
+    Surface(
+        color = MaterialTheme.colorScheme.surface.copy(alpha = 0.85f),
+        shape = RoundedCornerShape(12.dp),
+        border = BorderStroke(0.75.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.25f)),
+        modifier = modifier
+            .fillMaxWidth()
+            .testTag("chat_rule_attached_image")
+    ) {
+        SubcomposeAsyncImage(
+            model = imageUri,
+            contentDescription = "صورة الرد المرفقة",
+            contentScale = ContentScale.Crop,
+            modifier = Modifier
+                .fillMaxWidth()
+                .heightIn(min = 120.dp, max = 220.dp)
+                .clip(RoundedCornerShape(12.dp)),
+            loading = {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(140.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    CircularProgressIndicator(modifier = Modifier.size(24.dp), strokeWidth = 2.dp)
+                }
+            },
+            error = {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(14.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Filled.ErrorOutline,
+                        contentDescription = "تعذر تحميل الصورة",
+                        tint = MaterialTheme.colorScheme.error,
+                        modifier = Modifier.size(26.dp)
+                    )
+                    Text(
+                        text = if (imageUri.startsWith("content://media/picker")) {
+                            "تعذر عرض الصورة لأن إذن المعرض المؤقت انتهى — أعد اختيار الصورة في القاعدة لتثبيتها"
+                        } else {
+                            "تعذر تحميل الصورة المرفقة — تأكد من صلاحية الصورة في القاعدة"
+                        },
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.error
+                    )
+                }
+            }
+        )
     }
 }
 

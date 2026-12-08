@@ -311,10 +311,15 @@ class UnifiedSmartReplyService internal constructor(
                     if (resolvedText.isNotBlank() || resolvedRule.imageUri?.isNotBlank() == true) {
                         val hasImage = resolvedRule.replyType != ReplyRuleEntity.REPLY_TYPE_TEXT &&
                             !resolvedRule.imageUri.isNullOrBlank()
-                        val displayReply = when (resolvedRule.replyType) {
-                            ReplyRuleEntity.REPLY_TYPE_IMAGE -> "[صورة] $resolvedText".trim()
-                            ReplyRuleEntity.REPLY_TYPE_BOTH -> "$resolvedText\n[+ صورة مرفقة]".trim()
-                            else -> resolvedText
+                        val cleanRuleText = resolvedText.trim().let {
+                            if (resolvedRule.replyType == ReplyRuleEntity.REPLY_TYPE_IMAGE && it == "[صورة]") "" else it
+                        }
+                        val displayReply = when {
+                            hasImage && resolvedRule.replyType == ReplyRuleEntity.REPLY_TYPE_IMAGE ->
+                                cleanRuleText.ifBlank { "رد بصورة" }
+                            hasImage && resolvedRule.replyType == ReplyRuleEntity.REPLY_TYPE_BOTH ->
+                                cleanRuleText.ifBlank { "رد بصورة" }
+                            else -> cleanRuleText
                         }
                         val label = buildString {
                             append("قاعدة: ").append(matchedSpecific.keyword)
@@ -324,7 +329,7 @@ class UnifiedSmartReplyService internal constructor(
                         }
                         return Decision(
                             matched = true,
-                            replyText = resolvedText,
+                            replyText = cleanRuleText,
                             displayReplyText = displayReply,
                             sourceLabel = label,
                             sourceCategory = ReplySourceCategory.LOCAL_RULE,
@@ -560,10 +565,15 @@ class UnifiedSmartReplyService internal constructor(
                     evaluated += "القاعدة الافتراضية (*)"
                     val hasImage = resolvedRule.replyType != ReplyRuleEntity.REPLY_TYPE_TEXT &&
                         !resolvedRule.imageUri.isNullOrBlank()
-                    val displayReply = when (resolvedRule.replyType) {
-                        ReplyRuleEntity.REPLY_TYPE_IMAGE -> "[صورة] $resolvedText".trim()
-                        ReplyRuleEntity.REPLY_TYPE_BOTH -> "$resolvedText\n[+ صورة مرفقة]".trim()
-                        else -> resolvedText
+                    val cleanRuleText = resolvedText.trim().let {
+                        if (resolvedRule.replyType == ReplyRuleEntity.REPLY_TYPE_IMAGE && it == "[صورة]") "" else it
+                    }
+                    val displayReply = when {
+                        hasImage && resolvedRule.replyType == ReplyRuleEntity.REPLY_TYPE_IMAGE ->
+                            cleanRuleText.ifBlank { "رد بصورة" }
+                        hasImage && resolvedRule.replyType == ReplyRuleEntity.REPLY_TYPE_BOTH ->
+                            cleanRuleText.ifBlank { "رد بصورة" }
+                        else -> cleanRuleText
                     }
                     val label = if (!resolvedRule.templateTitle.isNullOrBlank()) {
                         "${ReplySourceCategory.WILDCARD_RULE.labelAr} • قالب: ${resolvedRule.templateTitle}"
@@ -572,7 +582,7 @@ class UnifiedSmartReplyService internal constructor(
                     }
                     return Decision(
                         matched = true,
-                        replyText = resolvedText,
+                        replyText = cleanRuleText,
                         displayReplyText = displayReply,
                         sourceLabel = label,
                         sourceCategory = ReplySourceCategory.WILDCARD_RULE,

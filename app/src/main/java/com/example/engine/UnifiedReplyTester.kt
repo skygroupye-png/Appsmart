@@ -81,6 +81,8 @@ data class RuleMatchInspection(
     val rule: ReplyRuleEntity,
     val resolvedReplyText: String,
     val templateTitle: String? = null,
+    val replyType: String = rule.replyType,
+    val imageUri: String? = rule.imageUri,
     val isWildcard: Boolean = false,
     val isNonConclusiveAiAssisted: Boolean = false,
     val isWinner: Boolean = false
@@ -424,10 +426,20 @@ class UnifiedReplyTester internal constructor(
                 rawLower.contains("[ai]") ||
                 rawLower.contains("{{ai_context}}") ||
                 rawLower.contains("{{ai_assist}}")
+            val cleanBody = resolvedBody.trim().let {
+                if (resolved.replyType == ReplyRuleEntity.REPLY_TYPE_IMAGE && it == "[صورة]") "" else it
+            }
+            val effectiveImg = if (resolved.replyType != ReplyRuleEntity.REPLY_TYPE_TEXT) {
+                resolved.imageUri?.takeIf { it.isNotBlank() }
+            } else {
+                null
+            }
             RuleMatchInspection(
                 rule = entity,
-                resolvedReplyText = resolvedBody,
+                resolvedReplyText = cleanBody,
                 templateTitle = resolved.templateTitle,
+                replyType = resolved.replyType,
+                imageUri = effectiveImg,
                 isWildcard = entity.keyword.trim() == "*",
                 isNonConclusiveAiAssisted = isNonConclusive,
                 isWinner = winningEntity?.id == entity.id

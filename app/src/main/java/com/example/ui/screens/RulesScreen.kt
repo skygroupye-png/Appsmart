@@ -1,8 +1,10 @@
 package com.example.ui.screens
 
+import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -23,6 +25,7 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Rule
@@ -31,6 +34,7 @@ import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.BookmarkAdded
 import androidx.compose.material.icons.filled.Bookmarks
+import androidx.compose.material.icons.filled.Clear
 import androidx.compose.material.icons.filled.CloudSync
 import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.Delete
@@ -66,18 +70,25 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import coil.compose.SubcomposeAsyncImage
 import com.example.data.local.entity.MatchType
 import com.example.data.local.entity.ReplyRuleEntity
 import com.example.data.local.entity.ReplyTemplateEntity
+import com.example.media.ProductImageCacheManager
 import com.example.network.wordpress.WordPressRuleMergePolicy
 import com.example.network.wordpress.WordPressRuleSyncStatus
+import kotlinx.coroutines.launch
 import com.example.network.wordpress.WordPressSyncAuthMode
 import com.example.network.wordpress.WordPressSyncConfig
 import com.example.ui.components.WordPressRuleSyncDialog
@@ -597,23 +608,35 @@ private fun RuleCard(
                 }
             }
 
-            Text(
-                text = displayText,
-                style = MaterialTheme.typography.bodyLarge,
-                color = MaterialTheme.colorScheme.onSurface
-            )
+            val shownBody = displayText.trim().let {
+                if (displayType == ReplyRuleEntity.REPLY_TYPE_IMAGE && it == "[صورة]") "" else it
+            }
+            if (shownBody.isNotBlank()) {
+                Text(
+                    text = shownBody,
+                    style = MaterialTheme.typography.bodyLarge,
+                    color = MaterialTheme.colorScheme.onSurface
+                )
+            }
 
             if (displayType != ReplyRuleEntity.REPLY_TYPE_TEXT || !displayImageUri.isNullOrBlank()) {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
-                    Icon(
-                        imageVector = Icons.Filled.Image,
-                        contentDescription = "رد بصورة",
-                        tint = MaterialTheme.colorScheme.primary,
-                        modifier = Modifier.size(16.dp)
-                    )
+                    if (!displayImageUri.isNullOrBlank()) {
+                        RuleMediaThumbnail(
+                            imageUri = displayImageUri,
+                            sizeDp = 52
+                        )
+                    } else {
+                        Icon(
+                            imageVector = Icons.Filled.Image,
+                            contentDescription = "رد بصورة",
+                            tint = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(18.dp)
+                        )
+                    }
                     Text(
                         text = when (displayType) {
                             ReplyRuleEntity.REPLY_TYPE_IMAGE -> "نوع الرد: صورة فقط"
@@ -690,14 +713,22 @@ private fun RuleEditorDialog(
     onDismiss: () -> Unit,
     onSave: (ReplyRuleEntity) -> Unit
 ) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
     var keyword by remember(initialRule) { mutableStateOf(initialRule?.keyword ?: "") }
-    var replyText by remember(initialRule) { mutableStateOf(initialRule?.replyText ?: "") }
+    var replyText by remember(initialRule) {
+        val raw = initialRule?.replyText ?: ""
+        mutableStateOf(
+            if (initialRule?.replyType == ReplyRuleEntity.REPLY_TYPE_IMAGE && raw.trim() == "[صورة]") "" else raw
+        )
+    }
     var matchType by remember(initialRule) { mutableStateOf(initialRule?.matchType ?: MatchType.CONTAINS) }
     var priority by remember(initialRule) { mutableIntStateOf(initialRule?.priority ?: 5) }
     var replyType by remember(initialRule) {
         mutableStateOf(initialRule?.replyType ?: ReplyRuleEntity.REPLY_TYPE_TEXT)
     }
     var imageUri by remember(initialRule) { mutableStateOf(initialRule?.imageUri) }
+    var isPersistingImage by remember { mutableStateOf(false) }
     var linkedTemplateId by remember(initialRule) { mutableStateOf(initialRule?.templateId) }
 
     var showTemplatePicker by remember { mutableStateOf(false) }
@@ -711,7 +742,20 @@ private fun RuleEditorDialog(
         contract = ActivityResultContracts.PickVisualMedia()
     ) { uri ->
         if (uri != null) {
-            imageUri = uri.toString()
+            scope.launch {
+                isPersistingImage = true
+                val persisted = ProductImageCacheManager.persistPickedImage(context, uri)
+                isPersistingImage = false
+                if (persisted != null) {
+                    imageUri = persisted
+                } else {
+                    Toast.makeText(
+                        context,
+                        "تعذر حفظ الصورة المختارة؛ جرّب صورة بصيغة JPG أو PNG",
+                        Toast.LENGTH_SHORT
+                    ).show()
+                }
+            }
         }
     }
 
@@ -869,12 +913,46 @@ private fun RuleEditorDialog(
                     }
 
                     if (replyType != ReplyRuleEntity.REPLY_TYPE_TEXT) {
+                        if (!imageUri.isNullOrBlank()) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                            ) {
+                                RuleMediaThumbnail(imageUri = imageUri!!, sizeDp = 64)
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = if (imageUri!!.startsWith("content://media/picker")) {
+                                            "صورة مؤقتة — اضغط تغيير لتثبيتها"
+                                        } else {
+                                            "الصورة جاهزة للإرسال"
+                                        },
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = if (imageUri!!.startsWith("content://media/picker")) {
+                                            MaterialTheme.colorScheme.error
+                                        } else {
+                                            MaterialTheme.colorScheme.primary
+                                        }
+                                    )
+                                }
+                                IconButton(
+                                    onClick = { imageUri = null },
+                                    modifier = Modifier.minimumInteractiveComponentSize()
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Filled.Clear,
+                                        contentDescription = "إزالة الصورة"
+                                    )
+                                }
+                            }
+                        }
                         OutlinedButton(
                             onClick = {
                                 imagePickerLauncher.launch(
                                     PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
                                 )
                             },
+                            enabled = !isPersistingImage,
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .testTag("pick_rule_image_button")
@@ -885,7 +963,13 @@ private fun RuleEditorDialog(
                                 modifier = Modifier.size(18.dp)
                             )
                             Spacer(modifier = Modifier.width(6.dp))
-                            Text(if (imageUri.isNullOrBlank()) "اختر صورة من المعرض" else "تغيير الصورة المختارة ✓")
+                            Text(
+                                when {
+                                    isPersistingImage -> "جاري تجهيز الصورة..."
+                                    imageUri.isNullOrBlank() -> "اختر صورة من المعرض"
+                                    else -> "تغيير الصورة المختارة ✓"
+                                }
+                            )
                         }
                     }
 
@@ -982,7 +1066,7 @@ private fun RuleEditorDialog(
             Button(
                 onClick = {
                     val finalReplyText = if (effectiveReplyType == ReplyRuleEntity.REPLY_TYPE_IMAGE) {
-                        effectiveReplyText.trim().ifBlank { "[صورة]" }
+                        effectiveReplyText.trim().let { if (it == "[صورة]") "" else it }
                     } else {
                         effectiveReplyText.trim()
                     }
@@ -1207,3 +1291,33 @@ private fun TemplatePickerDialog(
         }
     )
 }
+
+@Composable
+private fun RuleMediaThumbnail(
+    imageUri: String,
+    sizeDp: Int
+) {
+    Box(
+        modifier = Modifier
+            .size(sizeDp.dp)
+            .clip(RoundedCornerShape(10.dp))
+            .background(MaterialTheme.colorScheme.surfaceVariant),
+        contentAlignment = Alignment.Center
+    ) {
+        SubcomposeAsyncImage(
+            model = imageUri,
+            contentDescription = "صورة القاعدة",
+            contentScale = ContentScale.Crop,
+            modifier = Modifier.fillMaxSize(),
+            error = {
+                Icon(
+                    imageVector = Icons.Filled.Image,
+                    contentDescription = "صورة غير متاحة",
+                    tint = MaterialTheme.colorScheme.error,
+                    modifier = Modifier.size(20.dp)
+                )
+            }
+        )
+    }
+}
+

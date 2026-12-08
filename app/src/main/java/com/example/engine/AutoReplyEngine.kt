@@ -2,7 +2,6 @@ package com.example.engine
 
 import android.app.Notification
 import android.app.PendingIntent
-import android.net.Uri
 import android.util.Log
 import com.example.data.local.entity.ContactFilterListType
 import com.example.data.local.entity.ReplyLogEntity
@@ -365,6 +364,10 @@ class AutoReplyEngine internal constructor(
         val isCategoryImageCard = decision.categoryCard?.canSendAsImage() == true &&
             (decision.responseType == ResponseType.CATEGORY_LINK || decision.productNotFound)
 
+        val cleanRuleText = textContent.trim().let {
+            if (ruleReplyType == ReplyRuleEntity.REPLY_TYPE_IMAGE && it == "[صورة]") "" else it
+        }
+
         if (decision.responseType == ResponseType.PRODUCT_IMAGE &&
             decision.productMessage?.canSendAsImage() == true
         ) {
@@ -404,36 +407,39 @@ class AutoReplyEngine internal constructor(
                 directSendInvoker = incoming.directSendInvoker,
                 contentSendInvoker = incoming.contentSendInvoker
             )
-        } else if (ruleReplyType == ReplyRuleEntity.REPLY_TYPE_IMAGE && ruleImageUri != null) {
-            val imageMethod = dispatchImageViaAccessibility(incoming, ruleImageUri, "")
-            finalOutcome = if (imageMethod != null) {
-                ReplyDispatcher.SendOutcome.Sent(imageMethod)
-            } else {
-                ReplyDispatcher.SendOutcome.FailedConfirmed("فشل إرسال الصورة عبر إمكانية الوصول")
-            }
-        } else {
-            if (textContent.isNotBlank()) {
-                finalOutcome = replyDispatcher.dispatchReply(
-                    msgKey = incoming.msgKey,
-                    targetPackage = incoming.packageName,
-                    senderName = incoming.senderName,
-                    replyText = textContent,
-                    replyAction = incoming.replyAction,
-                    contentIntent = incoming.contentIntent,
-                    useAccessibilityFallback = settings.useAccessibilityFallback,
-                    directMethodLabel = "DirectReply",
-                    accessibilityMethodLabel = "Accessibility",
-                    directSendInvoker = incoming.directSendInvoker,
-                    contentSendInvoker = incoming.contentSendInvoker
-                )
-            }
-
-            if (ruleReplyType == ReplyRuleEntity.REPLY_TYPE_BOTH && ruleImageUri != null) {
-                val imageMethod = dispatchImageViaAccessibility(incoming, ruleImageUri, "")
-                if (finalOutcome == null && imageMethod != null) {
-                    finalOutcome = ReplyDispatcher.SendOutcome.Sent(imageMethod)
-                }
-            }
+        } else if ((ruleReplyType == ReplyRuleEntity.REPLY_TYPE_IMAGE ||
+                ruleReplyType == ReplyRuleEntity.REPLY_TYPE_BOTH) && ruleImageUri != null
+        ) {
+            finalOutcome = replyDispatcher.dispatchRuleImageReply(
+                msgKey = incoming.msgKey,
+                targetPackage = incoming.packageName,
+                senderName = incoming.senderName,
+                imageUri = ruleImageUri,
+                captionText = cleanRuleText,
+                fallbackTextReply = cleanRuleText,
+                replyAction = incoming.replyAction,
+                contentIntent = incoming.contentIntent,
+                useAccessibilityFallback = settings.useAccessibilityFallback,
+                directMethodLabel = "DirectReply",
+                accessibilityTextMethodLabel = "Accessibility",
+                accessibilityImageMethodLabel = "Accessibility-RuleImage",
+                directSendInvoker = incoming.directSendInvoker,
+                contentSendInvoker = incoming.contentSendInvoker
+            )
+        } else if (cleanRuleText.isNotBlank()) {
+            finalOutcome = replyDispatcher.dispatchReply(
+                msgKey = incoming.msgKey,
+                targetPackage = incoming.packageName,
+                senderName = incoming.senderName,
+                replyText = cleanRuleText,
+                replyAction = incoming.replyAction,
+                contentIntent = incoming.contentIntent,
+                useAccessibilityFallback = settings.useAccessibilityFallback,
+                directMethodLabel = "DirectReply",
+                accessibilityMethodLabel = "Accessibility",
+                directSendInvoker = incoming.directSendInvoker,
+                contentSendInvoker = incoming.contentSendInvoker
+            )
         }
 
         return when (val outcome = finalOutcome ?: ReplyDispatcher.SendOutcome.FailedConfirmed("لم يتم الإرسال")) {
@@ -466,8 +472,8 @@ class AutoReplyEngine internal constructor(
                     isCategoryImageCard ->
                         decision.displayReplyText.ifBlank { "[صورة تصنيف]\n$textContent".trim() }
                     ruleReplyType == ReplyRuleEntity.REPLY_TYPE_IMAGE ->
-                        "[صورة] $textContent".trim()
-                    else -> textContent
+                        cleanRuleText.ifBlank { "[صورة]" }
+                    else -> cleanRuleText
                 }
                 val safeLoggedReply = SensitiveDataRedactor.scrub(rawReply, secretVault)
 
@@ -608,43 +614,6 @@ class AutoReplyEngine internal constructor(
                 }
             }
         }
-    }
-
-    private fun dispatchImageViaAccessibility(
-        incoming: IncomingNotificationMessage,
-        imageUriString: String,
-        caption: String
-    ): String? {
-        val parsedUri = runCatching { Uri.parse(imageUriString) }.getOrNull() ?: return null
-        val service = AutoReplyAccessibilityService.activeInstance
-        if (service != null) {
-            service.sendImage(incoming.packageName, parsedUri, caption)
-            return "Accessibility-Image"
-        }
-        val pendingImageReply = PendingAccessibilityReply(
-            msgKey = incoming.msgKey,
-            targetPackage = incoming.packageName,
-            senderName = incoming.senderName,
-            replyText = caption,
-            imageUri = imageUriString
-        )
-        pendingReplyCoordinator.enqueue(pendingImageReply)
-        val outcome = runCatching {
-            val intent = incoming.contentIntent ?: return@runCatching null
-            if (incoming.contentSendInvoker != null) {
-                incoming.contentSendInvoker.invoke(intent)
-            } else {
-                intent.send()
-            }
-            "Accessibility-Image"
-        }.getOrNull()
-        if (outcome == null) {
-            if (incoming.msgKey.isNotBlank()) {
-                pendingReplyCoordinator.removeByMsgKey(incoming.msgKey)
-            }
-            pendingReplyCoordinator.consumeAtomic(pendingImageReply.id)
-        }
-        return outcome
     }
 
     companion object {
