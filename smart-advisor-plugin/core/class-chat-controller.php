@@ -649,6 +649,38 @@ class Core_Chat_Controller {
             ? Service_Conversation_Analyzer::sanitize_conversation_state( $request->get_param( 'conversation_state' ) )
             : [];
 
+        // 5.5) Early deterministic pre-filtering (injection, spam, boundary-safe handoff, greetings & casual chitchat).
+        if ( class_exists( 'SA_Message_Prefilter' ) ) {
+            $prefilter = SA_Message_Prefilter::filter( $user_message_only, [
+                'channel'           => 'web',
+                'max_len'           => self::MAX_MESSAGE_LEN,
+                'has_active_prompt' => (
+                    null !== $explicit_answer
+                    || ! empty( $conversation_state['awaiting_clarification'] )
+                    || ! empty( $conversation_state['pending_action'] )
+                ),
+            ] );
+            if ( 'allow' !== ( $prefilter['action'] ?? 'allow' ) ) {
+                $pf_action = (string) ( $prefilter['action'] ?? '' );
+                $pf_extra  = [ 'prefilter_reason' => (string) ( $prefilter['reason'] ?? '' ) ];
+                if ( 'block' === $pf_action ) {
+                    $pf_extra['intent'] = 'PREFILTER_BLOCKED';
+                } elseif ( 'handoff' === $pf_action ) {
+                    $pf_extra['intent']            = 'HUMAN_HANDOFF';
+                    $pf_extra['handoff_triggered'] = true;
+                } else {
+                    $pf_extra['intent'] = 'CHITCHAT';
+                }
+                return self::chat_response( (string) ( $prefilter['reply'] ?? '' ), [], $known_context, $conversation_state, $pf_extra );
+            }
+            if ( '' !== (string) ( $prefilter['clean_message'] ?? '' ) ) {
+                $user_message_only = (string) $prefilter['clean_message'];
+                $message           = '' !== $project_context_note
+                    ? ( $user_message_only . $project_context_note )
+                    : $user_message_only;
+            }
+        }
+
         // Compare the products shown in this conversation using current WooCommerce
         // data, rather than trusting prices or stock values sent by the browser.
         if ( preg_match( '/(?:قارن|مقارنة|الفرق بين|ايهما افضل|أيهما أفضل|compare)/iu', $user_message_only ) ) {

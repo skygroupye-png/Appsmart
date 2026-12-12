@@ -843,6 +843,56 @@ class SA_WhatsApp_Reply {
             }
             // === END AGENT PENDING APPROVAL GATE ===
 
+            // === EARLY MESSAGE PRE-FILTER (INJECTION, SPAM, HANDOFF, GREETINGS & CASUAL CHITCHAT) ===
+            if ( class_exists( 'SA_Message_Prefilter' ) ) {
+                $wa_greeting_enabled = ! array_key_exists( 'greeting', (array) ( $config['skills'] ?? [] ) )
+                    || ! empty( $config['skills']['greeting'] );
+                $wa_prefilter = SA_Message_Prefilter::filter( $message, [
+                    'channel'                => 'whatsapp',
+                    'has_active_prompt'      => ( '' !== $interactive_reply_id || ! empty( $active_context['awaiting_clarification'] ) || ! empty( $conversation_state['pending_action'] ) ),
+                    'greeting_skill_enabled' => $wa_greeting_enabled,
+                ] );
+                $wa_pf_action = (string) ( $wa_prefilter['action'] ?? 'allow' );
+                if ( 'allow' !== $wa_pf_action ) {
+                    $trace_steps[] = 'prefilter_' . $wa_pf_action;
+                    $wa_pf_reply   = (string) ( $wa_prefilter['reply'] ?? '' );
+                    if ( 'quick_reply' === $wa_pf_action && 'greeting' === ( $wa_prefilter['reason'] ?? '' ) ) {
+                        $tpl_welcome = trim( (string) self::render_template( 'welcome' ) );
+                        if ( '' !== $tpl_welcome ) {
+                            $wa_pf_reply = $tpl_welcome;
+                        }
+                    }
+                    $formatted_pf = self::format_for_whatsapp( $wa_pf_reply );
+                    $is_pf_handoff = ( 'handoff' === $wa_pf_action );
+                    if ( $is_pf_handoff && ! empty( $identity['sender_hash'] ) ) {
+                        self::mark_sender_handoff_paused( $identity['sender_hash'], 'prefilter_handoff' );
+                    }
+                    $pf_intent = 'block' === $wa_pf_action
+                        ? 'PREFILTER_BLOCKED'
+                        : ( $is_pf_handoff ? 'HUMAN_HANDOFF' : 'CHITCHAT' );
+                    $pf_payload = [
+                        'ok'                   => true,
+                        'status'               => 'ok',
+                        'reply'                => $orchestrator_mode ? '' : $formatted_pf,
+                        'store_name'           => function_exists( 'get_bloginfo' ) ? sanitize_text_field( (string) get_bloginfo( 'name' ) ) : '',
+                        'intent'               => $pf_intent,
+                        'prefilter_reason'     => (string) ( $wa_prefilter['reason'] ?? '' ),
+                        'products'             => [],
+                        'handoff_triggered'    => $is_pf_handoff,
+                        'handoff_pause_active' => $is_pf_handoff,
+                    ];
+                    if ( $orchestrator_mode ) {
+                        $pf_payload['suggested_reply']                = $formatted_pf;
+                        $pf_payload['reply_deferred_to_orchestrator'] = true;
+                    }
+                    return $finish_complete( $pf_payload, 200 );
+                }
+                if ( '' !== (string) ( $wa_prefilter['clean_message'] ?? '' ) ) {
+                    $message = (string) $wa_prefilter['clean_message'];
+                }
+            }
+            // === END EARLY MESSAGE PRE-FILTER ===
+
             // === CATEGORY INTENT & WOOCOMMERCE TAXONOMY LINK PIPELINE ===
             if ( class_exists( 'SA_Category_Intent_Service' ) && SA_Category_Intent_Service::is_available() ) {
                 $effective_config = $config;

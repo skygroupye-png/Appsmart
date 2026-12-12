@@ -20,6 +20,7 @@ $suites = [
     'Phase 11 (AI Provider Fallback & Circuit Hygiene)' => __DIR__ . '/test-7.0.0-phase11-provider-fallback.php',
     'Phase 12 (Coexistence, SecretVault & Embedded Signup)' => __DIR__ . '/test-7.0.0-phase12-coexistence-embedded-signup.php',
     'Phase 13 (Custom Instructions 7.0.2)' => __DIR__ . '/test-7.0.2-custom-instructions.php',
+    'Phase 14 (Message Pre-Filter 7.0.2)' => __DIR__ . '/test-7.0.2-message-prefilter.php',
 ];
 
 $php_bin = defined( 'PHP_BINARY' ) && PHP_BINARY ? PHP_BINARY : 'php';

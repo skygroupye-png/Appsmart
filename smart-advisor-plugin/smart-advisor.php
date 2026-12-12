@@ -32,6 +32,7 @@ $mba_files = [
     'core/class-gemini.php',
     'services/class-conversation-analyzer.php',
     'services/class-customer-service-composer.php',
+    'services/class-message-prefilter.php',
     'services/class-advisor-skills.php',
     'services/class-whatsapp-inbox.php',
     'services/class-whatsapp-outbox.php',
